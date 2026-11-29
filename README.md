@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="LightFXP" width="420"></p>
+
 # LightFXP
 
 A cross-platform FTP, FTPS and SFTP client with site-to-site (FXP) transfers, written in Rust. It aims to offer every option of the Windows client FlashFXP on Windows, macOS and Linux, with glftpd as the first compatibility target.
@@ -36,6 +38,7 @@ A cross-platform FTP, FTPS and SFTP client with site-to-site (FXP) transfers, wr
 | `crates/lightfxp-cli` | `lightfxp`, the headless client |
 | `crates/lightfxp-gui` | `lightfxp-gui`, the graphical client |
 | `locales/` | Fluent translations |
+| `assets/` | Icon and wordmark sources, with `render.sh` to regenerate the PNGs |
 | `xtask/` | Developer tasks |
 | `logs/` | Project plan and decisions (in Italian) |
 

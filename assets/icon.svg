@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!--
+  LightFXP application icon.
+
+  The mark is a picture of FXP itself: two servers (bottom) exchange data
+  directly along the bright beam, while the client (top) only steers them
+  over two thin control connections.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#222c4d"/>
+      <stop offset="1" stop-color="#0c1120"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="70" y1="0" x2="186" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe08a"/>
+      <stop offset="0.5" stop-color="#ffc233"/>
+      <stop offset="1" stop-color="#ff9a1f"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="128" cy="169" r="104" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 98) scale(1 0.42)">
+      <stop offset="0" stop-color="#ffb938" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffb938" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="256" height="256" rx="58" fill="url(#background)"/>
+
+  <!-- control connections: client to each server -->
+  <g fill="none" stroke="#7f92c4" stroke-width="7" stroke-linecap="round" stroke-dasharray="0.1 17">
+    <path d="M108.7 94 L85.6 121.6"/>
+    <path d="M147.3 94 L170.4 121.6"/>
+  </g>
+
+  <!-- data: server to server -->
+  <rect x="24" y="125" width="208" height="88" fill="url(#halo)"/>
+  <path d="M70 169 H186" fill="none" stroke="url(#beam)" stroke-width="20" stroke-linecap="round"/>
+  <path d="M112 169 H144" fill="none" stroke="#fff6d6" stroke-width="6" stroke-linecap="round" opacity="0.9"/>
+
+  <!-- servers -->
+  <g fill="#f4f6ff">
+    <rect x="36" y="135" width="68" height="68" rx="18"/>
+    <rect x="152" y="135" width="68" height="68" rx="18"/>
+  </g>
+  <g fill="none" stroke="#1a2240" stroke-width="7" stroke-linecap="round">
+    <path d="M54 158 H86 M54 180 H72"/>
+    <path d="M170 158 H202 M170 180 H188"/>
+  </g>
+  <g fill="#ffb21f">
+    <circle cx="86" cy="180" r="5.5"/>
+    <circle cx="202" cy="180" r="5.5"/>
+  </g>
+
+  <!-- client -->
+  <circle cx="128" cy="71" r="19" fill="#7f92c4"/>
+  <circle cx="128" cy="71" r="8" fill="#0f1528"/>
+</svg>
