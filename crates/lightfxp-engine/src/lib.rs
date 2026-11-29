@@ -4,6 +4,8 @@
 
 pub mod fxp;
 pub mod service;
+pub mod spec;
 
 pub use fxp::{FxpError, FxpOptions, FxpOutcome, SecureMethod, Side, Unprotectable};
 pub use service::{Engine, Event, LogKind, PaneId, PaneSecurity, Request, TransferKind, Wake};
+pub use spec::{ConnectionSpec, Credentials, Protection, SpecError};

@@ -7,10 +7,15 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::{
-    ConnectionType, DataMode, FileKind, FileRow, ListCommand, LogKind, LogLine, LogSide, LoginType,
-    Pane, QueueItem, QueueKind, QueueState, Security, SiteProfile, SiteToSiteMethod,
+use lightfxp_config::choices::{
+    ConnectionType, ListCommand, LoginType, SiteToSiteMethod, TlsFloor,
 };
+use lightfxp_config::{SiteEntry, SiteOverrides};
+
+use crate::model::{
+    FileKind, FileRow, LogKind, LogLine, LogSide, Pane, QueueItem, QueueKind, QueueState, Security,
+};
+use crate::profile::Profile;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -163,51 +168,57 @@ pub fn log() -> Vec<LogLine> {
     .collect()
 }
 
-/// A handful of sites in two groups.
+/// A profile with a handful of sites in two groups, kept only in memory.
 #[must_use]
-pub fn sites() -> Vec<SiteProfile> {
-    let glftpd = |name: &str, address: &str| SiteProfile {
-        name: name.to_owned(),
-        group: "Lab".to_owned(),
+pub fn profile() -> Profile {
+    let glftpd = |name: &str, address: &str| SiteEntry {
+        // Fixed identifiers keep the demonstration the same on every run.
+        id: format!("demo-{name}"),
+        group: vec!["Lab".to_owned()],
         connection: ConnectionType::FtpExplicitTls,
-        address: address.to_owned(),
-        port: "2121".to_owned(),
+        addresses: vec![address.to_owned()],
+        port: 2121,
         login: LoginType::Normal,
         user: "tester".to_owned(),
-        password: "not-a-real-password".to_owned(),
         remote_path: "/site/incoming".to_owned(),
         local_path: "~/Downloads".to_owned(),
-        notes: String::new(),
-        list_command: ListCommand::StatL,
-        data_mode: DataMode::Passive,
-        secure_listing: true,
-        secure_transfers: true,
-        secure_site_to_site: true,
-        site_to_site: SiteToSiteMethod::Direct,
-        fxp_source_active: false,
-        fxp_target_passive: false,
-        legacy_tls: false,
+        options: SiteOverrides {
+            list_command: Some(ListCommand::StatL),
+            ..SiteOverrides::default()
+        },
+        ..SiteEntry::named(name)
     };
     let mut legacy = glftpd("old-archive", "legacy.example.net");
-    legacy.group = String::from("Archive");
-    legacy.port = String::from("21");
-    legacy.list_command = ListCommand::List;
-    legacy.secure_site_to_site = false;
-    legacy.legacy_tls = true;
+    legacy.group = vec!["Archive".to_owned()];
+    legacy.port = 21;
+    legacy.options = SiteOverrides {
+        list_command: Some(ListCommand::List),
+        secure_site_to_site: Some(false),
+        tls_minimum_version: Some(TlsFloor::Tls10),
+        ..SiteOverrides::default()
+    };
     legacy.notes = String::from("TLS 1.0 only.");
 
     let mut sftp = glftpd("backup-sftp", "backup.example.org");
-    sftp.group = String::from("Archive");
+    sftp.group = vec!["Archive".to_owned()];
     sftp.connection = ConnectionType::Sftp;
-    sftp.port = String::from("22");
+    sftp.port = 22;
     sftp.login = LoginType::Key;
-    sftp.site_to_site = SiteToSiteMethod::Indirect;
+    sftp.options = SiteOverrides {
+        site_to_site_method: Some(SiteToSiteMethod::Indirect),
+        ..SiteOverrides::default()
+    };
 
-    vec![
+    let mut profile = Profile::in_memory();
+    for site in [
         glftpd("glftpd-one", "one.lab.example"),
         glftpd("glftpd-two", "two.lab.example"),
         glftpd("proftpd", "pro.lab.example"),
         legacy,
         sftp,
-    ]
+    ] {
+        // The names are distinct, so adding cannot fail.
+        let _ = profile.book.add_site(site);
+    }
+    profile
 }

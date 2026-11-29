@@ -2,14 +2,16 @@
 
 //! The main window: menu, toolbar, two file panes, queue, log, status bar.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, Align, Layout, RichText};
-use lightfxp_config::Site;
+use lightfxp_config::choices::{FileAction, LoginType};
+use lightfxp_config::{Site, SiteEntry};
 use lightfxp_engine::service::{
     Event, LogKind as EngineLogKind, PaneId, PaneSecurity, Request, TransferKind,
 };
-use lightfxp_net::{Fingerprint, TrustPolicy};
+use lightfxp_engine::{ConnectionSpec, Credentials, SpecError};
+use lightfxp_net::Fingerprint;
 
 use crate::i18n::{I18n, Language};
 use crate::live::{self, Live};
@@ -17,10 +19,11 @@ use crate::model::{
     FileKind, LogKind, LogLine, LogSide, Pane, QueueItem, QueueKind, QueueState, Security,
     TransferMode,
 };
+use crate::profile::{Profile, VaultState};
 use crate::theme::{self, Theme};
 use crate::ui::file_pane::PaneAction;
 use crate::ui::icons::{self, Icon};
-use crate::ui::site_manager::SiteManager;
+use crate::ui::site_manager::{Outcome, SiteManager};
 use crate::ui::{file_pane, log, queue, site_manager};
 use crate::{demo, format};
 
@@ -30,9 +33,30 @@ const LOG_LIMIT: usize = 5000;
 /// A certificate the user is being asked about.
 struct CertificatePrompt {
     pane: PaneId,
-    site: Site,
+    spec: Box<ConnectionSpec>,
+    host: String,
     fingerprint: Fingerprint,
     reason: String,
+}
+
+/// The master password being asked for, to unlock the vault or create it.
+#[derive(Default)]
+struct VaultPrompt {
+    password: String,
+    repeat: String,
+    error: Option<String>,
+    /// A connection waiting for the vault.
+    then: Option<(PaneId, String)>,
+}
+
+/// A site's password being asked for at connect time.
+struct PasswordPrompt {
+    pane: PaneId,
+    site: String,
+    name: String,
+    user: String,
+    ask_user: bool,
+    password: String,
 }
 
 /// The application state shown by the main window.
@@ -57,6 +81,8 @@ pub struct App {
     pub transfer_mode: TransferMode,
     /// The Site Manager window.
     pub site_manager: SiteManager,
+    /// Preferences, sites and secrets.
+    pub profile: Profile,
     /// The pane toolbar commands apply to.
     pub active: PaneId,
     /// The engine, absent in demo mode.
@@ -64,6 +90,10 @@ pub struct App {
     /// Certificates the user approved during this run.
     trusted: Vec<Fingerprint>,
     certificate: Option<CertificatePrompt>,
+    vault_prompt: Option<VaultPrompt>,
+    password_prompt: Option<PasswordPrompt>,
+    /// Passwords typed at connect time, kept until the application closes.
+    session_passwords: HashMap<String, String>,
     /// The latest message for the status bar.
     notice: Option<String>,
     theme_installed: bool,
@@ -84,20 +114,31 @@ impl App {
             quick_connect: String::new(),
             password: String::new(),
             transfer_mode: TransferMode::Auto,
-            site_manager: SiteManager::new(demo::sites()),
+            site_manager: SiteManager::new(),
+            profile: demo::profile(),
             active: PaneId::Left,
             live: None,
             trusted: Vec::new(),
             certificate: None,
+            vault_prompt: None,
+            password_prompt: None,
+            session_passwords: HashMap::new(),
             notice: None,
             theme_installed: false,
         }
     }
 
+    /// The application connected to a running engine, remembering nothing
+    /// between runs.
+    #[must_use]
+    pub fn live(language: Language, live: Live) -> Self {
+        Self::with_profile(language, live, Profile::in_memory())
+    }
+
     /// The application connected to a running engine: the left pane shows the
     /// user's home directory, the right one waits for a site.
     #[must_use]
-    pub fn live(language: Language, live: Live) -> Self {
+    pub fn with_profile(language: Language, live: Live, profile: Profile) -> Self {
         let empty = |security| Pane {
             title: String::new(),
             security,
@@ -114,7 +155,8 @@ impl App {
             right: empty(Security::Offline),
             queue: Vec::new(),
             log: Vec::new(),
-            site_manager: SiteManager::new(Vec::new()),
+            site_manager: SiteManager::new(),
+            profile,
             active: PaneId::Right,
             live: Some(live),
             ..Self::demo(language)
@@ -194,13 +236,15 @@ impl App {
             }
             Event::CertificateRefused {
                 pane,
-                site,
+                spec,
+                host,
                 fingerprint,
                 reason,
             } => {
                 self.certificate = Some(CertificatePrompt {
                     pane,
-                    site,
+                    spec,
+                    host,
                     fingerprint,
                     reason,
                 });
@@ -269,7 +313,13 @@ impl App {
                 self.notice = None;
                 // A password typed into the address must not stay on screen.
                 self.quick_connect = site.without_password();
-                self.connect_to(self.active, site);
+                self.remember_quick_connect(&site);
+                let spec =
+                    ConnectionSpec::from_address(&site, &self.profile.settings, &self.trusted);
+                self.send(Request::Connect {
+                    pane: self.active,
+                    spec: Box::new(spec),
+                });
             }
             Err(error) => {
                 self.notice = Some(self.i18n.t_with(
@@ -280,12 +330,199 @@ impl App {
         }
     }
 
-    fn connect_to(&self, pane: PaneId, site: Site) {
-        let trust = TrustPolicy {
-            pinned: self.trusted.clone(),
-            ..TrustPolicy::default()
+    /// FlashFXP "Quick Connect sites to keep in history": the address joins
+    /// the history, and its password the vault when that is open.
+    fn remember_quick_connect(&mut self, site: &Site) {
+        let limit = self.profile.settings.general.quick_connect_history as usize;
+        if limit == 0 {
+            return;
+        }
+        let (entry, password) = SiteEntry::from_address(site);
+        let (id, dropped) = self.profile.book.remember_quick_connect(entry, limit);
+        let outcome = (|| {
+            for old in &dropped {
+                self.profile.forget_secrets(old)?;
+            }
+            if let (Some(password), Some(entry)) = (
+                password,
+                self.profile
+                    .book
+                    .quick_connect
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .cloned(),
+            ) {
+                self.profile.set_password(&entry, &password)?;
+            }
+            self.profile.save_sites()
+        })();
+        if let Err(error) = outcome {
+            self.notice = Some(error.to_string());
+        }
+    }
+
+    /// Connects a pane to a site of the Site Manager. When the password is
+    /// not at hand it is asked for first: the master password if the vault
+    /// is locked, the site's own otherwise.
+    pub fn connect_site(&mut self, pane: PaneId, id: &str) {
+        let Some(entry) = self.profile.book.site(id).cloned() else {
+            return;
         };
-        self.send(Request::Connect { pane, site, trust });
+        self.notice = None;
+        let needs_password = entry.login != LoginType::Anonymous;
+        let password = self.session_passwords.get(id).cloned().or_else(|| {
+            self.profile
+                .password_of(&entry)
+                .filter(|_| entry.stores_password())
+        });
+
+        if needs_password && password.is_none() {
+            let locked = matches!(self.profile.vault, VaultState::Locked);
+            if locked && entry.stores_password() {
+                self.vault_prompt = Some(VaultPrompt {
+                    then: Some((pane, id.to_owned())),
+                    ..VaultPrompt::default()
+                });
+            } else {
+                self.ask_password(pane, &entry);
+            }
+            return;
+        }
+        if needs_password && entry.user.is_empty() {
+            return self.ask_password(pane, &entry);
+        }
+        let credentials = Credentials {
+            user: None,
+            password,
+        };
+        self.connect_with(pane, &entry, credentials);
+    }
+
+    fn ask_password(&mut self, pane: PaneId, entry: &SiteEntry) {
+        self.password_prompt = Some(PasswordPrompt {
+            pane,
+            site: entry.id.clone(),
+            name: entry.name.clone(),
+            user: entry.user.clone(),
+            ask_user: entry.user.is_empty(),
+            password: String::new(),
+        });
+    }
+
+    fn connect_with(&mut self, pane: PaneId, entry: &SiteEntry, credentials: Credentials) {
+        let options = self
+            .profile
+            .book
+            .options_for(&self.profile.settings.site, entry);
+        let built = ConnectionSpec::from_site(
+            entry,
+            options,
+            &self.profile.settings,
+            credentials,
+            &self.trusted,
+        );
+        match built {
+            Ok(spec) => {
+                // FlashFXP shows the site's local folder beside it.
+                if !entry.local_path.is_empty() {
+                    self.send(Request::OpenLocal {
+                        pane: pane.other(),
+                        path: entry.local_path.clone().into(),
+                    });
+                }
+                self.send(Request::Connect {
+                    pane,
+                    spec: Box::new(spec),
+                });
+            }
+            Err(SpecError::NoPassword | SpecError::NoUser) => self.ask_password(pane, entry),
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// Answers the question about a site's password: `None` gives up.
+    pub fn answer_password(&mut self, answer: Option<(String, String)>) {
+        let Some(prompt) = self.password_prompt.take() else {
+            return;
+        };
+        let (Some((user, password)), Some(entry)) =
+            (answer, self.profile.book.site(&prompt.site).cloned())
+        else {
+            return;
+        };
+        // "Prompt for password" remembers it until the application closes.
+        self.session_passwords
+            .insert(prompt.site.clone(), password.clone());
+        let credentials = Credentials {
+            user: Some(user),
+            password: Some(password),
+        };
+        self.connect_with(prompt.pane, &entry, credentials);
+    }
+
+    /// Whether a site's password is being asked for.
+    #[must_use]
+    pub fn asks_for_password(&self) -> bool {
+        self.password_prompt.is_some()
+    }
+
+    /// Whether the master password is being asked for.
+    #[must_use]
+    pub fn asks_for_master_password(&self) -> bool {
+        self.vault_prompt.is_some()
+    }
+
+    /// Answers the question about the master password: unlocks the vault,
+    /// or creates it when there is none, then carries on with whatever was
+    /// waiting for it. `None` gives up.
+    pub fn answer_master_password(&mut self, answer: Option<&str>) {
+        let Some(mut prompt) = self.vault_prompt.take() else {
+            return;
+        };
+        let Some(password) = answer else {
+            // Without the vault the site's own password can still be typed.
+            if let Some((pane, id)) = prompt.then
+                && let Some(entry) = self.profile.book.site(&id).cloned()
+            {
+                self.ask_password(pane, &entry);
+            }
+            return;
+        };
+        let creating = matches!(self.profile.vault, VaultState::Absent);
+        let outcome = if password.is_empty() {
+            Err(self.i18n.t("vault-empty"))
+        } else if creating {
+            self.profile
+                .create_vault(password)
+                .map_err(|error| error.to_string())
+        } else {
+            self.profile
+                .unlock(password)
+                .map_err(|_| self.i18n.t("vault-wrong"))
+        };
+        match outcome {
+            Ok(()) => {
+                // The site being edited can now show its stored password.
+                let selection = self.site_manager.selection.clone();
+                if self
+                    .site_manager
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| !draft.is_dirty())
+                {
+                    self.site_manager.select(&self.profile, selection);
+                }
+                if let Some((pane, id)) = prompt.then {
+                    self.connect_site(pane, &id);
+                }
+            }
+            Err(message) => {
+                prompt.error = Some(message);
+                prompt.password.clear();
+                prompt.repeat.clear();
+                self.vault_prompt = Some(prompt);
+            }
+        }
     }
 
     /// Transfers what is selected in the active pane to the other one.
@@ -308,7 +545,8 @@ impl App {
         self.send(Request::OpenLocal { pane, path });
     }
 
-    /// Does what a double click on a row does: enters a folder, transfers a file.
+    /// Does what a double click on a row does: enters a folder; for a file,
+    /// what the preferences say.
     pub fn open_row(&mut self, pane: PaneId, index: usize) {
         self.apply(pane, vec![PaneAction::Open(index)]);
     }
@@ -332,11 +570,21 @@ impl App {
                     };
                     let name = row.raw_name.clone();
                     if row.kind == FileKind::File {
-                        // Double-clicking a file transfers it, as in FlashFXP.
-                        self.send(Request::Transfer {
-                            from: pane,
-                            names: vec![name],
-                        });
+                        let local = self.pane_mut(pane).security == Security::Local;
+                        let actions = &self.profile.settings.actions;
+                        let action = if local {
+                            actions.double_click_local
+                        } else {
+                            actions.double_click_remote
+                        };
+                        // The queue starts at once for now, so queueing and
+                        // transferring are the same thing.
+                        if matches!(action, FileAction::Transfer | FileAction::Queue) {
+                            self.send(Request::Transfer {
+                                from: pane,
+                                names: vec![name],
+                            });
+                        }
                     } else {
                         self.send(Request::ChangeDirectory { pane, path: name });
                     }
@@ -414,8 +662,131 @@ impl App {
         self.apply(PaneId::Left, left_actions);
         self.apply(PaneId::Right, right_actions);
 
-        site_manager::show(&ctx, &mut self.site_manager, &self.i18n, &palette);
+        let outcomes = site_manager::show(
+            &ctx,
+            &mut self.site_manager,
+            &mut self.profile,
+            &self.i18n,
+            &palette,
+        );
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Connect(id) => self.connect_site(self.active, &id),
+                Outcome::OpenVault => self.vault_prompt = Some(VaultPrompt::default()),
+            }
+        }
         self.certificate_window(&ctx);
+        self.vault_window(&ctx);
+        self.password_window(&ctx);
+    }
+
+    /// Asks for the master password, twice when it is being chosen.
+    fn vault_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.vault_prompt else {
+            return;
+        };
+        let creating = matches!(self.profile.vault, VaultState::Absent);
+        let palette = self.theme.palette();
+        let i18n = &self.i18n;
+        let mut decision = None;
+        let title = if creating {
+            "vault-create-title"
+        } else {
+            "vault-unlock-title"
+        };
+        egui::Window::new(i18n.t(title))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                if creating {
+                    ui.label(i18n.t("vault-explain"));
+                    ui.add_space(6.0);
+                }
+                egui::Grid::new("vault_prompt")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        let label = ui.label(i18n.t("vault-master-password")).id;
+                        ui.add(egui::TextEdit::singleline(&mut prompt.password).password(true))
+                            .labelled_by(label);
+                        ui.end_row();
+                        if creating {
+                            let label = ui.label(i18n.t("vault-repeat")).id;
+                            ui.add(egui::TextEdit::singleline(&mut prompt.repeat).password(true))
+                                .labelled_by(label);
+                            ui.end_row();
+                        }
+                    });
+                if let Some(error) = &prompt.error {
+                    ui.label(RichText::new(error).color(palette.error));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let confirm = if creating {
+                        "vault-create"
+                    } else {
+                        "vault-unlock"
+                    };
+                    let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if ui.button(i18n.t(confirm)).clicked() || entered {
+                        if creating && prompt.password != prompt.repeat {
+                            prompt.error = Some(i18n.t("vault-mismatch"));
+                        } else {
+                            decision = Some(Some(prompt.password.clone()));
+                        }
+                    }
+                    if ui.button(i18n.t("action-cancel")).clicked() {
+                        decision = Some(None);
+                    }
+                });
+            });
+        if let Some(answer) = decision {
+            self.answer_master_password(answer.as_deref());
+        }
+    }
+
+    /// Asks for the password of the site being connected to.
+    fn password_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.password_prompt else {
+            return;
+        };
+        let i18n = &self.i18n;
+        let mut decision = None;
+        egui::Window::new(i18n.t("password-title"))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(i18n.t_with("password-question", &[("site", prompt.name.clone().into())]));
+                ui.add_space(6.0);
+                egui::Grid::new("password_prompt")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        if prompt.ask_user {
+                            let label = ui.label(i18n.t("sites-field-user")).id;
+                            ui.add(egui::TextEdit::singleline(&mut prompt.user))
+                                .labelled_by(label);
+                            ui.end_row();
+                        }
+                        let label = ui.label(i18n.t("sites-field-password")).id;
+                        ui.add(egui::TextEdit::singleline(&mut prompt.password).password(true))
+                            .labelled_by(label);
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if ui.button(i18n.t("action-connect")).clicked() || entered {
+                        decision = Some(Some((prompt.user.clone(), prompt.password.clone())));
+                    }
+                    if ui.button(i18n.t("action-cancel")).clicked() {
+                        decision = Some(None);
+                    }
+                });
+            });
+        if let Some(answer) = decision {
+            self.answer_password(answer);
+        }
     }
 
     /// Asks whether to trust a certificate the engine refused.
@@ -433,7 +804,7 @@ impl App {
                     icons::show(ui, Icon::Warning, palette.insecure);
                     ui.label(self.i18n.t_with(
                         "certificate-question",
-                        &[("host", prompt.site.host.clone().into())],
+                        &[("host", prompt.host.clone().into())],
                     ));
                 });
                 ui.weak(self.i18n.t_with(
@@ -471,11 +842,29 @@ impl App {
     /// Answers the certificate question: trusting it connects again with the
     /// certificate approved for the rest of this run.
     pub fn answer_certificate(&mut self, trust: bool) {
-        if let Some(prompt) = self.certificate.take()
+        if let Some(mut prompt) = self.certificate.take()
             && trust
         {
             self.trusted.push(prompt.fingerprint);
-            self.connect_to(prompt.pane, prompt.site);
+            // For a stored site the approval is kept with the site, as
+            // FlashFXP keeps the certificate it was shown.
+            if let Some(site) = prompt
+                .spec
+                .site_id
+                .as_deref()
+                .and_then(|id| self.profile.book.site_mut(id))
+            {
+                site.trusted_certificates
+                    .push(prompt.fingerprint.to_string());
+                if let Err(error) = self.profile.save_sites() {
+                    self.notice = Some(error.to_string());
+                }
+            }
+            prompt.spec.trust.pinned.push(prompt.fingerprint);
+            self.send(Request::Connect {
+                pane: prompt.pane,
+                spec: prompt.spec,
+            });
         }
     }
 

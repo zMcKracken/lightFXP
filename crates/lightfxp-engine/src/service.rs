@@ -9,20 +9,21 @@
 //! Requests are handled one at a time, like FlashFXP handles its queue. While
 //! a transfer runs, other requests wait.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use lightfxp_config::{Scheme, Site};
-use lightfxp_ftp::{AuthMechanism, FtpError, Observer, Security, Session, SessionOptions};
-use lightfxp_net::{Fingerprint, RustlsSession, TlsError, TrustPolicy};
+use lightfxp_ftp::{FtpError, Observer, Security, Session};
+use lightfxp_net::{Fingerprint, RustlsSession, TlsError};
 use lightfxp_proto::{Entry, EntryKind, ListingTime, Reply};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::fxp::{self, FxpOptions};
+use crate::spec::{ConnectionSpec, Protection};
 
 /// One of the two panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,10 +59,8 @@ pub enum Request {
     Connect {
         /// The pane to connect.
         pane: PaneId,
-        /// Where to connect, with credentials.
-        site: Site,
-        /// Which certificates to accept.
-        trust: TrustPolicy,
+        /// Where and how to connect.
+        spec: Box<ConnectionSpec>,
     },
     /// Show a local directory in a pane.
     OpenLocal {
@@ -180,8 +179,10 @@ pub enum Event {
     CertificateRefused {
         /// The pane that was connecting.
         pane: PaneId,
-        /// The site.
-        site: Site,
+        /// The connection that was being made.
+        spec: Box<ConnectionSpec>,
+        /// The host that presented the certificate.
+        host: String,
         /// SHA-256 of the certificate.
         fingerprint: Fingerprint,
         /// Why it was refused.
@@ -255,6 +256,7 @@ pub fn start(wake: Wake) -> Engine {
             wake,
         },
         next_id: 1,
+        backlog: VecDeque::new(),
     };
     tokio::spawn(service.run(incoming));
     Engine { requests, events }
@@ -308,6 +310,17 @@ impl Observer for PaneObserver {
     }
 }
 
+/// Whether another attempt could end differently: the network failed or the
+/// server sent us away for now (421), as opposed to refusing who we are or
+/// what we asked.
+fn worth_retrying(error: &FtpError) -> bool {
+    match error {
+        FtpError::Io(_) | FtpError::Timeout { .. } | FtpError::Closed => true,
+        FtpError::Rejected { code, .. } => *code == 421,
+        _ => false,
+    }
+}
+
 enum Pane {
     Empty,
     Local {
@@ -326,12 +339,22 @@ struct Service {
     panes: [Pane; 2],
     events: Events,
     next_id: u64,
+    /// Requests that arrived while one was being carried out and wait their turn.
+    backlog: VecDeque<Request>,
 }
 
 impl Service {
     async fn run(mut self, mut requests: UnboundedReceiver<Request>) {
-        while let Some(request) = requests.recv().await {
-            self.handle(request).await;
+        loop {
+            // Requests set aside while a connection was being retried come first.
+            let request = match self.backlog.pop_front() {
+                Some(request) => request,
+                None => match requests.recv().await {
+                    Some(request) => request,
+                    None => return,
+                },
+            };
+            self.handle(request, &mut requests).await;
         }
     }
 
@@ -347,9 +370,9 @@ impl Service {
         self.events.send(Event::Failed { pane, message });
     }
 
-    async fn handle(&mut self, request: Request) {
+    async fn handle(&mut self, request: Request, requests: &mut UnboundedReceiver<Request>) {
         match request {
-            Request::Connect { pane, site, trust } => self.connect(pane, site, &trust).await,
+            Request::Connect { pane, spec } => self.connect(pane, spec, requests).await,
             Request::OpenLocal { pane, path } => {
                 *self.pane(pane) = Pane::Local {
                     path,
@@ -390,85 +413,171 @@ impl Service {
         }
     }
 
-    async fn connect(&mut self, pane: PaneId, site: Site, trust: &TrustPolicy) {
-        let observer = Arc::new(PaneObserver {
-            pane,
-            events: self.events.clone(),
-        });
-        self.events.log(
-            Some(pane),
-            LogKind::Note,
-            format!("Connecting to {}:{}", site.host, site.port),
-        );
-
-        let opened = async {
-            let security = match site.scheme {
-                Scheme::Plain => Security::None,
-                Scheme::ExplicitTls => Security::Explicit {
-                    tls: Arc::new(RustlsSession::new(&site.host, trust)?),
-                    mechanism: AuthMechanism::Tls,
-                },
-                Scheme::ImplicitTls => Security::Implicit {
-                    tls: Arc::new(RustlsSession::new(&site.host, trust)?),
-                },
-            };
-            let mut session = Session::connect(
-                &site.host,
-                site.port,
-                security,
-                SessionOptions::default(),
-                observer,
-            )
-            .await?;
-            session
-                .login(&site.user, site.password.as_deref().unwrap_or(""), None)
-                .await?;
-            session.negotiate().await?;
-            if !site.path.is_empty() {
-                session.cwd(&site.path).await?;
-            }
-            let path = session.pwd().await?;
-            Ok::<_, FtpError>((session, path))
-        };
-
-        match opened.await {
-            Ok((session, path)) => {
-                let security = match session.control_tls() {
-                    Some(info) => PaneSecurity::Encrypted(info.protocol.clone()),
-                    None => PaneSecurity::Clear,
-                };
-                *self.pane(pane) = Pane::Remote {
-                    session: Box::new(session),
-                    host: site.host.clone(),
-                    path,
-                    entries: Vec::new(),
-                };
-                self.events.send(Event::PaneOpened {
-                    pane,
-                    title: site.host,
-                    security,
-                });
-                self.refresh(pane).await;
-            }
-            Err(FtpError::Tls(TlsError::UntrustedCertificate {
-                fingerprint,
-                reason,
-                ..
-            })) => {
+    /// Connects a pane: every address in turn, and the whole list again
+    /// after a pause for as many times as the site allows, until one answers
+    /// and lets us in. An untrusted certificate or a refused login stops at
+    /// once: trying again would not change the answer.
+    async fn connect(
+        &mut self,
+        pane: PaneId,
+        spec: Box<ConnectionSpec>,
+        requests: &mut UnboundedReceiver<Request>,
+    ) {
+        if spec.endpoints.is_empty() {
+            return self.fail(Some(pane), "The site has no address.");
+        }
+        let mut last_error = None;
+        for round in 0..=spec.retries {
+            if round > 0 {
                 self.events.log(
                     Some(pane),
-                    LogKind::Error,
-                    format!("The server's certificate is not trusted: {reason}"),
+                    LogKind::Note,
+                    format!(
+                        "Trying again in {} s (attempt {} of {})",
+                        spec.retry_delay.as_secs(),
+                        round + 1,
+                        spec.retries + 1
+                    ),
                 );
-                self.events.send(Event::CertificateRefused {
-                    pane,
-                    site,
-                    fingerprint,
-                    reason,
-                });
+                if !self.pause(pane, spec.retry_delay, requests).await {
+                    return self
+                        .events
+                        .log(Some(pane), LogKind::Note, "Stopped trying to connect");
+                }
             }
-            Err(error) => self.fail(Some(pane), error.to_string()),
+            for (host, port) in &spec.endpoints {
+                self.events.log(
+                    Some(pane),
+                    LogKind::Note,
+                    format!("Connecting to {host}:{port}"),
+                );
+                let attempt = Self::open_session(self.events.clone(), pane, &spec, host, *port);
+                match attempt.await {
+                    Ok((session, path)) => {
+                        let security = match session.control_tls() {
+                            Some(info) => PaneSecurity::Encrypted(info.protocol.clone()),
+                            None => PaneSecurity::Clear,
+                        };
+                        *self.pane(pane) = Pane::Remote {
+                            session: Box::new(session),
+                            host: spec.name.clone(),
+                            path,
+                            entries: Vec::new(),
+                        };
+                        self.events.send(Event::PaneOpened {
+                            pane,
+                            title: spec.name.clone(),
+                            security,
+                        });
+                        return self.refresh(pane).await;
+                    }
+                    Err(FtpError::Tls(TlsError::UntrustedCertificate {
+                        fingerprint,
+                        reason,
+                        ..
+                    })) => {
+                        self.events.log(
+                            Some(pane),
+                            LogKind::Error,
+                            format!("The server's certificate is not trusted: {reason}"),
+                        );
+                        let host = host.clone();
+                        return self.events.send(Event::CertificateRefused {
+                            pane,
+                            spec,
+                            host,
+                            fingerprint,
+                            reason,
+                        });
+                    }
+                    Err(error) if !worth_retrying(&error) => {
+                        return self.fail(Some(pane), error.to_string());
+                    }
+                    Err(error) => {
+                        self.events
+                            .log(Some(pane), LogKind::Error, error.to_string());
+                        last_error = Some(error);
+                    }
+                }
+            }
         }
+        let message = last_error.map_or_else(String::new, |error| error.to_string());
+        self.fail(Some(pane), message);
+    }
+
+    /// Waits before the next attempt at connecting `pane`. Requests that
+    /// arrive meanwhile are set aside for later, except one that makes the
+    /// attempt pointless (disconnecting that pane, or connecting it to
+    /// something else), which ends the wait. Returns whether to go on trying.
+    async fn pause(
+        &mut self,
+        pane: PaneId,
+        delay: Duration,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> bool {
+        let wait = tokio::time::sleep(delay);
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                () = &mut wait => return true,
+                request = requests.recv() => {
+                    let Some(request) = request else {
+                        return false;
+                    };
+                    let gives_up = matches!(
+                        &request,
+                        Request::Disconnect { pane: target }
+                        | Request::Connect { pane: target, .. }
+                        | Request::OpenLocal { pane: target, .. }
+                            if *target == pane
+                    );
+                    self.backlog.push_back(request);
+                    if gives_up {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// One attempt at one address: connect, log in, learn what the server
+    /// can do, send the site's login commands, enter its directory.
+    async fn open_session(
+        events: Events,
+        pane: PaneId,
+        spec: &ConnectionSpec,
+        host: &str,
+        port: u16,
+    ) -> Result<(Session, Vec<u8>), FtpError> {
+        let observer = Arc::new(PaneObserver { pane, events });
+        let security = match spec.protection {
+            Protection::None => Security::None,
+            Protection::Explicit(mechanism) => Security::Explicit {
+                tls: Arc::new(RustlsSession::new(host, &spec.trust)?),
+                mechanism,
+            },
+            Protection::Implicit => Security::Implicit {
+                tls: Arc::new(RustlsSession::new(host, &spec.trust)?),
+            },
+        };
+        let mut session =
+            Session::connect(host, port, security, spec.session.clone(), observer).await?;
+        let account = (!spec.account.is_empty()).then_some(spec.account.as_str());
+        session.login(&spec.user, &spec.password, account).await?;
+        session.negotiate().await?;
+        for command in &spec.login_commands {
+            let command = command.trim();
+            // A site command that fails is shown in the log and no more: the
+            // login itself succeeded.
+            if !command.is_empty() {
+                session.raw(command).await?;
+            }
+        }
+        if !spec.remote_path.is_empty() {
+            session.cwd(&spec.remote_path).await?;
+        }
+        let path = session.pwd().await?;
+        Ok((session, path))
     }
 
     async fn change_directory(&mut self, pane: PaneId, target: &[u8]) {
@@ -801,5 +910,32 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counting<T> {
             self.progress.add(buf.filled().len() - before);
         }
         read
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lightfxp_proto::ReplyParser;
+
+    fn rejected(line: &[u8]) -> FtpError {
+        let reply = ReplyParser::new().push_line(line).unwrap().unwrap();
+        FtpError::rejected("USER someone", &reply)
+    }
+
+    #[test]
+    fn only_failures_that_could_end_differently_are_retried() {
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert!(worth_retrying(&FtpError::Io(refused)));
+        assert!(worth_retrying(&FtpError::Closed));
+        assert!(worth_retrying(&FtpError::Timeout {
+            doing: "connecting",
+            after: Duration::from_secs(1),
+        }));
+        assert!(worth_retrying(&rejected(b"421 Too many users, try later")));
+
+        assert!(!worth_retrying(&rejected(b"530 Login incorrect")));
+        assert!(!worth_retrying(&rejected(b"550 No such directory")));
+        assert!(!worth_retrying(&FtpError::DataBeforeTls));
     }
 }

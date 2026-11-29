@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use lightfxp_config::Site;
+use lightfxp_config::{Settings, Site, SiteEntry, SiteOptions};
 use lightfxp_engine::service::{
     self, Engine, Event, LogKind, PaneId, PaneSecurity, Request, TransferKind,
 };
-use lightfxp_net::TrustPolicy;
+use lightfxp_engine::{ConnectionSpec, Credentials};
 use tokio::net::TcpListener;
 
 async fn start_server(root: PathBuf) -> SocketAddr {
@@ -80,12 +80,20 @@ async fn listing(engine: &mut Engine, wanted: PaneId) -> Vec<String> {
     .await
 }
 
-fn site(address: SocketAddr) -> Site {
-    Site::parse(&format!(
+/// Settings that give up at the first failure, so a test of a failure is quick.
+fn settings() -> Settings {
+    let mut settings = Settings::new();
+    settings.site.retry_count = 0;
+    settings
+}
+
+fn spec(address: SocketAddr) -> Box<ConnectionSpec> {
+    let site = Site::parse(&format!(
         "ftp://tester:secret@127.0.0.1:{}/",
         address.port()
     ))
-    .unwrap()
+    .unwrap();
+    Box::new(ConnectionSpec::from_address(&site, &settings(), &[]))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -123,8 +131,7 @@ async fn browse_upload_and_download_between_a_local_and_a_remote_pane() {
         &engine,
         Request::Connect {
             pane: PaneId::Right,
-            site: site(address),
-            trust: TrustPolicy::default(),
+            spec: spec(address),
         },
     );
     let security = wait_for(&mut engine, |event| match event {
@@ -261,8 +268,7 @@ async fn the_dialogue_is_logged_without_the_password() {
         .requests
         .send(Request::Connect {
             pane: PaneId::Left,
-            site: site(address),
-            trust: TrustPolicy::default(),
+            spec: spec(address),
         })
         .unwrap();
 
@@ -307,12 +313,12 @@ async fn failures_are_reported_and_the_engine_keeps_working() {
 
     // Nothing listens on this port.
     let nowhere = Site::parse("ftp://127.0.0.1:1/").unwrap();
+    let nowhere = Box::new(ConnectionSpec::from_address(&nowhere, &settings(), &[]));
     send(
         &engine,
         Request::Connect {
             pane: PaneId::Left,
-            site: nowhere,
-            trust: TrustPolicy::default(),
+            spec: nowhere,
         },
     );
     wait_for(&mut engine, |event| {
@@ -339,8 +345,7 @@ async fn failures_are_reported_and_the_engine_keeps_working() {
         &engine,
         Request::Connect {
             pane: PaneId::Right,
-            site: site(address),
-            trust: TrustPolicy::default(),
+            spec: spec(address),
         },
     );
     assert_eq!(listing(&mut engine, PaneId::Right).await, ["a folder"]);
@@ -408,4 +413,236 @@ async fn failures_are_reported_and_the_engine_keeps_working() {
         },
     );
     assert_eq!(listing(&mut engine, PaneId::Right).await, ["a folder"]);
+}
+
+/// Collects log lines until the pane lists a directory or fails.
+async fn log_until_settled(engine: &mut Engine) -> (Vec<(LogKind, String)>, Option<Vec<String>>) {
+    let mut log = Vec::new();
+    let listed = wait_for(engine, |event| match event {
+        Event::Log { kind, text, .. } => {
+            log.push((*kind, text.clone()));
+            None
+        }
+        Event::Listing { entries, .. } => Some(Some(names(entries))),
+        Event::Failed { .. } => Some(None),
+        _ => None,
+    })
+    .await;
+    (log, listed)
+}
+
+/// A stored site whose first address is dead, as a bouncer may be.
+fn stored_site(address: SocketAddr) -> ConnectionSpec {
+    let entry = SiteEntry {
+        connection: lightfxp_config::choices::ConnectionType::Ftp,
+        addresses: vec![
+            "127.0.0.1:1".to_owned(),
+            format!("127.0.0.1:{}", address.port()),
+        ],
+        user: "tester".to_owned(),
+        remote_path: "/incoming".to_owned(),
+        login_commands: vec!["NOOP".to_owned(), "  ".to_owned(), "STAT".to_owned()],
+        ..SiteEntry::named("My site")
+    };
+    let credentials = Credentials {
+        user: None,
+        password: Some("secret".to_owned()),
+    };
+    ConnectionSpec::from_site(
+        &entry,
+        SiteOptions::default(),
+        &settings(),
+        credentials,
+        &[],
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_site_tries_its_addresses_in_turn_and_enters_its_directory() {
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("incoming")).unwrap();
+    std::fs::write(remote.path().join("incoming/inside.txt"), b"x").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+
+    let mut engine = service::start(Arc::new(|| {}));
+    engine
+        .requests
+        .send(Request::Connect {
+            pane: PaneId::Right,
+            spec: Box::new(stored_site(address)),
+        })
+        .unwrap();
+    let title = wait_for(&mut engine, |event| match event {
+        Event::PaneOpened { title, .. } => Some(title.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        title, "My site",
+        "the pane is named after the site, not the address"
+    );
+    let (log, listed) = log_until_settled(&mut engine).await;
+    assert_eq!(listed, Some(vec!["inside.txt".to_owned()]), "{log:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_order_of_the_dialogue_of_a_stored_site() {
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("incoming")).unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = service::start(Arc::new(|| {}));
+    engine
+        .requests
+        .send(Request::Connect {
+            pane: PaneId::Left,
+            spec: Box::new(stored_site(address)),
+        })
+        .unwrap();
+    let (log, listed) = log_until_settled(&mut engine).await;
+    assert!(listed.is_some(), "{log:?}");
+
+    let position = |wanted: &str| {
+        log.iter()
+            .position(|(_, text)| text.starts_with(wanted))
+            .unwrap_or_else(|| panic!("`{wanted}` is not in the log: {log:#?}"))
+    };
+    let dead = position("Connecting to 127.0.0.1:1");
+    let alive = position(&format!("Connecting to 127.0.0.1:{}", address.port()));
+    let (user, noop, stat, cwd) = (
+        position("USER tester"),
+        position("NOOP"),
+        position("STAT"),
+        position("CWD /incoming"),
+    );
+    assert!(dead < alive, "addresses are tried in the order given");
+    assert!(
+        alive < user && user < noop,
+        "login commands come after the login"
+    );
+    assert!(noop < stat, "login commands keep their order");
+    assert!(
+        stat < cwd,
+        "the remote path is entered after the login commands"
+    );
+    assert!(
+        log[dead..alive]
+            .iter()
+            .any(|(kind, _)| *kind == LogKind::Error),
+        "the failure of the first address is shown"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_site_is_tried_as_many_times_as_it_allows() {
+    let site = Site::parse("ftp://127.0.0.1:1/").unwrap();
+    for retries in [0u32, 1, 3] {
+        let mut spec = ConnectionSpec::from_address(&site, &settings(), &[]);
+        spec.retries = retries;
+        spec.retry_delay = Duration::from_millis(30);
+        let mut engine = service::start(Arc::new(|| {}));
+        let started = std::time::Instant::now();
+        engine
+            .requests
+            .send(Request::Connect {
+                pane: PaneId::Left,
+                spec: Box::new(spec),
+            })
+            .unwrap();
+        let (log, listed) = log_until_settled(&mut engine).await;
+        assert_eq!(listed, None);
+        let count = |prefix: &str| {
+            u32::try_from(
+                log.iter()
+                    .filter(|(_, text)| text.starts_with(prefix))
+                    .count(),
+            )
+            .unwrap()
+        };
+        assert_eq!(count("Connecting to"), retries + 1, "{log:?}");
+        assert_eq!(count("Trying again"), retries);
+        assert!(
+            started.elapsed() >= Duration::from_millis(30) * retries,
+            "the pause between attempts is respected"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_without_addresses_fails_at_once() {
+    let site = Site::parse("ftp://127.0.0.1:1/").unwrap();
+    let mut spec = ConnectionSpec::from_address(&site, &settings(), &[]);
+    spec.endpoints.clear();
+    let mut engine = service::start(Arc::new(|| {}));
+    engine
+        .requests
+        .send(Request::Connect {
+            pane: PaneId::Left,
+            spec: Box::new(spec),
+        })
+        .unwrap();
+    let (_, listed) = log_until_settled(&mut engine).await;
+    assert_eq!(listed, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnecting_stops_the_attempts_and_other_requests_wait_their_turn() {
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("here.txt"), b"x").unwrap();
+    let site = Site::parse("ftp://127.0.0.1:1/").unwrap();
+    let mut spec = ConnectionSpec::from_address(&site, &settings(), &[]);
+    spec.retries = 50;
+    spec.retry_delay = Duration::from_secs(30);
+
+    let mut engine = service::start(Arc::new(|| {}));
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    let started = std::time::Instant::now();
+    send(
+        &engine,
+        Request::Connect {
+            pane: PaneId::Left,
+            spec: Box::new(spec),
+        },
+    );
+    // The first attempt fails and the long pause begins.
+    wait_for(&mut engine, |event| match event {
+        Event::Log { text, .. } if text.starts_with("Trying again") => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Something for the other pane does not interrupt, and is not lost.
+    send(
+        &engine,
+        Request::OpenLocal {
+            pane: PaneId::Right,
+            path: local.path().to_owned(),
+        },
+    );
+    send(&engine, Request::Disconnect { pane: PaneId::Left });
+
+    let mut stopped = false;
+    let listed = wait_for(&mut engine, |event| match event {
+        Event::Log { text, .. } if text == "Stopped trying to connect" => {
+            stopped = true;
+            None
+        }
+        Event::Listing {
+            pane: PaneId::Right,
+            entries,
+            ..
+        } => Some(names(entries)),
+        _ => None,
+    })
+    .await;
+    assert!(stopped, "the attempts ended before the other request ran");
+    assert_eq!(listed, ["here.txt"]);
+    wait_for(&mut engine, |event| {
+        matches!(event, Event::PaneClosed { pane: PaneId::Left }).then_some(())
+    })
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "nobody waited for the 30 s pause"
+    );
 }

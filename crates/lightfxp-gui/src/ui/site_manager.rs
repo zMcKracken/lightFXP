@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Site Manager window: the site tree on the left, the selected site's
-//! options on the right, with a search box that filters options across all
-//! sections.
+//! The Site Manager window: the tree of sites and groups on the left, the
+//! selected one's options on the right, with a search box that filters
+//! options across all sections.
+//!
+//! Options that can be set for everything, for a group or for a site show
+//! the value they inherit as their first choice, the way FlashFXP's
+//! "(Global)" entries do.
 
 use eframe::egui::{self, RichText};
+use lightfxp_config::choices::{
+    ConnectionType, DataMode, ListCommand, ListParameters, LoginType, PassiveAddress, Pret,
+    SiteToSiteMethod, TlsFloor,
+};
+use lightfxp_config::sites::parse_endpoint;
+use lightfxp_config::{SiteBookError, SiteEntry, SiteOptions, SiteOverrides, resolve};
 
 use crate::i18n::I18n;
-use crate::model::{
-    ConnectionType, DataMode, ListCommand, LoginType, SiteProfile, SiteToSiteMethod,
-};
+use crate::profile::{Profile, VaultState};
 use crate::theme::Palette;
 use crate::ui::icons::{self, Icon};
 
@@ -24,10 +32,18 @@ pub enum Section {
     Tls,
     /// Site-to-site behaviour.
     Transfer,
+    /// Timeouts, retries, local address.
+    Connection,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [Self::General, Self::Ftp, Self::Tls, Self::Transfer];
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Ftp,
+        Self::Tls,
+        Self::Transfer,
+        Self::Connection,
+    ];
 
     const fn title_key(self) -> &'static str {
         match self {
@@ -35,8 +51,127 @@ impl Section {
             Self::Ftp => "sites-section-ftp",
             Self::Tls => "sites-section-tls",
             Self::Transfer => "sites-section-transfer",
+            Self::Connection => "sites-section-connection",
         }
     }
+}
+
+/// What is selected in the tree.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Selection {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// The site with this identifier.
+    Site(String),
+    /// The group with this path.
+    Group(Vec<String>),
+}
+
+/// A site being edited: a copy, written back when saved.
+#[derive(Debug, Clone)]
+pub struct Draft {
+    /// The site as edited so far.
+    pub entry: SiteEntry,
+    /// The addresses, one per line.
+    pub addresses: String,
+    /// The port, as typed. Empty for the connection type's usual one.
+    pub port: String,
+    /// The password, as typed.
+    pub password: String,
+    /// Whether the site is not in the book yet.
+    pub is_new: bool,
+    saved: (SiteEntry, String, String, String),
+}
+
+impl Draft {
+    fn of(entry: &SiteEntry, password: Option<String>, is_new: bool) -> Self {
+        let addresses = entry.addresses.join("\n");
+        let port = if entry.port == 0 {
+            String::new()
+        } else {
+            entry.port.to_string()
+        };
+        let password = password.unwrap_or_default();
+        Self {
+            entry: entry.clone(),
+            saved: (
+                entry.clone(),
+                addresses.clone(),
+                port.clone(),
+                password.clone(),
+            ),
+            addresses,
+            port,
+            password,
+            is_new,
+        }
+    }
+
+    /// Whether anything was changed since the site was opened or saved.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.is_new
+            || self.saved.0 != self.entry
+            || self.saved.1 != self.addresses
+            || self.saved.2 != self.port
+            || self.saved.3 != self.password
+    }
+
+    /// The site as it would be saved, or the message key of what is wrong.
+    fn finish(&self) -> Result<SiteEntry, &'static str> {
+        let mut entry = self.entry.clone();
+        entry.name = entry.name.trim().to_owned();
+        if entry.name.is_empty() {
+            return Err("sites-error-name");
+        }
+        entry.port = match self.port.trim() {
+            "" => 0,
+            text => text
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or("sites-error-port")?,
+        };
+        entry.addresses = self
+            .addresses
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let readable = entry
+            .addresses
+            .iter()
+            .all(|address| parse_endpoint(address, 21).is_some());
+        if entry.addresses.is_empty() || !readable {
+            return Err("sites-error-address");
+        }
+        if entry.start_at >= entry.addresses.len() {
+            entry.start_at = 0;
+        }
+        Ok(entry)
+    }
+}
+
+/// A group being edited.
+#[derive(Debug, Clone)]
+pub struct GroupDraft {
+    /// Where the group is now.
+    pub path: Vec<String>,
+    /// Its name, as typed.
+    pub name: String,
+    /// The options it sets.
+    pub options: SiteOverrides,
+}
+
+/// What the window asks the application to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Connect to the site with this identifier.
+    Connect(String),
+    /// Ask for the master password, or offer to create the vault.
+    OpenVault,
 }
 
 /// State of the Site Manager window.
@@ -44,119 +179,555 @@ impl Section {
 pub struct SiteManager {
     /// Whether the window is shown.
     pub open: bool,
-    /// All sites.
-    pub sites: Vec<SiteProfile>,
-    /// Index of the site being edited.
-    pub selected: usize,
+    /// What is selected in the tree.
+    pub selection: Selection,
+    /// The site being edited.
+    pub draft: Option<Draft>,
+    /// The group being edited.
+    pub group: Option<GroupDraft>,
     /// Filter for the site tree.
     pub site_search: String,
     /// Filter for the options.
     pub option_search: String,
     /// Section shown when no option filter is active.
     pub section: Section,
+    /// The latest problem or confirmation, already translated.
+    pub message: Option<String>,
+    /// Where the user wants to go while the current site has unsaved changes.
+    pub pending: Option<Selection>,
+    confirm_delete: bool,
+}
+
+impl Default for SiteManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SiteManager {
-    /// A closed window over the given sites.
+    /// A closed window with nothing selected.
     #[must_use]
-    pub fn new(sites: Vec<SiteProfile>) -> Self {
+    pub const fn new() -> Self {
         Self {
             open: false,
-            sites,
-            selected: 0,
+            selection: Selection::Nothing,
+            draft: None,
+            group: None,
             site_search: String::new(),
             option_search: String::new(),
             section: Section::General,
+            message: None,
+            pending: None,
+            confirm_delete: false,
+        }
+    }
+
+    /// Selects something in the tree and opens it for editing, discarding
+    /// unsaved changes to what was selected before.
+    pub fn select(&mut self, profile: &Profile, selection: Selection) {
+        self.draft = None;
+        self.group = None;
+        self.pending = None;
+        self.confirm_delete = false;
+        self.message = None;
+        match &selection {
+            Selection::Nothing => {}
+            Selection::Site(id) => {
+                let Some(entry) = profile.book.site(id) else {
+                    self.selection = Selection::Nothing;
+                    return;
+                };
+                self.draft = Some(Draft::of(entry, profile.password_of(entry), false));
+            }
+            Selection::Group(path) => {
+                self.group = Some(GroupDraft {
+                    path: path.clone(),
+                    name: path.last().cloned().unwrap_or_default(),
+                    options: profile
+                        .book
+                        .group_options(path)
+                        .cloned()
+                        .unwrap_or_default(),
+                });
+            }
+        }
+        self.selection = selection;
+    }
+
+    /// Selects the first site, if nothing is selected: what the window shows
+    /// when it opens.
+    pub fn select_something(&mut self, profile: &Profile) {
+        if self.selection == Selection::Nothing
+            && self.draft.is_none()
+            && let Some(first) = profile.book.sites.first()
+        {
+            self.select(profile, Selection::Site(first.id.clone()));
+        }
+    }
+
+    /// FlashFXP "New > Site": starts a site in the selected group. It joins
+    /// the book when saved.
+    pub fn new_site(&mut self, i18n: &I18n) {
+        let group = match &self.selection {
+            Selection::Group(path) => path.clone(),
+            _ => self
+                .draft
+                .as_ref()
+                .map_or_else(Vec::new, |draft| draft.entry.group.clone()),
+        };
+        let entry = SiteEntry {
+            group,
+            ..SiteEntry::named(&i18n.t("sites-new-site"))
+        };
+        self.selection = Selection::Site(entry.id.clone());
+        self.draft = Some(Draft::of(&entry, None, true));
+        self.group = None;
+        self.section = Section::General;
+        self.message = None;
+        self.confirm_delete = false;
+    }
+
+    /// FlashFXP "New > Group": adds a group inside the selected one.
+    pub fn new_group(&mut self, profile: &mut Profile, i18n: &I18n) {
+        let mut path = match &self.selection {
+            Selection::Group(path) => path.clone(),
+            _ => Vec::new(),
+        };
+        let base = i18n.t("sites-new-group");
+        let mut name = base.clone();
+        let mut number = 2;
+        loop {
+            path.push(name);
+            if !profile.book.has_group(&path) {
+                break;
+            }
+            path.pop();
+            name = format!("{base} ({number})");
+            number += 1;
+        }
+        match profile.book.add_group(&path) {
+            Ok(()) => {
+                self.persist(profile, i18n);
+                self.select(profile, Selection::Group(path));
+            }
+            Err(error) => self.message = Some(book_error(&error, i18n)),
+        }
+    }
+
+    fn persist(&mut self, profile: &Profile, i18n: &I18n) -> bool {
+        match profile.save_sites() {
+            Ok(()) => true,
+            Err(error) => {
+                self.message = Some(storage_error(&error, i18n));
+                false
+            }
+        }
+    }
+
+    /// Writes the site or group being edited to the book, the password to
+    /// the vault, and both to disk. Returns whether it worked; the reason is
+    /// in [`Self::message`] when it did not.
+    pub fn save(&mut self, profile: &mut Profile, i18n: &I18n) -> bool {
+        if self.group.is_some() {
+            return self.save_group(profile, i18n);
+        }
+        let Some(draft) = &self.draft else {
+            return true;
+        };
+        let entry = match draft.finish() {
+            Ok(entry) => entry,
+            Err(key) => {
+                self.message = Some(i18n.t(key));
+                return false;
+            }
+        };
+        let stored = if draft.is_new {
+            profile.book.add_site(entry.clone()).map(drop)
+        } else {
+            profile.book.update_site(entry.clone())
+        };
+        if let Err(error) = stored {
+            self.message = Some(book_error(&error, i18n));
+            return false;
+        }
+        let password = if entry.stores_password() {
+            draft.password.as_str()
+        } else {
+            ""
+        };
+        if let Err(error) = profile.set_password(&entry, password) {
+            self.message = Some(storage_error(&error, i18n));
+            return false;
+        }
+        if !self.persist(profile, i18n) {
+            return false;
+        }
+        self.select(profile, Selection::Site(entry.id));
+        self.message = Some(i18n.t("sites-saved"));
+        true
+    }
+
+    fn save_group(&mut self, profile: &mut Profile, i18n: &I18n) -> bool {
+        let Some(group) = self.group.clone() else {
+            return true;
+        };
+        let name = group.name.trim();
+        let renamed = profile.book.rename_group(&group.path, name);
+        if let Err(error) = renamed {
+            self.message = Some(book_error(&error, i18n));
+            return false;
+        }
+        let mut path = group.path.clone();
+        if let Some(last) = path.last_mut() {
+            name.clone_into(last);
+        }
+        if let Err(error) = profile.book.set_group_options(&path, group.options) {
+            self.message = Some(book_error(&error, i18n));
+            return false;
+        }
+        if !self.persist(profile, i18n) {
+            return false;
+        }
+        self.select(profile, Selection::Group(path));
+        self.message = Some(i18n.t("sites-saved"));
+        true
+    }
+
+    /// FlashFXP "Delete": removes the selected site, or the selected group
+    /// with everything inside, and their secrets.
+    pub fn delete(&mut self, profile: &mut Profile, i18n: &I18n) {
+        let removed = match &self.selection {
+            Selection::Nothing => return,
+            Selection::Site(id) => match profile.book.remove_site(id) {
+                Ok(site) => vec![site],
+                // A site that was never saved only has to be forgotten.
+                Err(_) => Vec::new(),
+            },
+            Selection::Group(path) => profile.book.remove_group(path).unwrap_or_default(),
+        };
+        for site in &removed {
+            if let Err(error) = profile.forget_secrets(site) {
+                self.message = Some(storage_error(&error, i18n));
+            }
+        }
+        self.persist(profile, i18n);
+        let message = self.message.take();
+        self.select(profile, Selection::Nothing);
+        self.message = message;
+    }
+
+    /// FlashFXP "Copy": duplicates the selected site with its password.
+    pub fn duplicate(&mut self, profile: &mut Profile, i18n: &I18n) {
+        let Selection::Site(id) = &self.selection else {
+            return;
+        };
+        let Ok(copy) = profile.book.duplicate_site(id) else {
+            return;
+        };
+        if let (Some(from), Some(to)) = (profile.book.site(id), profile.book.site(&copy)) {
+            let (from, to) = (from.clone(), to.clone());
+            if let Err(error) = profile.copy_secrets(&from, &to) {
+                self.message = Some(storage_error(&error, i18n));
+            }
+        }
+        self.persist(profile, i18n);
+        self.select(profile, Selection::Site(copy));
+    }
+
+    /// Goes to another entry of the tree. With unsaved changes, the
+    /// preferences decide: ask first, or save without asking.
+    pub fn go_to(&mut self, profile: &mut Profile, i18n: &I18n, target: Selection) {
+        let dirty = self.draft.as_ref().is_some_and(Draft::is_dirty);
+        if !dirty {
+            self.select(profile, target);
+        } else if profile.settings.confirmations.save_site_changes {
+            self.pending = Some(target);
+        } else if self.save(profile, i18n) {
+            self.select(profile, target);
         }
     }
 }
 
-/// Draws the window if it is open.
-pub fn show(ctx: &egui::Context, state: &mut SiteManager, i18n: &I18n, palette: &Palette) {
-    let mut open = state.open;
+fn book_error(error: &SiteBookError, i18n: &I18n) -> String {
+    match error {
+        SiteBookError::EmptyName => i18n.t("sites-error-name"),
+        SiteBookError::Duplicate(_) => i18n.t("sites-error-duplicate"),
+        other => other.to_string(),
+    }
+}
+
+fn storage_error(error: &dyn std::fmt::Display, i18n: &I18n) -> String {
+    i18n.t_with(
+        "sites-error-storage",
+        &[("reason", error.to_string().into())],
+    )
+}
+
+/// Draws the window if it is open and returns what it asks for.
+pub fn show(
+    ctx: &egui::Context,
+    state: &mut SiteManager,
+    profile: &mut Profile,
+    i18n: &I18n,
+    palette: &Palette,
+) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    if !state.open {
+        return outcomes;
+    }
+    state.select_something(profile);
+    let mut open = true;
+    let mut close = false;
     egui::Window::new(i18n.t("sites-title"))
         .open(&mut open)
         .collapsible(false)
-        .default_size([880.0, 540.0])
-        .min_size([640.0, 380.0])
+        .default_size([900.0, 560.0])
+        .min_size([680.0, 400.0])
         .show(ctx, |ui| {
             egui::Panel::left("site_manager_tree")
                 .resizable(true)
-                .default_size(230.0)
+                .default_size(240.0)
                 .show(ui, |ui| {
-                    tree(ui, state, i18n, palette);
+                    tree(ui, state, profile, i18n, palette);
                 });
             egui::CentralPanel::default().show(ui, |ui| {
-                editor(ui, state, i18n, palette);
+                close = editor(ui, state, profile, i18n, palette, &mut outcomes);
             });
         });
-    state.open = open;
+    state.open = open && !close;
+    outcomes
 }
 
-fn tree(ui: &mut egui::Ui, state: &mut SiteManager, i18n: &I18n, palette: &Palette) {
+fn tree(
+    ui: &mut egui::Ui,
+    state: &mut SiteManager,
+    profile: &mut Profile,
+    i18n: &I18n,
+    palette: &Palette,
+) {
     ui.add(
         egui::TextEdit::singleline(&mut state.site_search)
             .hint_text(i18n.t("sites-search-hint"))
             .desired_width(f32::INFINITY),
     );
+    let mut new_site = false;
+    let mut new_group = false;
     ui.horizontal(|ui| {
         let tint = ui.visuals().text_color();
-        let _ = icons::button(ui, Icon::Plus, &i18n.t("sites-new-site"), tint);
-        let _ = icons::button(ui, Icon::Plus, &i18n.t("sites-new-group"), tint);
+        new_site = icons::button(ui, Icon::Plus, &i18n.t("sites-new-site"), tint).clicked();
+        new_group = icons::button(ui, Icon::Plus, &i18n.t("sites-new-group"), tint).clicked();
     });
     ui.separator();
 
-    let filter = state.site_search.to_lowercase();
-    let mut groups: Vec<&str> = state.sites.iter().map(|site| site.group.as_str()).collect();
-    groups.dedup();
-    let groups: Vec<String> = groups.into_iter().map(str::to_owned).collect();
-
+    let mut clicked = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for group in &groups {
-                egui::CollapsingHeader::new(RichText::new(group).strong())
-                    .id_salt(("site_group", group))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for (index, site) in state.sites.iter().enumerate() {
-                            if &site.group != group || !site.name.to_lowercase().contains(&filter) {
-                                continue;
-                            }
-                            let (icon, tint) = match site.connection {
-                                ConnectionType::Ftp => (Icon::Unlock, palette.insecure),
-                                _ if site.legacy_tls => (Icon::Warning, palette.insecure),
-                                _ => (Icon::Lock, palette.secure),
-                            };
-                            let clicked = ui
-                                .horizontal(|ui| {
-                                    icons::show(ui, icon, tint);
-                                    ui.selectable_label(state.selected == index, &site.name)
-                                        .clicked()
-                                })
-                                .inner;
-                            if clicked {
-                                state.selected = index;
-                            }
-                        }
-                    });
+            let filter = state.site_search.trim();
+            if filter.is_empty() {
+                let mut path = Vec::new();
+                tree_level(ui, state, profile, palette, &mut path, &mut clicked);
+            } else {
+                // A search shows the matches as a flat list.
+                for site in profile.book.search(filter) {
+                    site_row(ui, state, site, palette, &mut clicked);
+                }
+            }
+            if let Some(draft) = state.draft.as_ref().filter(|draft| draft.is_new) {
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Plus, palette.accent);
+                    let _ = ui.selectable_label(true, RichText::new(&draft.entry.name).italics());
+                });
             }
         });
+
+    if let Some(target) = clicked {
+        state.go_to(profile, i18n, target);
+    }
+    if new_site {
+        state.new_site(i18n);
+    }
+    if new_group {
+        state.new_group(profile, i18n);
+    }
 }
 
-fn editor(ui: &mut egui::Ui, state: &mut SiteManager, i18n: &I18n, palette: &Palette) {
-    let Some(site) = state.sites.get_mut(state.selected) else {
-        return;
+fn tree_level(
+    ui: &mut egui::Ui,
+    state: &SiteManager,
+    profile: &Profile,
+    palette: &Palette,
+    path: &mut Vec<String>,
+    clicked: &mut Option<Selection>,
+) {
+    let groups: Vec<String> = profile
+        .book
+        .groups_in(path)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for name in groups {
+        path.push(name.clone());
+        let selected = matches!(&state.selection, Selection::Group(current) if current == path);
+        let title = if selected {
+            RichText::new(&name).strong().color(palette.accent)
+        } else {
+            RichText::new(&name).strong()
+        };
+        let header = egui::CollapsingHeader::new(title)
+            .id_salt(("site_group", path.clone()))
+            .default_open(true)
+            .show(ui, |ui| {
+                tree_level(ui, state, profile, palette, path, clicked);
+            });
+        if header.header_response.clicked() {
+            *clicked = Some(Selection::Group(path.clone()));
+        }
+        path.pop();
+    }
+    for site in profile.book.sites_in(path) {
+        site_row(ui, state, site, palette, clicked);
+    }
+}
+
+fn site_row(
+    ui: &mut egui::Ui,
+    state: &SiteManager,
+    site: &SiteEntry,
+    palette: &Palette,
+    clicked: &mut Option<Selection>,
+) {
+    let (icon, tint) = if site.connection.is_encrypted() {
+        (Icon::Lock, palette.secure)
+    } else {
+        (Icon::Unlock, palette.insecure)
+    };
+    let selected = matches!(&state.selection, Selection::Site(id) if *id == site.id);
+    let name = if site.disabled {
+        RichText::new(&site.name).weak()
+    } else {
+        RichText::new(&site.name)
+    };
+    ui.horizontal(|ui| {
+        icons::show(ui, icon, tint);
+        if ui.selectable_label(selected, name).clicked() {
+            *clicked = Some(Selection::Site(site.id.clone()));
+        }
+    });
+}
+
+/// Draws the right-hand side. Returns whether the window should close.
+#[expect(clippy::too_many_lines, reason = "one block per part of the editor")]
+fn editor(
+    ui: &mut egui::Ui,
+    state: &mut SiteManager,
+    profile: &mut Profile,
+    i18n: &I18n,
+    palette: &Palette,
+    outcomes: &mut Vec<Outcome>,
+) -> bool {
+    let mut close = false;
+
+    // Buttons first, at the bottom, so the scrolling area takes what is left.
+    let mut save = false;
+    let mut connect = false;
+    let mut delete = false;
+    let mut duplicate = false;
+    let has_site = state.draft.is_some();
+    let has_any = has_site || state.group.is_some();
+    egui::Panel::bottom("site_manager_buttons")
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            ui.separator();
+            if let Some(target) = state.pending.clone() {
+                let name = state
+                    .draft
+                    .as_ref()
+                    .map_or_else(String::new, |draft| draft.entry.name.clone());
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Warning, palette.insecure);
+                    ui.label(i18n.t_with("sites-unsaved", &[("name", name.into())]));
+                    if ui.button(i18n.t("action-save")).clicked() && state.save(profile, i18n) {
+                        state.select(profile, target.clone());
+                    }
+                    if ui.button(i18n.t("action-discard")).clicked() {
+                        state.select(profile, target);
+                    }
+                    if ui.button(i18n.t("action-cancel")).clicked() {
+                        state.pending = None;
+                    }
+                });
+            }
+            if let Some(message) = &state.message {
+                ui.label(RichText::new(message).color(palette.accent));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = ui.button(i18n.t("action-close")).clicked();
+                ui.add_enabled_ui(has_any, |ui| {
+                    save = ui.button(i18n.t("action-save")).clicked();
+                });
+                ui.add_enabled_ui(has_site, |ui| {
+                    connect = ui
+                        .button(RichText::new(i18n.t("action-connect")).strong())
+                        .clicked();
+                });
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(has_any, |ui| {
+                        let key = if state.confirm_delete {
+                            "sites-delete-confirm"
+                        } else {
+                            "sites-delete"
+                        };
+                        delete = ui.button(i18n.t(key)).clicked();
+                    });
+                    ui.add_enabled_ui(has_site, |ui| {
+                        duplicate = ui.button(i18n.t("sites-duplicate")).clicked();
+                    });
+                });
+            });
+        });
+
+    if !has_any {
+        ui.centered_and_justified(|ui| {
+            ui.weak(i18n.t("sites-none-selected"));
+        });
+        return close;
+    }
+
+    // What the site or group would get from above, without its own choices.
+    let inherited = {
+        let book = &profile.book;
+        let path: &[String] = match (&state.draft, &state.group) {
+            (Some(draft), _) => &draft.entry.group,
+            (None, Some(group)) => group.path.split_last().map_or(&[], |(_, parent)| parent),
+            (None, None) => &[],
+        };
+        let groups = (1..=path.len())
+            .filter_map(|depth| path.get(..depth))
+            .filter_map(|path| book.group_options(path));
+        resolve(&profile.settings.site, groups, &SiteOverrides::default())
     };
 
-    ui.horizontal(|ui| {
-        ui.heading(&site.name);
-        ui.weak(&site.group);
-    });
-    if site.legacy_tls {
+    if let Some(draft) = &state.draft {
         ui.horizontal(|ui| {
-            icons::show(ui, Icon::Warning, palette.insecure);
-            ui.label(RichText::new(i18n.t("sites-legacy-warning")).color(palette.insecure));
+            ui.heading(&draft.entry.name);
+            ui.weak(draft.entry.group.join(" / "));
+        });
+        let options = {
+            let mut options = inherited.clone();
+            draft.entry.options.apply_to(&mut options);
+            options
+        };
+        if draft.entry.connection.is_encrypted() && options.needs_legacy_tls() {
+            ui.horizontal(|ui| {
+                icons::show(ui, Icon::Warning, palette.insecure);
+                ui.label(RichText::new(i18n.t("sites-legacy-warning")).color(palette.insecure));
+            });
+        }
+    } else if let Some(group) = &state.group {
+        ui.horizontal(|ui| {
+            ui.heading(&group.name);
+            ui.weak(i18n.t("sites-group-note"));
         });
     }
     ui.add_space(4.0);
@@ -169,7 +740,7 @@ fn editor(ui: &mut egui::Ui, state: &mut SiteManager, i18n: &I18n, palette: &Pal
             ui.add(
                 egui::TextEdit::singleline(&mut state.option_search)
                     .hint_text(i18n.t("sites-options-search-hint"))
-                    .desired_width(220.0),
+                    .desired_width(200.0),
             );
             icons::show(ui, Icon::Search, ui.visuals().weak_text_color());
         });
@@ -177,46 +748,83 @@ fn editor(ui: &mut egui::Ui, state: &mut SiteManager, i18n: &I18n, palette: &Pal
     ui.separator();
 
     let filter = state.option_search.trim().to_lowercase();
+    let vault_open = profile.vault_is_open();
+    let vault_exists = !matches!(profile.vault, VaultState::Absent);
+    let vault = (vault_open, vault_exists);
+    let mut open_vault = false;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if filter.is_empty() {
-                section(ui, state.section, site, i18n, &filter);
+            let sections = if filter.is_empty() {
+                vec![state.section]
             } else {
                 // A filter looks through every section at once.
-                for candidate in Section::ALL {
+                Section::ALL.to_vec()
+            };
+            for section in sections {
+                if !filter.is_empty() {
+                    // A section with nothing that matches is left out whole.
+                    let mut probe = Fields {
+                        ui,
+                        i18n,
+                        filter: &filter,
+                        matched: Some(0),
+                    };
+                    section_rows(&mut probe, section, state, &inherited, vault);
+                    if probe.matched == Some(0) {
+                        continue;
+                    }
                     ui.label(
-                        RichText::new(i18n.t(candidate.title_key()))
+                        RichText::new(i18n.t(section.title_key()))
                             .strong()
                             .color(palette.accent),
                     );
-                    section(ui, candidate, site, i18n, &filter);
+                }
+                egui::Grid::new(("site_options", section.title_key()))
+                    .num_columns(2)
+                    .spacing([18.0, 9.0])
+                    .show(ui, |ui| {
+                        let mut fields = Fields {
+                            ui,
+                            i18n,
+                            filter: &filter,
+                            matched: None,
+                        };
+                        open_vault |= section_rows(&mut fields, section, state, &inherited, vault);
+                    });
+                if !filter.is_empty() {
                     ui.add_space(8.0);
                 }
             }
         });
 
-    ui.separator();
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let _ = ui.button(i18n.t("action-close"));
-        let _ = ui.button(i18n.t("action-save"));
-        let _ = ui.button(RichText::new(i18n.t("action-connect")).strong());
-    });
-}
-
-fn section(ui: &mut egui::Ui, section: Section, site: &mut SiteProfile, i18n: &I18n, filter: &str) {
-    egui::Grid::new(("site_options", section.title_key()))
-        .num_columns(2)
-        .spacing([18.0, 9.0])
-        .show(ui, |ui| {
-            let mut fields = Fields { ui, i18n, filter };
-            match section {
-                Section::General => general(&mut fields, site),
-                Section::Ftp => ftp(&mut fields, site),
-                Section::Tls => tls(&mut fields, site),
-                Section::Transfer => transfer(&mut fields, site),
-            }
-        });
+    if open_vault {
+        outcomes.push(Outcome::OpenVault);
+    }
+    if save || connect {
+        // Connecting uses what is on screen, so it is saved first.
+        let saved = state.save(profile, i18n);
+        if saved
+            && connect
+            && let Selection::Site(id) = &state.selection
+        {
+            outcomes.push(Outcome::Connect(id.clone()));
+            close = true;
+        }
+    }
+    if delete {
+        if state.confirm_delete || !profile.settings.confirmations.delete {
+            state.delete(profile, i18n);
+        } else {
+            state.confirm_delete = true;
+        }
+    } else if save || connect || duplicate {
+        state.confirm_delete = false;
+    }
+    if duplicate {
+        state.duplicate(profile, i18n);
+    }
+    close
 }
 
 /// Draws labelled option rows, hiding those that do not match the filter.
@@ -224,37 +832,68 @@ struct Fields<'a> {
     ui: &'a mut egui::Ui,
     i18n: &'a I18n,
     filter: &'a str,
+    /// When present, nothing is drawn: the rows that would be are counted.
+    matched: Option<usize>,
+}
+
+/// The rows of one section, for the site or the group being edited.
+/// Returns whether the vault was asked for.
+fn section_rows(
+    fields: &mut Fields<'_>,
+    section: Section,
+    state: &mut SiteManager,
+    inherited: &SiteOptions,
+    vault: (bool, bool),
+) -> bool {
+    if let Some(draft) = &mut state.draft {
+        match section {
+            Section::General => return general(fields, draft, vault),
+            Section::Tls => {
+                certificates(fields, &mut draft.entry);
+                options(fields, section, &mut draft.entry.options, inherited);
+            }
+            _ => options(fields, section, &mut draft.entry.options, inherited),
+        }
+    } else if let Some(group) = &mut state.group {
+        if section == Section::General {
+            fields.text("sites-group-rename", &mut group.name);
+        } else {
+            options(fields, section, &mut group.options, inherited);
+        }
+    }
+    false
 }
 
 impl Fields<'_> {
     /// One option: its label, then the widget, tied together for screen readers.
-    fn row(&mut self, label_key: &str, widget: impl FnOnce(&mut egui::Ui) -> egui::Response) {
+    fn row(&mut self, label_key: &str, widget: impl FnOnce(&mut egui::Ui, egui::Id)) {
         let label = self.i18n.t(label_key);
         if !self.filter.is_empty() && !label.to_lowercase().contains(self.filter) {
             return;
         }
+        if let Some(matched) = &mut self.matched {
+            *matched += 1;
+            return;
+        }
         let label_id = self.ui.label(label).id;
-        widget(self.ui).labelled_by(label_id);
+        widget(self.ui, label_id);
         self.ui.end_row();
     }
 
     fn text(&mut self, label_key: &str, value: &mut String) {
-        self.row(label_key, |ui| {
+        self.row(label_key, |ui, label| {
             ui.add(egui::TextEdit::singleline(value).desired_width(320.0))
+                .labelled_by(label);
         });
     }
 
-    fn toggle(&mut self, label_key: &str, value: &mut bool) {
-        self.row(label_key, |ui| ui.checkbox(value, ""));
-    }
-
-    fn choice<T: PartialEq + Copy>(
+    fn choice<T: PartialEq + Clone>(
         &mut self,
         label_key: &str,
         value: &mut T,
         options: &[(T, String)],
     ) {
-        self.row(label_key, |ui| {
+        self.row(label_key, |ui, label| {
             let current = options
                 .iter()
                 .find(|(option, _)| option == value)
@@ -264,22 +903,114 @@ impl Fields<'_> {
                 .selected_text(current.unwrap_or_default())
                 .show_ui(ui, |ui| {
                     for (option, text) in options {
-                        ui.selectable_value(value, *option, text);
+                        ui.selectable_value(value, option.clone(), text);
                     }
                 })
                 .response
+                .labelled_by(label);
+        });
+    }
+
+    /// An option that can be left to what the group or the preferences say:
+    /// the first choice is the inherited value, the others set one here.
+    fn inherit_choice<T: PartialEq + Clone>(
+        &mut self,
+        label_key: &str,
+        value: &mut Option<T>,
+        inherited: &T,
+        options: &[(T, String)],
+    ) {
+        let text_of = |wanted: &T| {
+            options
+                .iter()
+                .find(|(option, _)| option == wanted)
+                .map_or_else(String::new, |(_, text)| text.clone())
+        };
+        let global = self
+            .i18n
+            .t_with("sites-global", &[("value", text_of(inherited).into())]);
+        self.row(label_key, |ui, label| {
+            let current = value.as_ref().map_or_else(|| global.clone(), text_of);
+            egui::ComboBox::from_id_salt(label_key)
+                .width(320.0)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(value, None, &global);
+                    for (option, text) in options {
+                        ui.selectable_value(value, Some(option.clone()), text);
+                    }
+                })
+                .response
+                .labelled_by(label);
+        });
+    }
+
+    fn inherit_toggle(&mut self, label_key: &str, value: &mut Option<bool>, inherited: bool) {
+        let options = [
+            (true, self.i18n.t("choice-yes")),
+            (false, self.i18n.t("choice-no")),
+        ];
+        self.inherit_choice(label_key, value, &inherited, &options);
+    }
+
+    /// A number or text that is either inherited or set here: a "Custom"
+    /// switch, then the value, which shows the inherited one while off.
+    fn inherit_value<T: Clone>(
+        &mut self,
+        label_key: &str,
+        value: &mut Option<T>,
+        inherited: &T,
+        widget: impl FnOnce(&mut egui::Ui, &mut T) -> egui::Response,
+    ) {
+        let custom = self.i18n.t("sites-custom");
+        self.row(label_key, |ui, label| {
+            ui.horizontal(|ui| {
+                let mut on = value.is_some();
+                if ui.checkbox(&mut on, custom).labelled_by(label).changed() {
+                    *value = on.then(|| inherited.clone());
+                }
+                if let Some(own) = value {
+                    widget(ui, own).labelled_by(label);
+                } else {
+                    let mut shown = inherited.clone();
+                    ui.add_enabled_ui(false, |ui| widget(ui, &mut shown))
+                        .inner
+                        .labelled_by(label);
+                }
+            });
+        });
+    }
+
+    fn inherit_number(
+        &mut self,
+        label_key: &str,
+        value: &mut Option<u32>,
+        inherited: u32,
+        range: std::ops::RangeInclusive<u32>,
+    ) {
+        self.inherit_value(label_key, value, &inherited, |ui, number| {
+            ui.add(egui::DragValue::new(number).range(range))
+        });
+    }
+
+    fn inherit_text(&mut self, label_key: &str, value: &mut Option<String>, inherited: &str) {
+        self.inherit_value(label_key, value, &inherited.to_owned(), |ui, text| {
+            ui.add(egui::TextEdit::singleline(text).desired_width(230.0))
         });
     }
 }
 
-fn general(fields: &mut Fields<'_>, site: &mut SiteProfile) {
+/// The "General" section of a site. Returns whether the vault was asked for.
+fn general(
+    fields: &mut Fields<'_>,
+    draft: &mut Draft,
+    (vault_open, vault_exists): (bool, bool),
+) -> bool {
     let t = |key: &str| fields.i18n.t(key);
     let connections = [
         (ConnectionType::FtpExplicitTls, t("sites-conn-ftpes")),
-        (
-            ConnectionType::FtpImplicitTls,
-            t("sites-conn-ftps-implicit"),
-        ),
+        (ConnectionType::FtpExplicitSsl, t("sites-conn-ftpes-ssl")),
+        (ConnectionType::FtpImplicit, t("sites-conn-ftps-implicit")),
         (ConnectionType::Sftp, t("sites-conn-sftp")),
         (ConnectionType::Ftp, t("sites-conn-ftp")),
     ];
@@ -288,39 +1019,109 @@ fn general(fields: &mut Fields<'_>, site: &mut SiteProfile) {
         (LoginType::Anonymous, t("sites-login-anonymous")),
         (LoginType::Prompt, t("sites-login-prompt")),
         (LoginType::Key, t("sites-login-key")),
+        (LoginType::Agent, t("sites-login-agent")),
     ];
+    let addresses_hint = t("sites-field-addresses-hint");
+    let port_hint = draft.entry.connection.default_port().to_string();
+    let vault_hint = t(if vault_exists {
+        "sites-password-locked"
+    } else {
+        "sites-password-no-vault"
+    });
+    let mut open_vault = false;
 
-    fields.text("sites-field-name", &mut site.name);
+    fields.text("sites-field-name", &mut draft.entry.name);
     fields.choice(
         "sites-field-connection-type",
-        &mut site.connection,
+        &mut draft.entry.connection,
         &connections,
     );
-    fields.text("sites-field-address", &mut site.address);
-    fields.row("sites-field-port", |ui| {
-        ui.add(egui::TextEdit::singleline(&mut site.port).desired_width(70.0))
-    });
-    fields.choice("sites-field-login-type", &mut site.login, &logins);
-    fields.text("sites-field-user", &mut site.user);
-    fields.row("sites-field-password", |ui| {
+    fields.row("sites-field-address", |ui, label| {
         ui.add(
-            egui::TextEdit::singleline(&mut site.password)
-                .password(true)
+            egui::TextEdit::multiline(&mut draft.addresses)
+                .hint_text(addresses_hint)
+                .desired_rows(1)
                 .desired_width(320.0),
         )
+        .labelled_by(label);
     });
-    fields.text("sites-field-remote-path", &mut site.remote_path);
-    fields.text("sites-field-local-path", &mut site.local_path);
-    fields.row("sites-field-notes", |ui| {
+    fields.row("sites-field-port", |ui, label| {
         ui.add(
-            egui::TextEdit::multiline(&mut site.notes)
+            egui::TextEdit::singleline(&mut draft.port)
+                .hint_text(port_hint)
+                .desired_width(70.0),
+        )
+        .labelled_by(label);
+    });
+    fields.choice("sites-field-login-type", &mut draft.entry.login, &logins);
+    if draft.entry.login != LoginType::Anonymous {
+        fields.text("sites-field-user", &mut draft.entry.user);
+    }
+    if draft.entry.stores_password() {
+        fields.row("sites-field-password", |ui, label| {
+            if vault_open {
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.password)
+                        .password(true)
+                        .desired_width(320.0),
+                )
+                .labelled_by(label);
+            } else {
+                open_vault = ui.button(vault_hint).labelled_by(label).clicked();
+            }
+        });
+    }
+    fields.text("sites-field-account", &mut draft.entry.account);
+    fields.text("sites-field-remote-path", &mut draft.entry.remote_path);
+    fields.text("sites-field-local-path", &mut draft.entry.local_path);
+    fields.row("sites-field-notes", |ui, label| {
+        ui.add(
+            egui::TextEdit::multiline(&mut draft.entry.notes)
                 .desired_rows(2)
                 .desired_width(320.0),
         )
+        .labelled_by(label);
+    });
+    open_vault
+}
+
+/// FlashFXP "Server Certificate": how many are accepted, and "Reset".
+fn certificates(fields: &mut Fields<'_>, entry: &mut SiteEntry) {
+    let count = entry.trusted_certificates.len();
+    let text = fields
+        .i18n
+        .t_with("sites-certificates-count", &[("count", count.into())]);
+    let reset = fields.i18n.t("sites-certificates-reset");
+    fields.row("sites-field-certificates", |ui, label| {
+        ui.horizontal(|ui| {
+            ui.label(text);
+            ui.add_enabled_ui(count > 0, |ui| {
+                if ui.button(reset).labelled_by(label).clicked() {
+                    entry.trusted_certificates.clear();
+                }
+            });
+        });
     });
 }
 
-fn ftp(fields: &mut Fields<'_>, site: &mut SiteProfile) {
+/// The inheritable options of a section, for a site or for a group.
+fn options(
+    fields: &mut Fields<'_>,
+    section: Section,
+    own: &mut SiteOverrides,
+    inherited: &SiteOptions,
+) {
+    match section {
+        Section::General => {}
+        Section::Ftp => ftp_options(fields, own, inherited),
+        Section::Tls => tls_options(fields, own, inherited),
+        Section::Transfer => transfer_options(fields, own, inherited),
+        Section::Connection => connection_options(fields, own, inherited),
+    }
+}
+
+/// Listing and data connection.
+fn ftp_options(fields: &mut Fields<'_>, own: &mut SiteOverrides, inherited: &SiteOptions) {
     let t = |key: &str| fields.i18n.t(key);
     let lists = [
         (ListCommand::Auto, t("sites-list-auto")),
@@ -329,30 +1130,160 @@ fn ftp(fields: &mut Fields<'_>, site: &mut SiteProfile) {
         (ListCommand::StatL, "STAT -l".to_owned()),
     ];
     let modes = [
-        (DataMode::Global, t("sites-data-global")),
         (DataMode::Passive, t("sites-data-passive")),
         (DataMode::Active, t("sites-data-active")),
     ];
-    fields.choice("sites-field-list-command", &mut site.list_command, &lists);
-    fields.choice("sites-field-data-mode", &mut site.data_mode, &modes);
+    let passive = [
+        (PassiveAddress::Auto, t("sites-passive-auto")),
+        (PassiveAddress::SiteAddress, t("sites-passive-site")),
+        (PassiveAddress::Announced, t("sites-passive-announced")),
+    ];
+    let pret = [
+        (Pret::Auto, t("sites-pret-auto")),
+        (Pret::Always, t("sites-pret-always")),
+        (Pret::Never, t("sites-pret-never")),
+    ];
+    // "Custom" keeps whatever was typed; the text box below edits it.
+    let typed = match (&own.list_parameters, &inherited.list_parameters) {
+        (Some(ListParameters::Custom(text)), _) | (None, ListParameters::Custom(text)) => {
+            text.clone()
+        }
+        _ => String::new(),
+    };
+    let parameters = [
+        (ListParameters::Default, t("sites-list-params-default")),
+        (ListParameters::ShowHidden, t("sites-list-params-hidden")),
+        (ListParameters::Custom(typed), t("sites-list-params-custom")),
+    ];
+    fields.inherit_choice(
+        "sites-field-list-command",
+        &mut own.list_command,
+        &inherited.list_command,
+        &lists,
+    );
+    fields.inherit_choice(
+        "sites-field-list-parameters",
+        &mut own.list_parameters,
+        &inherited.list_parameters,
+        &parameters,
+    );
+    if let Some(ListParameters::Custom(text)) = &mut own.list_parameters {
+        fields.text("sites-list-params-custom", text);
+    }
+    fields.inherit_choice(
+        "sites-field-data-mode",
+        &mut own.data_mode,
+        &inherited.data_mode,
+        &modes,
+    );
+    fields.inherit_choice(
+        "sites-field-passive-address",
+        &mut own.passive_address,
+        &inherited.passive_address,
+        &passive,
+    );
+    fields.inherit_toggle(
+        "sites-field-appe",
+        &mut own.resume_uploads_with_appe,
+        inherited.resume_uploads_with_appe,
+    );
+    fields.inherit_toggle(
+        "sites-field-use-feat",
+        &mut own.use_feat,
+        inherited.use_feat,
+    );
+    fields.inherit_choice("sites-field-pret", &mut own.pret, &inherited.pret, &pret);
 }
 
-fn tls(fields: &mut Fields<'_>, site: &mut SiteProfile) {
-    fields.toggle("sites-field-secure-listing", &mut site.secure_listing);
-    fields.toggle("sites-field-secure-transfers", &mut site.secure_transfers);
-    fields.toggle("sites-field-secure-fxp", &mut site.secure_site_to_site);
+/// Encryption of listings and transfers.
+fn tls_options(fields: &mut Fields<'_>, own: &mut SiteOverrides, inherited: &SiteOptions) {
+    let floors = [
+        (TlsFloor::Tls13, "TLS 1.3".to_owned()),
+        (TlsFloor::Tls12, "TLS 1.2".to_owned()),
+        (TlsFloor::Tls11, "TLS 1.1".to_owned()),
+        (TlsFloor::Tls10, "TLS 1.0".to_owned()),
+    ];
+    fields.inherit_toggle(
+        "sites-field-secure-listing",
+        &mut own.secure_listing,
+        inherited.secure_listing,
+    );
+    fields.inherit_toggle(
+        "sites-field-secure-transfers",
+        &mut own.secure_transfers,
+        inherited.secure_transfers,
+    );
+    fields.inherit_toggle(
+        "sites-field-secure-fxp",
+        &mut own.secure_site_to_site,
+        inherited.secure_site_to_site,
+    );
+    fields.inherit_toggle(
+        "sites-field-allow-clear-fxp",
+        &mut own.allow_clear_site_to_site,
+        inherited.allow_clear_site_to_site,
+    );
+    fields.inherit_toggle(
+        "sites-field-check-data-cert",
+        &mut own.check_data_certificate,
+        inherited.check_data_certificate,
+    );
+    fields.inherit_choice(
+        "sites-field-tls-min",
+        &mut own.tls_minimum_version,
+        &inherited.tls_minimum_version,
+        &floors,
+    );
 }
 
-fn transfer(fields: &mut Fields<'_>, site: &mut SiteProfile) {
+/// Site-to-site behaviour.
+fn transfer_options(fields: &mut Fields<'_>, own: &mut SiteOverrides, inherited: &SiteOptions) {
     let t = |key: &str| fields.i18n.t(key);
     let methods = [
         (SiteToSiteMethod::Direct, t("sites-fxp-direct")),
         (SiteToSiteMethod::Indirect, t("sites-fxp-indirect")),
     ];
-    fields.choice("sites-field-fxp-method", &mut site.site_to_site, &methods);
-    fields.toggle("sites-field-fxp-source-active", &mut site.fxp_source_active);
-    fields.toggle(
+    fields.inherit_choice(
+        "sites-field-fxp-method",
+        &mut own.site_to_site_method,
+        &inherited.site_to_site_method,
+        &methods,
+    );
+    fields.inherit_toggle(
+        "sites-field-fxp-source-active",
+        &mut own.source_uses_active_mode,
+        inherited.source_uses_active_mode,
+    );
+    fields.inherit_toggle(
         "sites-field-fxp-target-passive",
-        &mut site.fxp_target_passive,
+        &mut own.target_uses_passive_mode,
+        inherited.target_uses_passive_mode,
+    );
+}
+
+/// Timeouts, retries, local address.
+fn connection_options(fields: &mut Fields<'_>, own: &mut SiteOverrides, inherited: &SiteOptions) {
+    fields.inherit_number(
+        "sites-field-connect-timeout",
+        &mut own.connect_timeout_seconds,
+        inherited.connect_timeout_seconds,
+        1..=600,
+    );
+    fields.inherit_number(
+        "sites-field-retry-delay",
+        &mut own.retry_delay_seconds,
+        inherited.retry_delay_seconds,
+        0..=3600,
+    );
+    fields.inherit_number(
+        "sites-field-retry-count",
+        &mut own.retry_count,
+        inherited.retry_count,
+        0..=999,
+    );
+    fields.inherit_text(
+        "sites-field-bind-address",
+        &mut own.bind_address,
+        &inherited.bind_address,
     );
 }

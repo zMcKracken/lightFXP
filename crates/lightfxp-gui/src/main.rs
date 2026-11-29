@@ -3,6 +3,8 @@
 //! Graphical client.
 
 use eframe::egui;
+use lightfxp_config::Store;
+use lightfxp_gui::profile::Profile;
 use lightfxp_gui::{App, Language};
 
 const ICON: &[u8] = include_bytes!("../../../assets/icon-256.png");
@@ -26,17 +28,25 @@ fn main() -> eframe::Result {
     };
 
     let demo = std::env::args().any(|argument| argument == "--demo");
+    let data_folder = option_from_args("--data-folder").map(std::path::PathBuf::from);
     eframe::run_native(
         "LightFXP",
         options,
         Box::new(move |creation| {
-            // `--demo` shows canned data without touching the network.
+            // `--demo` shows canned data without touching the network or the disk.
             let app = if demo {
                 App::demo(language)
             } else {
-                App::live(
+                let store = Store::discover(data_folder.as_deref())?;
+                let profile = Profile::load(store)?;
+                // A language chosen in the preferences wins over the system's.
+                let language = Language::from_code(&profile.settings.general.language)
+                    .filter(|_| language_from_args().is_none())
+                    .unwrap_or(language);
+                App::with_profile(
                     language,
                     lightfxp_gui::live::Live::start(creation.egui_ctx.clone())?,
+                    profile,
                 )
             };
             Ok(Box::new(app))
@@ -44,18 +54,28 @@ fn main() -> eframe::Result {
     )
 }
 
-/// `--lang <code>` on the command line.
-fn language_from_args() -> Option<Language> {
+/// The value of `--name value` or `--name=value` on the command line.
+fn option_from_args(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--lang" {
-            return args.next().as_deref().and_then(Language::from_code);
+        if arg == name {
+            return args.next();
         }
-        if let Some(code) = arg.strip_prefix("--lang=") {
-            return Language::from_code(code);
+        if let Some(value) = arg
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            return Some(value.to_owned());
         }
     }
     None
+}
+
+/// `--lang <code>` on the command line.
+fn language_from_args() -> Option<Language> {
+    option_from_args("--lang")
+        .as_deref()
+        .and_then(Language::from_code)
 }
 
 /// The language of the user's session, from the usual POSIX variables.

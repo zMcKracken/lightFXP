@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use egui_kittest::Harness;
 use lightfxp_gui::theme::Theme;
-use lightfxp_gui::ui::site_manager::Section;
+use lightfxp_gui::ui::site_manager::{Section, Selection};
 use lightfxp_gui::{App, Language};
 
 const SIZE: egui::Vec2 = egui::vec2(1360.0, 840.0);
@@ -84,7 +84,16 @@ fn site_manager_general() {
 fn site_manager_option_search() {
     let mut app = App::demo(Language::English);
     app.site_manager.open = true;
-    app.site_manager.selected = 3;
+    let legacy = app
+        .profile
+        .book
+        .sites
+        .iter()
+        .find(|site| site.name == "old-archive")
+        .map(|site| site.id.clone())
+        .expect("the demonstration has that site");
+    app.site_manager
+        .select(&app.profile, Selection::Site(legacy));
     app.site_manager.section = Section::Tls;
     app.site_manager.option_search = "mode".to_owned();
     render("site-manager-search-en", app);

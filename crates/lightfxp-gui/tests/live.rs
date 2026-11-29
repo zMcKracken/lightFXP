@@ -150,7 +150,21 @@ fn connect_browse_and_transfer_through_the_interface() {
     });
     assert_eq!(harness.state().right.path, "/incoming");
 
-    // Double click on a file downloads it to the other pane.
+    // Double click on a remote file does nothing unless the preferences say
+    // otherwise, as in FlashFXP.
+    harness.state_mut().open_row(PaneId::Right, 0);
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert!(harness.state().queue.is_empty());
+
+    // Set to transfer, a double click downloads the file to the other pane.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .actions
+        .double_click_remote = lightfxp_config::choices::FileAction::Transfer;
     harness.state_mut().open_row(PaneId::Right, 0);
     wait_until(&mut harness, "the download", |app| {
         app.queue

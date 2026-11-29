@@ -13,7 +13,7 @@ use lightfxp_proto::{
     format_eprt, format_port, parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 use crate::command::Command;
 use crate::control::{ControlChannel, Observer};
@@ -201,6 +201,13 @@ pub struct SessionOptions {
     pub protect_listings: bool,
     /// Encrypt file transfers (`PROT P`). Ignored without TLS.
     pub protect_transfers: bool,
+    /// The local address connections are made from. The system chooses when
+    /// absent, or when the address is of the other family than the server's.
+    pub bind_address: Option<IpAddr>,
+    /// Size of the socket send buffer, in bytes. The system's when absent.
+    pub send_buffer: Option<u32>,
+    /// Size of the socket receive buffer, in bytes. The system's when absent.
+    pub receive_buffer: Option<u32>,
 }
 
 impl Default for SessionOptions {
@@ -230,6 +237,9 @@ impl Default for SessionOptions {
             data_close_timeout: Duration::from_secs(10),
             protect_listings: true,
             protect_transfers: true,
+            bind_address: None,
+            send_buffer: None,
+            receive_buffer: None,
         }
     }
 }
@@ -268,6 +278,47 @@ pub struct Session {
     sscn: bool,
 }
 
+/// A socket for a connection to or from `peer`, with the buffer sizes the
+/// options ask for.
+fn socket_for(peer_is_ipv4: bool, options: &SessionOptions) -> std::io::Result<TcpSocket> {
+    let socket = if peer_is_ipv4 {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    if let Some(size) = options.send_buffer {
+        socket.set_send_buffer_size(size)?;
+    }
+    if let Some(size) = options.receive_buffer {
+        socket.set_recv_buffer_size(size)?;
+    }
+    Ok(socket)
+}
+
+/// Connects to `target` from the local address and with the buffer sizes
+/// the options ask for.
+async fn dial(target: SocketAddr, options: &SessionOptions) -> std::io::Result<TcpStream> {
+    let socket = socket_for(target.is_ipv4(), options)?;
+    // An address of the other family cannot be the source of this connection.
+    if let Some(address) = options.bind_address
+        && address.is_ipv4() == target.is_ipv4()
+    {
+        socket.bind(SocketAddr::new(address, 0))?;
+    }
+    socket.connect(target).await
+}
+
+/// Listens on `local` for one connection, with the buffer sizes the options
+/// ask for: accepted connections inherit them.
+fn listen(local: SocketAddr, options: &SessionOptions) -> std::io::Result<TcpListener> {
+    let socket = socket_for(local.is_ipv4(), options)?;
+    // As `TcpListener::bind` does: a port just released can be taken again.
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(local)?;
+    socket.listen(1)
+}
+
 impl Session {
     /// Connects to `host:port` and reads the server's greeting.
     pub async fn connect(
@@ -288,7 +339,7 @@ impl Session {
 
         let mut last_error = None;
         for address in addresses {
-            match tokio::time::timeout(limit, TcpStream::connect(address)).await {
+            match tokio::time::timeout(limit, dial(address, &options)).await {
                 Ok(Ok(stream)) => {
                     stream.set_nodelay(true)?;
                     let local = stream.local_addr().ok().map(|address| address.ip());
@@ -968,7 +1019,7 @@ impl Session {
         };
 
         let limit = self.options.data_connect_timeout;
-        let stream = tokio::time::timeout(limit, TcpStream::connect(target))
+        let stream = tokio::time::timeout(limit, dial(target, &self.options))
             .await
             .map_err(|_| FtpError::Timeout {
                 doing: "opening the data connection",
@@ -987,11 +1038,11 @@ impl Session {
         };
         let local = self.local.ok_or_else(no_address)?;
         let listener = match &self.options.active_ports {
-            None => TcpListener::bind((local, 0)).await?,
+            None => listen(SocketAddr::new(local, 0), &self.options)?,
             Some(ports) => {
                 let mut bound = None;
                 for port in ports.clone() {
-                    if let Ok(listener) = TcpListener::bind((local, port)).await {
+                    if let Ok(listener) = listen(SocketAddr::new(local, port), &self.options) {
                         bound = Some(listener);
                         break;
                     }
@@ -1249,5 +1300,73 @@ mod tests {
         for text in ["8.8.8.8", "192.0.2.1", "2001:db8::1"] {
             assert!(!is_unroutable(text.parse().unwrap()), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn sockets_get_the_buffer_sizes_asked_for() {
+        let options = SessionOptions {
+            send_buffer: Some(64 * 1024),
+            receive_buffer: Some(128 * 1024),
+            ..SessionOptions::default()
+        };
+        let socket = socket_for(true, &options).unwrap();
+        // Linux reports twice what was asked; every system reports at least that.
+        assert!(socket.send_buffer_size().unwrap() >= 64 * 1024);
+        assert!(socket.recv_buffer_size().unwrap() >= 128 * 1024);
+
+        let small = SessionOptions {
+            send_buffer: Some(8 * 1024),
+            receive_buffer: Some(8 * 1024),
+            ..SessionOptions::default()
+        };
+        let socket_small = socket_for(true, &small).unwrap();
+        assert!(socket_small.send_buffer_size().unwrap() < socket.send_buffer_size().unwrap());
+        assert!(socket_small.recv_buffer_size().unwrap() < socket.recv_buffer_size().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_listener_with_buffer_sizes_accepts_connections() {
+        let options = SessionOptions {
+            send_buffer: Some(32 * 1024),
+            receive_buffer: Some(32 * 1024),
+            ..SessionOptions::default()
+        };
+        let listener = listen("127.0.0.1:0".parse().unwrap(), &options).unwrap();
+        let target = listener.local_addr().unwrap();
+        let (dialled, accepted) = tokio::join!(dial(target, &options), listener.accept());
+        assert_eq!(dialled.unwrap().peer_addr().unwrap(), target);
+        accepted.unwrap();
+    }
+
+    // Only Linux answers on every address of 127.0.0.0/8 without set-up.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connections_leave_from_the_bound_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+
+        let bound = SessionOptions {
+            bind_address: Some("127.0.0.2".parse().unwrap()),
+            ..SessionOptions::default()
+        };
+        let (dialled, accepted) = tokio::join!(dial(target, &bound), listener.accept());
+        dialled.unwrap();
+        assert_eq!(accepted.unwrap().1.ip().to_string(), "127.0.0.2");
+
+        // An address of the other family cannot be used and is ignored.
+        let other_family = SessionOptions {
+            bind_address: Some("::1".parse().unwrap()),
+            ..SessionOptions::default()
+        };
+        let (dialled, accepted) = tokio::join!(dial(target, &other_family), listener.accept());
+        dialled.unwrap();
+        assert_eq!(accepted.unwrap().1.ip().to_string(), "127.0.0.1");
+
+        // An address this machine does not have is an error, not a silent fallback.
+        let missing = SessionOptions {
+            bind_address: Some("192.0.2.77".parse().unwrap()),
+            ..SessionOptions::default()
+        };
+        assert!(dial(target, &missing).await.is_err());
     }
 }
