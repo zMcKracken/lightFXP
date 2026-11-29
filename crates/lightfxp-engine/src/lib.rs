@@ -2,7 +2,10 @@
 
 //! Transfer engine: queue, rules, FXP orchestration, relay.
 
+pub mod decide;
 pub mod fxp;
+pub mod limit;
+pub mod queue;
 pub mod service;
 pub mod spec;
 

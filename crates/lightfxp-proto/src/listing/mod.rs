@@ -42,6 +42,29 @@ pub struct TimeOfDay {
     pub second: Option<u8>,
 }
 
+/// How exactly a modification time is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Precision {
+    /// To the second: `MLSD`, `MDTM`, local files.
+    Seconds,
+    /// To the minute: `ls -l` for recent files.
+    Minutes,
+    /// To the day: `ls -l` for older files.
+    Days,
+}
+
+impl Precision {
+    /// The length of one unit, in seconds.
+    #[must_use]
+    pub const fn seconds(self) -> i64 {
+        match self {
+            Self::Seconds => 1,
+            Self::Minutes => 60,
+            Self::Days => 86_400,
+        }
+    }
+}
+
 /// A modification time exactly as precise as the listing gave it.
 ///
 /// `ls -l` prints either a time without a year (recent files) or a year
@@ -122,6 +145,46 @@ impl ListingTime {
             Some(time),
             true,
         )
+    }
+
+    /// Seconds since 1970-01-01 00:00:00 UTC, and how exactly they are known.
+    ///
+    /// `today` (year, month, day) resolves a missing year. A time that is not
+    /// marked as UTC is taken to be in a zone `zone_offset_minutes` east of
+    /// UTC. A listing without a time of day gives the start of that day.
+    #[must_use]
+    pub fn to_unix_seconds(
+        &self,
+        today: (u16, u8, u8),
+        zone_offset_minutes: i32,
+    ) -> Option<(i64, Precision)> {
+        let year = i64::from(self.year_relative_to(today.0, today.1, today.2));
+        let (month, day) = (i64::from(self.month), i64::from(self.day));
+        // Civil date to days, after Howard Hinnant's `days_from_civil`.
+        let shifted_year = if month <= 2 { year - 1 } else { year };
+        let era = shifted_year.div_euclid(400);
+        let year_of_era = shifted_year.rem_euclid(400);
+        let month_index = if month > 2 { month - 3 } else { month + 9 };
+        let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        let days = era * 146_097 + day_of_era - 719_468;
+
+        let (seconds, precision) = match self.time {
+            None => (0, Precision::Days),
+            Some(time) => {
+                let base = i64::from(time.hour) * 3600 + i64::from(time.minute) * 60;
+                match time.second {
+                    Some(second) => (base + i64::from(second), Precision::Seconds),
+                    None => (base, Precision::Minutes),
+                }
+            }
+        };
+        let offset = if self.utc || precision == Precision::Days {
+            0
+        } else {
+            i64::from(zone_offset_minutes) * 60
+        };
+        Some((days * 86_400 + seconds - offset, precision))
     }
 
     /// The year, inferring a missing one the way `ls` implies it.
@@ -406,5 +469,79 @@ mod tests {
         assert_eq!(parse_small::<u8>(b"255", 3), Some(255));
         assert_eq!(parse_small::<u8>(b"256", 3), None);
         assert_eq!(parse_small::<u8>(b"0012", 3), None);
+    }
+
+    #[test]
+    fn to_unix_seconds_is_the_inverse_of_from_unix_seconds() {
+        // Epoch, leap days, century boundaries, the end of 2038, far future.
+        for seconds in [
+            0u64,
+            1,
+            59,
+            86_399,
+            86_400,
+            951_782_400,   // 2000-02-29
+            951_868_799,   // 2000-02-29 23:59:59
+            1_078_012_800, // 2004-02-29
+            1_795_983_068,
+            2_147_483_647,
+            4_102_444_800, // 2100-01-01
+            4_107_542_400, // 2100-03-01: 2100 is not a leap year
+            32_503_680_000,
+        ] {
+            let time = ListingTime::from_unix_seconds(seconds).unwrap();
+            let (back, precision) = time.to_unix_seconds((1970, 1, 1), 0).unwrap();
+            assert_eq!(u64::try_from(back).unwrap(), seconds);
+            assert_eq!(precision, Precision::Seconds);
+        }
+    }
+
+    #[test]
+    fn to_unix_seconds_keeps_track_of_what_is_not_known() {
+        let today = (2026, 11, 29);
+        // `Nov 29 18:31`: no year, no seconds, the server's own time zone.
+        let recent = ListingTime::new(
+            None,
+            11,
+            29,
+            Some(TimeOfDay {
+                hour: 18,
+                minute: 31,
+                second: None,
+            }),
+            false,
+        )
+        .unwrap();
+        let (utc, precision) = recent.to_unix_seconds(today, 0).unwrap();
+        assert_eq!(precision, Precision::Minutes);
+        assert_eq!(utc, 1_795_977_060, "2026-11-29 18:31:00 UTC");
+        // A server one hour east of UTC wrote that time an hour earlier.
+        assert_eq!(recent.to_unix_seconds(today, 60).unwrap().0, utc - 3600);
+        assert_eq!(
+            recent.to_unix_seconds(today, -330).unwrap().0,
+            utc + 330 * 60
+        );
+
+        // The same listing read in January belongs to the year before.
+        let (last_year, _) = recent.to_unix_seconds((2027, 1, 15), 0).unwrap();
+        assert_eq!(last_year, utc);
+
+        // `Mar  5  2021`: a day and nothing more; the zone cannot matter.
+        let old = ListingTime::new(Some(2021), 3, 5, None, false).unwrap();
+        let (start_of_day, precision) = old.to_unix_seconds(today, 120).unwrap();
+        assert_eq!(precision, Precision::Days);
+        assert_eq!(start_of_day, 1_614_902_400, "2021-03-05 00:00:00 UTC");
+
+        // A time marked as UTC ignores the zone given.
+        let exact = ListingTime::from_unix_seconds(1_795_983_068).unwrap();
+        assert_eq!(exact.to_unix_seconds(today, 600).unwrap().0, 1_795_983_068);
+        assert_eq!(
+            [
+                Precision::Seconds.seconds(),
+                Precision::Minutes.seconds(),
+                Precision::Days.seconds()
+            ],
+            [1, 60, 86_400]
+        );
     }
 }

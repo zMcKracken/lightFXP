@@ -15,12 +15,14 @@ lightfxp-config = { version = "0.1.0", path = "../lightfxp-config" }
 lightfxp-ftp = { version = "0.1.0", path = "../lightfxp-ftp" }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1.54.1", features = ["time", "macros", "rt", "sync", "fs", "io-util"] }
+toml = "1.2"
 
 [dev-dependencies]
 libunftp = "0.25.1"
 lightfxp-net = { path = "../lightfxp-net" }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["full"] }
+tokio = { version = "1.54.1", features = ["full", "test-util"] }
 unftp-sbe-fs = "0.4.1"

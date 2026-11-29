@@ -2783,9 +2783,11 @@ dependencies = [
  "lightfxp-ftp",
  "lightfxp-net",
  "lightfxp-proto",
+ "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "unftp-sbe-fs",
 ]
 
