@@ -2436,6 +2436,13 @@ version = "0.1.0"
 [[package]]
 name = "lightfxp-engine"
 version = "0.1.0"
+dependencies = [
+ "lightfxp-ftp",
+ "lightfxp-net",
+ "lightfxp-proto",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "lightfxp-ftp"

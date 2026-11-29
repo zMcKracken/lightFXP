@@ -9,3 +9,13 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+lightfxp-ftp = { version = "0.1.0", path = "../lightfxp-ftp" }
+lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+thiserror = "2"
+tokio = { version = "1.54.1", features = ["time", "macros"] }
+
+[dev-dependencies]
+lightfxp-net = { path = "../lightfxp-net" }
+tokio = { version = "1.54.1", features = ["full"] }

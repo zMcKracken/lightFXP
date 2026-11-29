@@ -2,14 +2,14 @@
 
 //! An FTP session: one control connection and the data connections it opens.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 
 use lightfxp_net::{BoxStream, Stream, TlsInfo, TlsSession};
 use lightfxp_proto::{
     Entry, Features, ListLine, ListingTime, MlsdLine, Reply, ServerKind, epsv_from_reply,
-    parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
+    format_port, parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -220,6 +220,8 @@ pub struct Session {
     buffer_size_sent: bool,
     /// The current `PROT` level: `Some(true)` is `P`, `Some(false)` is `C`.
     protection: Option<bool>,
+    /// Whether `SSCN ON` is in effect, as far as this client knows.
+    sscn: bool,
 }
 
 impl Session {
@@ -328,6 +330,7 @@ impl Session {
             data_tls: None,
             buffer_size_sent: false,
             protection: None,
+            sscn: false,
         })
     }
 
@@ -697,7 +700,7 @@ impl Session {
 
     /// Makes the next data connection encrypted or not (`PROT P` / `PROT C`).
     /// Does nothing on a session without TLS, or when the level is already set.
-    async fn set_protection(&mut self, private: bool) -> Result<(), FtpError> {
+    pub async fn set_protection(&mut self, private: bool) -> Result<(), FtpError> {
         if self.tls.is_none() || self.protection == Some(private) {
             return Ok(());
         }
@@ -738,6 +741,97 @@ impl Session {
         }
     }
 
+    // --- Site-to-site transfers -------------------------------------------
+    //
+    // In a site-to-site (FXP) transfer the client opens no data connection:
+    // it makes one server listen, tells the other to connect to it, and then
+    // only watches the two control connections. These are the building
+    // blocks; the order they are used in belongs to the transfer engine.
+
+    /// Whether this session's control connection is encrypted.
+    #[must_use]
+    pub fn is_secure(&self) -> bool {
+        self.tls.is_some()
+    }
+
+    /// Makes the server listen for the other server and returns the address
+    /// to hand over, exactly as announced.
+    ///
+    /// `upcoming` is the transfer command that will follow, needed by servers
+    /// that want `PRET`. With `as_tls_client` the command is `CPSV`: the
+    /// server listens as with `PASV` but will act as the TLS client on the
+    /// data connection.
+    pub async fn listen_for_peer(
+        &mut self,
+        upcoming: &Command,
+        as_tls_client: bool,
+    ) -> Result<SocketAddrV4, FtpError> {
+        self.announce(upcoming).await?;
+        let command = Command::new(if as_tls_client { "CPSV" } else { "PASV" });
+        let reply = self.complete(&command).await?;
+        Ok(pasv_from_reply(&reply)?)
+    }
+
+    /// Tells the server to connect to the other server at `target`.
+    pub async fn connect_to_peer(&mut self, target: SocketAddrV4) -> Result<(), FtpError> {
+        self.complete(&Command::raw(format_port(target))?)
+            .await
+            .map(drop)
+    }
+
+    /// Switches the server between TLS-client (`on`) and TLS-server role for
+    /// its next data connections. Nothing is sent when the role is already
+    /// the one asked for.
+    ///
+    /// The state is tracked here because some servers answer the same text
+    /// whatever was asked.
+    pub async fn set_sscn(&mut self, on: bool) -> Result<(), FtpError> {
+        if self.sscn == on {
+            return Ok(());
+        }
+        self.complete(&Command::with_argument(
+            "SSCN",
+            if on { "ON" } else { "OFF" },
+        )?)
+        .await?;
+        self.sscn = on;
+        Ok(())
+    }
+
+    /// Sends `REST` for a transfer that starts at `offset`. Nothing is sent for zero.
+    pub async fn restart_from(&mut self, offset: u64) -> Result<(), FtpError> {
+        self.restart_at(offset).await
+    }
+
+    /// Sends a transfer command without waiting for the answer, so that the
+    /// two sides of a site-to-site transfer can be started together.
+    pub async fn send_transfer_command(&mut self, command: &Command) -> Result<(), FtpError> {
+        self.control.send(command).await
+    }
+
+    /// Reads the next reply, whatever it is, waiting at most `limit`.
+    pub async fn next_reply(&mut self, limit: Duration) -> Result<Reply, FtpError> {
+        self.control.read_reply_within(limit).await
+    }
+
+    /// Asks the server to abandon the transfer in progress and reads replies
+    /// until the control connection is quiet again.
+    pub async fn abort(&mut self) -> Result<(), FtpError> {
+        self.control.send(&Command::new("ABOR")).await?;
+        // The server answers the interrupted transfer (often 426) and then
+        // the ABOR itself (225 or 226); some send only one of the two.
+        let quiet = Duration::from_secs(3);
+        let mut replies = 0;
+        while replies < 2 {
+            match self.control.read_reply_within(quiet).await {
+                Ok(_) => replies += 1,
+                Err(FtpError::Timeout { .. }) => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     /// Sends the transfer command and waits for the server to accept it.
     async fn start_transfer(&mut self, command: &Command) -> Result<(), FtpError> {
         let reply = self.control.execute(command).await?;
@@ -773,18 +867,10 @@ impl Session {
 
     /// Opens a passive data connection for the transfer that `command` will start.
     async fn open_data(&mut self, command: &Command) -> Result<TcpStream, FtpError> {
-        let announce = match self.options.pret {
-            Pret::Always => true,
-            Pret::Never => false,
-            Pret::Auto => self.features.pret() || self.kind.requires_pret(),
-        };
-        if announce {
-            // The argument of PRET is the command line that will follow.
-            let mut line = command.to_wire();
-            line.truncate(line.len().saturating_sub(2));
-            self.complete(&Command::with_argument("PRET", line)?)
-                .await?;
-        }
+        // A site-to-site transfer may have left the server in TLS-client role;
+        // for a connection to this client it must be the TLS server again.
+        self.set_sscn(false).await?;
+        self.announce(command).await?;
 
         let extended =
             self.options.extended_passive == ExtendedPassive::Always || self.peer.is_ipv6();
@@ -806,6 +892,23 @@ impl Session {
                 after: limit,
             })??;
         Ok(stream)
+    }
+
+    /// Sends `PRET` for the transfer command that will follow, when the site calls for it.
+    async fn announce(&mut self, upcoming: &Command) -> Result<(), FtpError> {
+        let wanted = match self.options.pret {
+            Pret::Always => true,
+            Pret::Never => false,
+            Pret::Auto => self.features.pret() || self.kind.requires_pret(),
+        };
+        if wanted {
+            // The argument of PRET is the command line that will follow.
+            let mut line = upcoming.to_wire();
+            line.truncate(line.len().saturating_sub(2));
+            self.complete(&Command::with_argument("PRET", line)?)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Applies the passive address policy to the address the server announced.

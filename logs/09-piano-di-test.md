@@ -109,4 +109,6 @@ Nessun test gira su GitLab (D12). I container si accendono solo per il tempo dei
 | Laboratorio | Prove di riferimento con un client indipendente: 26 endpoint e 198 celle FXP |
 | Interfaccia | Traduzioni coerenti nelle sei lingue, controllo di accessibilità, cinque immagini |
 | TLS contro il laboratorio | 20 test: per ciascuno dei cinque server TLS esplicito 1.3, esplicito 1.2 e implicito dove esiste, con upload, listato e download cifrati; `AUTH SSL`; controllo cifrato con dati in chiaro; listati cifrati con trasferimenti in chiaro; certificato sconosciuto rifiutato, poi accettato per impronta, impronta sbagliata rifiutata; le radici di sistema non bastano per una CA privata |
-| Ancora nulla | Modalità attiva, FXP, proxy, coda, regole, SFTP, TLS legacy |
+| FXP contro il laboratorio | 8 test: la matrice completa tra glftpd originale, glftpd con spegnimento pulito, ProFTPD, Pure-FTPd e vsftpd, ogni coppia ordinata con entrambi i lati passivi, in chiaro (40 celle, tutte riuscite, verificate rileggendo i byte) e cifrata (40 celle: 28 riuscite, 8 impossibili per mancanza di `SSCN`/`CPSV`, 4 troncamenti noti rilevati come errore); DrFTPD con glftpd nei due versi; ripiego in chiaro quando consentito; rifiuto se un controllo non è cifrato; file sorgente mancante con sessioni ancora utilizzabili; ripresa da un offset; 90 MB tra due glftpd cifrato |
+| Scelta del metodo di cifratura FXP | Esaustiva: tutte le 32 combinazioni di capacità dei due server e lato passivo |
+| Ancora nulla | Modalità attiva, proxy, coda, regole, SFTP, TLS legacy |
