@@ -656,6 +656,33 @@ impl Session {
         Ok(())
     }
 
+    /// Chooses the transfer type of the files that follow. The `TYPE`
+    /// command is sent with the next transfer, and only if it changes.
+    pub fn set_file_type(&mut self, transfer_type: TransferType) {
+        self.options.file_type = transfer_type;
+    }
+
+    /// The transfer type files are sent and received with.
+    #[must_use]
+    pub fn file_type(&self) -> TransferType {
+        self.options.file_type
+    }
+
+    /// Sets a file's modification time with `MFMT`. `stamp` is the time in
+    /// UTC as `YYYYMMDDHHMMSS`.
+    pub async fn set_modification_time(
+        &mut self,
+        path: impl AsRef<[u8]>,
+        stamp: &str,
+    ) -> Result<(), FtpError> {
+        let mut argument = stamp.as_bytes().to_vec();
+        argument.push(b' ');
+        argument.extend_from_slice(path.as_ref());
+        self.complete(&Command::with_argument("MFMT", argument)?)
+            .await
+            .map(drop)
+    }
+
     /// Lists a directory: the current one when `path` is `None`.
     pub async fn list(&mut self, path: Option<&[u8]>) -> Result<Listing, FtpError> {
         let method = match self.options.list_method {

@@ -919,3 +919,29 @@ This fits the pattern of section 4.4: stock glftpd as TLS-client sender breaks a
 **Clean-up**
 
 `docker compose down` removed all `lfxplab-*` containers and the `lfxplab_lab` network (verified: none left). Images kept for the port: `lfxplab-glftpd:2.17`, `lfxplab-proftpd:deb13`, `lfxplab-pureftpd:deb13`, `lfxplab-vsftpd:deb13`, `lfxplab-sftp:deb13`, `lfxplab-client:deb13`, `lfxplab-drftpd-master:4.0.12-beta2`, `lfxplab-drftpd-slave:4.0.12-beta2`. No other Docker object on the machine was touched.
+
+## 6. Findings made while testing the queue (2026-11-30)
+
+Observed with LightFXP's own engine, through `cargo xtask lab test`.
+
+- **A folder that does not exist lists as empty.** Asked to list a path that
+  is not there (`LIST -al /nowhere`, or `STAT -l /nowhere` on glftpd), all of
+  glftpd, ProFTPD, Pure-FTPd and vsftpd answer with success and no entries.
+  A successful listing therefore says nothing about whether a folder exists.
+  The engine makes the folder first (`MKD`) and lists it only if that is
+  refused.
+- **glftpd refuses text uploads.** `STOR` after `TYPE A` is answered with
+  `553 Error: upload in ASCII mode is not allowed!`. With the usual ASCII
+  list, every `.sfv` and `.nfo` of a release would fail. The engine sends the
+  file again in binary and uses binary for the rest of the connection. This
+  is what FlashFXP's "Use smart mode handling when auto is selected" is
+  taken to mean; the help does not say.
+- **`ABOR` leaves all four servers usable.** After a download is cut by
+  closing the data connection and sending `ABOR`, glftpd, ProFTPD, Pure-FTPd
+  and vsftpd all answer the next command on the same control connection, and
+  `REST` then continues the file correctly.
+- **glftpd's X-DUPE names the folder's other files.** With `SITE XDUPE 3`
+  set at login, the refusal of a duplicate upload lists the files of that
+  folder the site already has, so the rest of the release need not be tried.
+- **`MFMT` on ProFTPD** sets the date, and `MDTM` reads the same value back.
+

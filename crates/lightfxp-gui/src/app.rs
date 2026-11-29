@@ -5,12 +5,12 @@
 use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, Align, Layout, RichText};
-use lightfxp_config::choices::{FileAction, LoginType};
+use lightfxp_config::choices::{FileAction, LoginType, OnComplete};
 use lightfxp_config::{Site, SiteEntry};
 use lightfxp_engine::service::{
-    Event, LogKind as EngineLogKind, PaneId, PaneSecurity, Request, TransferKind,
+    Event, ItemState, LogKind as EngineLogKind, PaneId, PaneSecurity, Request, TransferKind,
 };
-use lightfxp_engine::{ConnectionSpec, Credentials, SpecError};
+use lightfxp_engine::{Answer, ConnectionSpec, Credentials, SpecError};
 use lightfxp_net::Fingerprint;
 
 use crate::i18n::{I18n, Language};
@@ -49,6 +49,27 @@ struct VaultPrompt {
     remember: bool,
     /// A connection waiting for the vault.
     then: Option<(PaneId, String)>,
+}
+
+/// What to do about a file that already exists, being asked.
+struct AskPrompt {
+    name: String,
+    source: Option<u64>,
+    target: Option<u64>,
+    timeout_seconds: u32,
+}
+
+fn queue_state(state: ItemState) -> QueueState {
+    match state {
+        ItemState::Waiting => QueueState::Pending,
+        ItemState::Active => QueueState::Active {
+            progress: 0.0,
+            bytes_per_second: 0,
+        },
+        ItemState::Done => QueueState::Done,
+        ItemState::Skipped(reason) => QueueState::Skipped(reason),
+        ItemState::Failed(reason) => QueueState::Failed(reason),
+    }
 }
 
 /// A site's password being asked for at connect time.
@@ -94,6 +115,10 @@ pub struct App {
     certificate: Option<CertificatePrompt>,
     vault_prompt: Option<VaultPrompt>,
     password_prompt: Option<PasswordPrompt>,
+    ask: Option<AskPrompt>,
+    /// Whether the engine is working through the queue.
+    pub queue_running: bool,
+    quit_when_possible: bool,
     /// Passwords typed at connect time, kept until the application closes.
     session_passwords: HashMap<String, String>,
     /// The latest message for the status bar.
@@ -124,6 +149,9 @@ impl App {
             certificate: None,
             vault_prompt: None,
             password_prompt: None,
+            ask: None,
+            queue_running: false,
+            quit_when_possible: false,
             session_passwords: HashMap::new(),
             notice: None,
             theme_installed: false,
@@ -152,7 +180,7 @@ impl App {
             pane: PaneId::Left,
             path: live::home_directory(),
         });
-        Self {
+        let mut app = Self {
             left: empty(Security::Local),
             right: empty(Security::Offline),
             queue: Vec::new(),
@@ -162,6 +190,42 @@ impl App {
             active: PaneId::Right,
             live: Some(live),
             ..Self::demo(language)
+        };
+        app.apply_settings();
+        app.restore_queue();
+        app
+    }
+
+    /// Where the queue is saved as it changes.
+    fn queue_file(&self) -> Option<std::path::PathBuf> {
+        self.profile
+            .store()
+            .map(|store| store.folder().join("queue.toml"))
+    }
+
+    /// Tells the engine the preferences. Call after changing them.
+    pub fn apply_settings(&mut self) {
+        self.transfer_mode = match self.profile.settings.transfer.mode {
+            lightfxp_config::choices::TransferMode::Auto => TransferMode::Auto,
+            lightfxp_config::choices::TransferMode::Binary => TransferMode::Binary,
+            lightfxp_config::choices::TransferMode::Ascii => TransferMode::Ascii,
+        };
+        self.send(Request::Configure {
+            settings: Box::new(self.profile.settings.clone()),
+            autosave: self.queue_file(),
+        });
+    }
+
+    /// Puts back in the queue what an earlier run left unfinished. Nothing
+    /// starts by itself: the sites have to be connected first.
+    fn restore_queue(&self) {
+        let Some(path) = self.queue_file() else {
+            return;
+        };
+        if let Ok(text) = std::fs::read_to_string(path)
+            && !text.trim().is_empty()
+        {
+            self.send(Request::LoadQueue { text });
         }
     }
 
@@ -251,33 +315,56 @@ impl App {
                     reason,
                 });
             }
-            Event::TransferQueued {
-                id,
-                name,
-                kind,
-                source,
-                target,
-                size,
-            } => {
-                self.queue.push(QueueItem {
-                    id,
-                    name: String::from_utf8_lossy(&name).into_owned(),
-                    kind: match kind {
+            Event::QueueAdded { at, items } => {
+                // The engine counts only what is still to do; rows of finished
+                // items are kept here for show and do not count.
+                let index = self
+                    .queue
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.state.is_live())
+                    .nth(at)
+                    .map_or(self.queue.len(), |(index, _)| index);
+                let rows = items.into_iter().map(|item| QueueItem {
+                    id: item.id,
+                    name: item.name,
+                    kind: match item.kind {
                         TransferKind::Download => QueueKind::Download,
                         TransferKind::Upload => QueueKind::Upload,
                         TransferKind::SiteToSite => QueueKind::SiteToSite,
                         TransferKind::LocalCopy => QueueKind::Copy,
+                        TransferKind::Action => QueueKind::Action,
                     },
-                    source,
-                    target,
-                    size,
-                    state: QueueState::Active {
-                        progress: 0.0,
-                        bytes_per_second: 0,
-                    },
+                    folder: item.folder,
+                    source: item.source,
+                    target: item.target,
+                    size: item.size,
+                    state: queue_state(item.state),
                 });
+                self.queue.splice(index..index, rows);
             }
-            Event::TransferProgress { id, bytes } => {
+            Event::QueueRemoved { ids } => self.queue.retain(|item| !ids.contains(&item.id)),
+            Event::QueueOrder { ids } => {
+                // Finished rows first, as they were; then the rest as the engine has them.
+                let position = |item: &QueueItem| ids.iter().position(|id| *id == item.id);
+                self.queue
+                    .sort_by_key(|item| position(item).map_or(0, |index| index + 1));
+            }
+            Event::ItemState { id, state } => {
+                let opened_folder = state == ItemState::Done
+                    && self.queue.iter().any(|item| item.id == id && item.folder);
+                if opened_folder {
+                    // A folder is replaced by what was inside it.
+                    self.queue.retain(|item| item.id != id);
+                } else {
+                    self.set_queue_state(id, queue_state(state));
+                }
+            }
+            Event::Progress {
+                id,
+                bytes,
+                bytes_per_second,
+            } => {
                 if let Some(item) = self.queue.iter_mut().find(|item| item.id == id) {
                     // Display only: a rounding error in a progress bar is harmless.
                     #[expect(clippy::cast_precision_loss, reason = "display only")]
@@ -287,13 +374,36 @@ impl App {
                         .map_or(0.0, |size| bytes as f32 / size as f32);
                     item.state = QueueState::Active {
                         progress: progress.min(1.0),
-                        bytes_per_second: 0,
+                        bytes_per_second,
                     };
                 }
             }
-            Event::TransferDone { id } => self.set_queue_state(id, QueueState::Done),
-            Event::TransferFailed { id, reason } => {
-                self.set_queue_state(id, QueueState::Failed(reason));
+            Event::QueueRunning(running) => {
+                if running && !self.queue_running {
+                    // A new run: what earlier runs finished is no longer news.
+                    self.queue.retain(|item| item.state.is_live());
+                }
+                self.queue_running = running;
+            }
+            Event::QueueFinished { action, .. } => {
+                self.ask = None;
+                if action == OnComplete::Quit {
+                    self.quit_when_possible = true;
+                }
+            }
+            Event::Ask {
+                name,
+                source,
+                target,
+                timeout_seconds,
+                ..
+            } => {
+                self.ask = Some(AskPrompt {
+                    name,
+                    source: source.size,
+                    target: target.size,
+                    timeout_seconds,
+                });
             }
             Event::Failed { message, .. } => self.notice = Some(message),
         }
@@ -565,8 +675,55 @@ impl App {
             .filter_map(|index| view.rows.get(*index))
             .map(|row| row.raw_name.clone())
             .collect();
-        if !names.is_empty() {
+        if names.is_empty() {
+            // Nothing selected: FlashFXP's "Transfer" works through the queue.
+            self.send(Request::Start);
+        } else {
             self.send(Request::Transfer { from, names });
+        }
+    }
+
+    /// FlashFXP "Queue selected": queues what is selected without starting.
+    pub fn queue_selection(&mut self) {
+        let from = self.active;
+        let view = self.pane_mut(from);
+        let names: Vec<Vec<u8>> = view
+            .selected
+            .iter()
+            .filter_map(|index| view.rows.get(*index))
+            .map(|row| row.raw_name.clone())
+            .collect();
+        if !names.is_empty() {
+            self.send(Request::Enqueue { from, names });
+        }
+    }
+
+    /// FlashFXP "Abort": stops the transfer in progress and the queue.
+    pub fn abort(&mut self) {
+        self.send(Request::Abort);
+    }
+
+    /// FlashFXP "Stop queue after current transfer".
+    pub fn stop_after_current(&mut self) {
+        self.send(Request::StopAfterCurrent);
+    }
+
+    /// FlashFXP "Clear Queue".
+    pub fn clear_queue(&mut self) {
+        self.send(Request::ClearQueue);
+        self.queue.retain(|item| item.state.is_live());
+    }
+
+    /// Whether a question about an existing file is waiting for an answer.
+    #[must_use]
+    pub fn asks_about_a_file(&self) -> Option<&str> {
+        self.ask.as_ref().map(|ask| ask.name.as_str())
+    }
+
+    /// Answers the question about an existing file.
+    pub fn answer_ask(&mut self, answer: Answer) {
+        if self.ask.take().is_some() {
+            self.send(Request::Answer(answer));
         }
     }
 
@@ -607,13 +764,17 @@ impl App {
                         } else {
                             actions.double_click_remote
                         };
-                        // The queue starts at once for now, so queueing and
-                        // transferring are the same thing.
-                        if matches!(action, FileAction::Transfer | FileAction::Queue) {
-                            self.send(Request::Transfer {
+                        match action {
+                            FileAction::Transfer => self.send(Request::Transfer {
                                 from: pane,
                                 names: vec![name],
-                            });
+                            }),
+                            FileAction::Queue => self.send(Request::Enqueue {
+                                from: pane,
+                                names: vec![name],
+                            }),
+                            // Viewing, editing and opening come with their tools.
+                            _ => {}
                         }
                     } else {
                         self.send(Request::ChangeDirectory { pane, path: name });
@@ -708,6 +869,50 @@ impl App {
         self.certificate_window(&ctx);
         self.vault_window(&ctx);
         self.password_window(&ctx);
+        self.ask_window(&ctx);
+        if self.quit_when_possible {
+            // FlashFXP "On Transfer Complete: Quit".
+            self.quit_when_possible = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Asks what to do about a file that is already at the destination.
+    fn ask_window(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &self.ask else {
+            return;
+        };
+        let i18n = &self.i18n;
+        let mut decision = None;
+        egui::Window::new(i18n.t("ask-title"))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(i18n.t_with("ask-question", &[("name", ask.name.clone().into())]));
+                ui.add_space(6.0);
+                let size = |bytes: Option<u64>| bytes.map_or_else(|| "?".to_owned(), format::size);
+                ui.weak(i18n.t_with("ask-source", &[("size", size(ask.source).into())]));
+                ui.weak(i18n.t_with("ask-target", &[("size", size(ask.target).into())]));
+                if ask.timeout_seconds > 0 {
+                    ui.weak(i18n.t_with("ask-timeout", &[("seconds", ask.timeout_seconds.into())]));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for (key, answer) in [
+                        ("ask-overwrite", Answer::Overwrite),
+                        ("ask-resume", Answer::Resume),
+                        ("ask-rename", Answer::Rename),
+                        ("ask-skip", Answer::Skip),
+                    ] {
+                        if ui.button(i18n.t(key)).clicked() {
+                            decision = Some(answer);
+                        }
+                    }
+                });
+            });
+        if let Some(answer) = decision {
+            self.answer_ask(answer);
+        }
     }
 
     /// Asks for the master password, twice when it is being chosen.
@@ -907,6 +1112,8 @@ impl App {
         let mut open_site_manager = false;
         let mut language = None;
         let mut theme = None;
+        let mut queue_command = None;
+        let mut clear_queue = false;
 
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(t("menu-session"), |ui| {
@@ -923,11 +1130,16 @@ impl App {
                 let _ = ui.button(t("menu-sites-import"));
             });
             ui.menu_button(t("menu-queue"), |ui| {
-                let _ = ui.button(t("menu-queue-transfer"));
+                if ui.button(t("menu-queue-transfer")).clicked() {
+                    queue_command = Some(Request::Start);
+                }
+                if ui.button(t("menu-queue-stop")).clicked() {
+                    queue_command = Some(Request::StopAfterCurrent);
+                }
                 ui.separator();
                 let _ = ui.button(t("menu-queue-load"));
                 let _ = ui.button(t("menu-queue-save"));
-                let _ = ui.button(t("menu-queue-clear"));
+                clear_queue |= ui.button(t("menu-queue-clear")).clicked();
             });
             ui.menu_button(t("menu-commands"), |ui| {
                 let _ = ui.button(t("menu-commands-raw"));
@@ -980,6 +1192,12 @@ impl App {
         if let Some(theme) = theme {
             self.theme = theme;
         }
+        if let Some(request) = queue_command {
+            self.send(request);
+        }
+        if clear_queue {
+            self.clear_queue();
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -987,6 +1205,8 @@ impl App {
         let mut connect = false;
         let mut disconnect = false;
         let mut transfer = false;
+        let mut queue = false;
+        let mut abort = false;
 
         ui.add_space(3.0);
         ui.horizontal(|ui| {
@@ -1025,7 +1245,9 @@ impl App {
                 palette.done,
             )
             .clicked();
-            let _ = icons::button(ui, Icon::Stop, &self.i18n.t("action-abort"), palette.error);
+            queue = ui.button(self.i18n.t("action-queue")).clicked();
+            abort = icons::button(ui, Icon::Stop, &self.i18n.t("action-abort"), palette.error)
+                .clicked();
             ui.separator();
 
             let mode_label = ui.label(self.i18n.t("transfer-mode")).id;
@@ -1038,6 +1260,7 @@ impl App {
                 .iter()
                 .find(|(mode, _)| *mode == self.transfer_mode)
                 .map_or("", |(_, key)| key);
+            let before = self.transfer_mode;
             egui::ComboBox::from_id_salt("transfer_mode")
                 .selected_text(self.i18n.t(current))
                 .show_ui(ui, |ui| {
@@ -1047,6 +1270,14 @@ impl App {
                 })
                 .response
                 .labelled_by(mode_label);
+            if self.transfer_mode != before {
+                // FlashFXP "Session > Transfer Mode".
+                self.send(Request::SetTransferMode(match self.transfer_mode {
+                    TransferMode::Auto => lightfxp_config::choices::TransferMode::Auto,
+                    TransferMode::Binary => lightfxp_config::choices::TransferMode::Binary,
+                    TransferMode::Ascii => lightfxp_config::choices::TransferMode::Ascii,
+                }));
+            }
         });
         ui.add_space(3.0);
 
@@ -1058,6 +1289,12 @@ impl App {
         }
         if transfer {
             self.transfer_selection();
+        }
+        if queue {
+            self.queue_selection();
+        }
+        if abort {
+            self.abort();
         }
     }
 

@@ -105,3 +105,16 @@ certificate-reason = Reason: { $reason }
 certificate-fingerprint = SHA-256 fingerprint
 certificate-trust = Trust and connect
 status-address-invalid = Not a site address: { $reason }
+
+menu-queue-stop = Stop after current transfer
+queue-kind-action = Action
+queue-state-skipped = Skipped
+ask-title = File already exists
+ask-question = { $name } is already at the destination.
+ask-source = Source: { $size }
+ask-target = Destination: { $size }
+ask-timeout = Without an answer it is overwritten after { $seconds } s.
+ask-overwrite = Overwrite
+ask-resume = Resume
+ask-rename = Rename the old one
+ask-skip = Skip

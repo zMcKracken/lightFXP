@@ -70,7 +70,11 @@ const TEST_SERVICES: [&str; 7] = [
 ];
 
 /// The test binaries that need the lab: package and test name.
-const LAB_TESTS: [(&str, &str); 2] = [("lightfxp-ftp", "lab"), ("lightfxp-engine", "lab_fxp")];
+const LAB_TESTS: [(&str, &str); 3] = [
+    ("lightfxp-ftp", "lab"),
+    ("lightfxp-engine", "lab_fxp"),
+    ("lightfxp-engine", "lab_queue"),
+];
 
 /// Brings the lab up, runs the ignored lab tests, and always brings it down.
 fn test(lab_dir: &Path, filter: &[String]) -> Result<(), String> {

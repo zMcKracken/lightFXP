@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use lightfxp_config::{Settings, Site, SiteEntry, SiteOptions};
 use lightfxp_engine::service::{
-    self, Engine, Event, LogKind, PaneId, PaneSecurity, Request, TransferKind,
+    self, Engine, Event, ItemState, LogKind, PaneId, PaneSecurity, Request, TransferKind,
 };
 use lightfxp_engine::{ConnectionSpec, Credentials};
 use tokio::net::TcpListener;
@@ -167,19 +167,29 @@ async fn browse_upload_and_download_between_a_local_and_a_remote_pane() {
         },
     );
     let (id, kind, size) = wait_for(&mut engine, |event| match event {
-        Event::TransferQueued { id, kind, size, .. } => Some((*id, *kind, *size)),
+        Event::QueueAdded { items, .. } => {
+            items.first().map(|item| (item.id, item.kind, item.size))
+        }
         _ => None,
     })
     .await;
     assert_eq!((kind, size), (TransferKind::Upload, Some(200_000)));
     let mut last_progress = 0;
     wait_for(&mut engine, |event| match event {
-        Event::TransferProgress { id: seen, bytes } if *seen == id => {
+        Event::Progress {
+            id: seen, bytes, ..
+        } if *seen == id => {
             last_progress = *bytes;
             None
         }
-        Event::TransferDone { id: seen } if *seen == id => Some(()),
-        Event::TransferFailed { reason, .. } => panic!("upload failed: {reason}"),
+        Event::ItemState {
+            id: seen,
+            state: ItemState::Done,
+        } if *seen == id => Some(()),
+        Event::ItemState {
+            state: ItemState::Failed(reason),
+            ..
+        } => panic!("upload failed: {reason}"),
         _ => None,
     })
     .await;
@@ -206,14 +216,20 @@ async fn browse_upload_and_download_between_a_local_and_a_remote_pane() {
         },
     );
     let kind = wait_for(&mut engine, |event| match event {
-        Event::TransferQueued { kind, .. } => Some(*kind),
+        Event::QueueAdded { items, .. } => items.first().map(|item| item.kind),
         _ => None,
     })
     .await;
     assert_eq!(kind, TransferKind::Download);
     wait_for(&mut engine, |event| match event {
-        Event::TransferDone { .. } => Some(()),
-        Event::TransferFailed { reason, .. } => panic!("download failed: {reason}"),
+        Event::ItemState {
+            state: ItemState::Done,
+            ..
+        } => Some(()),
+        Event::ItemState {
+            state: ItemState::Failed(reason),
+            ..
+        } => panic!("download failed: {reason}"),
         _ => None,
     })
     .await;
@@ -224,6 +240,12 @@ async fn browse_upload_and_download_between_a_local_and_a_remote_pane() {
     assert_eq!(
         std::fs::read(local.path().join("fetch-me.bin")).unwrap(),
         vec![9u8; 123_456]
+    );
+
+    // Both panes are listed again when the queue has been worked through.
+    assert_eq!(
+        listing(&mut engine, PaneId::Right).await,
+        ["fetch-me.bin", "upload-me.bin"]
     );
 
     // Back up to the parent directory.
@@ -370,7 +392,7 @@ async fn failures_are_reported_and_the_engine_keeps_working() {
     })
     .await;
 
-    // Folders are not transferred yet: said plainly, not silently skipped.
+    // A folder, even an empty one, is transferred as a folder.
     send(
         &engine,
         Request::Transfer {
@@ -378,12 +400,11 @@ async fn failures_are_reported_and_the_engine_keeps_working() {
             names: vec![b"a folder".to_vec()],
         },
     );
-    let reason = wait_for(&mut engine, |event| match event {
-        Event::TransferFailed { reason, .. } => Some(reason.clone()),
-        _ => None,
+    wait_for(&mut engine, |event| {
+        matches!(event, Event::QueueFinished { failed: 0, .. }).then_some(())
     })
     .await;
-    assert!(reason.contains("Folders"), "{reason}");
+    assert!(local.path().join("a folder").is_dir());
 
     // Raw commands need a site.
     send(

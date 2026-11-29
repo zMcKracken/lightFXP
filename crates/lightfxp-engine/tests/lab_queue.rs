@@ -1,0 +1,666 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The queue between the real servers of the Docker lab, driven through the
+//! engine the way the interface drives it.
+//!
+//! Ignored by default because they need the containers. Run them with
+//! `cargo xtask lab test`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::indexing_slicing,
+    clippy::assigning_clones,
+    reason = "this whole file is test code; a failure should panic"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use lightfxp_config::rules::RuleAction;
+use lightfxp_config::{Settings, Site};
+use lightfxp_engine::ConnectionSpec;
+use lightfxp_engine::queue::{Item, Location, Name, Place, Position, Work};
+use lightfxp_engine::service::{self, Engine, Event, ItemState, LogKind, PaneId, Request};
+use lightfxp_net::certificates_from_pem;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Server {
+    name: &'static str,
+    host: &'static str,
+    port: u16,
+}
+
+const GL1: Server = Server {
+    name: "gl1",
+    host: "10.213.77.11",
+    port: 1337,
+};
+const GL2: Server = Server {
+    name: "gl2",
+    host: "10.213.77.12",
+    port: 1337,
+};
+const PROFTPD: Server = Server {
+    name: "proftpd",
+    host: "10.213.77.21",
+    port: 21,
+};
+const PUREFTPD: Server = Server {
+    name: "pureftpd",
+    host: "10.213.77.22",
+    port: 21,
+};
+const VSFTPD: Server = Server {
+    name: "vsftpd",
+    host: "10.213.77.23",
+    port: 21,
+};
+
+fn unique(prefix: &str) -> String {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let serial = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    format!("{prefix}-{seconds}-{}-{serial}", std::process::id())
+}
+
+fn payload(length: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn settings() -> Settings {
+    let mut settings = Settings::new();
+    // The lab may still be starting: keep trying for a while.
+    settings.site.retry_count = 20;
+    settings.site.retry_delay_seconds = 2;
+    settings.rules.no_match = RuleAction::Overwrite;
+    settings
+}
+
+fn spec(server: Server, settings: &Settings) -> ConnectionSpec {
+    let address = format!("ftpes://tester:tester@{}:{}/", server.host, server.port);
+    let mut spec = ConnectionSpec::from_address(&Site::parse(&address).unwrap(), settings, &[]);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/certs/ca.crt");
+    let pem = std::fs::read(path).expect("lab/certs/ca.crt exists: run `cargo xtask lab certs`");
+    spec.trust.system_roots = false;
+    spec.trust.extra_roots = certificates_from_pem(&pem).unwrap();
+    spec.name = server.name.to_owned();
+    spec
+}
+
+fn place(server: Server) -> Place {
+    Place::Site {
+        key: format!("tester@{}:{}", server.host, server.port),
+        name: server.name.to_owned(),
+    }
+}
+
+struct Lab {
+    engine: Engine,
+    settings: Settings,
+    log: Vec<(LogKind, String)>,
+}
+
+impl Lab {
+    fn new(settings: Settings) -> Self {
+        let engine = service::start(Arc::new(|| {}));
+        engine
+            .requests
+            .send(Request::Configure {
+                settings: Box::new(settings.clone()),
+                autosave: None,
+            })
+            .unwrap();
+        Self {
+            engine,
+            settings,
+            log: Vec::new(),
+        }
+    }
+
+    fn send(&self, request: Request) {
+        self.engine.requests.send(request).unwrap();
+    }
+
+    async fn wait<T>(&mut self, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
+        let log = &mut self.log;
+        let events = &mut self.engine.events;
+        let found = tokio::time::timeout(Duration::from_secs(180), async {
+            loop {
+                let event = events.recv().await.expect("the engine is still running");
+                if let Event::Log { kind, text, .. } = &event {
+                    log.push((*kind, text.clone()));
+                }
+                if let Some(found) = pick(&event) {
+                    return found;
+                }
+            }
+        })
+        .await;
+        found.unwrap_or_else(|_| {
+            let tail: Vec<_> = self.log.iter().rev().take(40).rev().collect();
+            panic!("timed out waiting for {what}; the end of the log: {tail:#?}")
+        })
+    }
+
+    /// Shows a site in a pane and waits for its listing.
+    async fn connect(&mut self, pane: PaneId, server: Server) {
+        let spec = spec(server, &self.settings);
+        self.send(Request::Connect {
+            pane,
+            spec: Box::new(spec),
+        });
+        self.listing(pane).await;
+    }
+
+    async fn local(&mut self, pane: PaneId, path: &Path) {
+        self.send(Request::OpenLocal {
+            pane,
+            path: path.to_owned(),
+        });
+        self.listing(pane).await;
+    }
+
+    async fn listing(&mut self, wanted: PaneId) -> Vec<String> {
+        self.wait("a listing", |event| match event {
+            Event::Listing { pane, entries, .. } if *pane == wanted => Some(
+                entries
+                    .iter()
+                    .map(|entry| String::from_utf8_lossy(&entry.name).into_owned())
+                    .collect(),
+            ),
+            Event::Failed { pane, message } if *pane == Some(wanted) => panic!("{message}"),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn finished(&mut self) -> (usize, usize, usize) {
+        self.wait("the end of the queue", |event| match event {
+            Event::QueueFinished {
+                done,
+                failed,
+                skipped,
+                ..
+            } => Some((*done, *failed, *skipped)),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Transfers an entry of a pane to the other pane and waits for the end.
+    async fn transfer(&mut self, from: PaneId, name: &str) -> (usize, usize, usize) {
+        self.send(Request::Refresh { pane: from });
+        let names = self.listing(from).await;
+        assert!(
+            names.iter().any(|listed| listed == name),
+            "{name} is not in {names:?}"
+        );
+        self.send(Request::Transfer {
+            from,
+            names: vec![name.as_bytes().to_vec()],
+        });
+        self.finished().await
+    }
+
+    /// Deletes a folder on a site that one of the panes shows.
+    async fn remove(&mut self, server: Server, path: &str) {
+        self.send(Request::AddItems {
+            items: vec![Item::new(Work::Delete {
+                at: Location {
+                    place: place(server),
+                    path: Name::from(path),
+                },
+                folder: true,
+                include_subfolders: true,
+                mask: String::new(),
+            })],
+            position: Position::Bottom,
+        });
+        self.send(Request::Start);
+        let tally = self.finished().await;
+        assert_eq!(
+            tally.1,
+            0,
+            "{path} on {} could not be removed: {:?}",
+            server.name,
+            self.errors()
+        );
+    }
+
+    fn commands(&self) -> Vec<&str> {
+        self.log
+            .iter()
+            .filter(|(kind, _)| *kind == LogKind::Command)
+            .map(|(_, text)| text.as_str())
+            .collect()
+    }
+
+    fn errors(&self) -> Vec<&str> {
+        self.log
+            .iter()
+            .filter(|(kind, _)| *kind == LogKind::Error)
+            .map(|(_, text)| text.as_str())
+            .collect()
+    }
+}
+
+/// Every file under a folder, with its length and a checksum: enough to
+/// tell two trees apart without printing megabytes when they differ.
+fn tree(root: &Path) -> Vec<(String, Option<(usize, u64)>)> {
+    fn checksum(bytes: &[u8]) -> u64 {
+        // FNV-1a.
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+    fn walk(base: &Path, folder: &Path, found: &mut Vec<(String, Option<(usize, u64)>)>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                found.push((relative, None));
+                walk(base, &path, found);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                found.push((relative, Some((bytes.len(), checksum(&bytes)))));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, root, &mut found);
+    found.sort();
+    found
+}
+
+/// A release as a scene site holds one: checksum and description first,
+/// parts, and a sample in a folder of its own.
+fn make_release(root: &Path, name: &str) -> PathBuf {
+    let release = root.join(name);
+    std::fs::create_dir_all(release.join("Sample")).unwrap();
+    std::fs::write(release.join(format!("{name}.sfv")), b"; made for the lab\n").unwrap();
+    std::fs::write(release.join(format!("{name}.nfo")), b"about this release\n").unwrap();
+    for (part, seed) in [("r00", 1), ("r01", 2), ("r02", 3)] {
+        std::fs::write(
+            release.join(format!("{name}.{part}")),
+            payload(1_500_000, seed),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        release.join("Sample").join(format!("{name}.sample.mkv")),
+        payload(700_000, 9),
+    )
+    .unwrap();
+    release
+}
+
+/// Local to one server, from there to another site to site, and back to
+/// this computer: what comes back must be what went out.
+async fn round_trip(first: Server, second: Server) {
+    let source = tempfile::tempdir().unwrap();
+    let back = tempfile::tempdir().unwrap();
+    let name = unique("Release");
+    make_release(source.path(), &name);
+    let mut lab = Lab::new(settings());
+
+    // Up to the first server.
+    lab.local(PaneId::Left, source.path()).await;
+    lab.connect(PaneId::Right, first).await;
+    assert_eq!(
+        lab.transfer(PaneId::Left, &name).await,
+        (6, 0, 0),
+        "{:?}",
+        lab.errors()
+    );
+
+    // From the first to the second, without passing through here.
+    lab.connect(PaneId::Left, second).await;
+    lab.log.clear();
+    assert_eq!(
+        lab.transfer(PaneId::Right, &name).await,
+        (6, 0, 0),
+        "{:?}",
+        lab.errors()
+    );
+    let commands = lab.commands();
+    assert!(
+        commands
+            .iter()
+            .any(|command| command.starts_with("SSCN ON") || command.starts_with("CPSV")),
+        "the data between the servers was encrypted: {commands:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| command.starts_with("PROT C")),
+        "{commands:?}"
+    );
+
+    // Back from the second.
+    lab.local(PaneId::Right, back.path()).await;
+    assert_eq!(
+        lab.transfer(PaneId::Left, &name).await,
+        (6, 0, 0),
+        "{:?}",
+        lab.errors()
+    );
+    assert_eq!(
+        tree(back.path()),
+        tree(source.path()),
+        "what came back is what went out"
+    );
+
+    // Leave the servers as they were found.
+    lab.remove(second, &format!("/{name}")).await;
+    lab.connect(PaneId::Left, first).await;
+    lab.remove(first, &format!("/{name}")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_release_goes_from_here_to_glftpd_to_glftpd_and_back() {
+    round_trip(GL1, GL2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_release_goes_from_here_to_proftpd_to_glftpd_and_back() {
+    round_trip(PROFTPD, GL1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_release_goes_from_here_to_pureftpd_to_proftpd_and_back() {
+    round_trip(PUREFTPD, PROFTPD).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_release_goes_from_here_to_vsftpd_to_glftpd_and_back() {
+    round_trip(VSFTPD, GL2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn glftpd_says_what_it_already_has_and_the_queue_drops_it() {
+    let source = tempfile::tempdir().unwrap();
+    let name = unique("Dupes");
+    make_release(source.path(), &name);
+    let mut lab = Lab::new(settings());
+    lab.local(PaneId::Left, source.path()).await;
+    lab.connect(PaneId::Right, GL1).await;
+    assert!(
+        lab.commands().contains(&"SITE XDUPE 3"),
+        "asked for at login"
+    );
+    assert_eq!(
+        lab.transfer(PaneId::Left, &name).await,
+        (6, 0, 0),
+        "{:?}",
+        lab.errors()
+    );
+
+    // glftpd does not take text uploads. The first text file is refused,
+    // sent again as it is, and the lesson is kept for the rest of the
+    // connection: FlashFXP's "smart mode".
+    let lessons = lab
+        .log
+        .iter()
+        .filter(|(_, text)| text.contains("does not take text transfers"))
+        .count();
+    assert_eq!(lessons, 1, "{:#?}", lab.log);
+
+    // The same again, with rules that say to overwrite: glftpd refuses the
+    // first file as a duplicate and names the others it has.
+    lab.log.clear();
+    lab.send(Request::Refresh { pane: PaneId::Left });
+    lab.listing(PaneId::Left).await;
+    lab.send(Request::Transfer {
+        from: PaneId::Left,
+        names: vec![name.as_bytes().to_vec()],
+    });
+    let mut removed = 0;
+    let mut failed_states = 0;
+    let (done, failed, _) = lab
+        .wait("the end of the second run", |event| match event {
+            Event::QueueRemoved { ids } => {
+                removed += ids.len();
+                None
+            }
+            Event::ItemState {
+                state: ItemState::Failed(_),
+                ..
+            } => {
+                failed_states += 1;
+                None
+            }
+            Event::QueueFinished {
+                done,
+                failed,
+                skipped,
+                ..
+            } => Some((*done, *failed, *skipped)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(done, 0, "nothing was uploaded twice");
+    assert!(
+        removed > 0,
+        "files named in the refusal left the queue untried: {:#?}",
+        lab.log
+    );
+    assert_eq!(failed, failed_states);
+    assert!(
+        removed + failed >= 6,
+        "all six files were accounted for: {removed} removed, {failed} failed"
+    );
+    let stores = lab
+        .commands()
+        .iter()
+        .filter(|command| command.starts_with("STOR "))
+        .count();
+    assert!(
+        stores < 6,
+        "{stores} uploads were attempted, fewer than the six files"
+    );
+    assert!(
+        lab.log
+            .iter()
+            .any(|(_, text)| text.contains("already there"))
+    );
+
+    lab.remove(GL1, &format!("/{name}")).await;
+}
+
+/// A download is aborted half way, the connection is used again, and the
+/// next run continues the file.
+async fn abort_and_resume(server: Server) {
+    let source = tempfile::tempdir().unwrap();
+    let back = tempfile::tempdir().unwrap();
+    let name = format!("{}.bin", unique("big"));
+    let content = payload(12_000_000, 77);
+    std::fs::write(source.path().join(&name), &content).unwrap();
+
+    let mut settings = settings();
+    settings.rules.no_match = RuleAction::Resume;
+    settings.transfer.no_speed_limit_on_local_network = false;
+    let mut lab = Lab::new(settings);
+    lab.local(PaneId::Left, source.path()).await;
+    lab.connect(PaneId::Right, server).await;
+    assert_eq!(
+        lab.transfer(PaneId::Left, &name).await,
+        (1, 0, 0),
+        "{:?}",
+        lab.errors()
+    );
+
+    // Down again, slowly enough to be stopped half way.
+    lab.local(PaneId::Left, back.path()).await;
+    lab.send(Request::SetSpeedLimits {
+        download: Some(3000),
+        upload: None,
+    });
+    lab.send(Request::Refresh {
+        pane: PaneId::Right,
+    });
+    lab.listing(PaneId::Right).await;
+    lab.send(Request::Transfer {
+        from: PaneId::Right,
+        names: vec![name.as_bytes().to_vec()],
+    });
+    lab.wait("a good part of the file", |event| {
+        matches!(event, Event::Progress { bytes, .. } if *bytes > 3_000_000).then_some(())
+    })
+    .await;
+    lab.send(Request::Abort);
+    lab.wait("the item to be waiting again", |event| {
+        matches!(
+            event,
+            Event::ItemState {
+                state: ItemState::Waiting,
+                ..
+            }
+        )
+        .then_some(())
+    })
+    .await;
+    let partial = std::fs::metadata(back.path().join(&name)).unwrap().len();
+    assert!(partial > 0 && partial < 12_000_000, "{partial}");
+
+    // The connection survived the abort, or was made again: either way it works.
+    lab.send(Request::Refresh {
+        pane: PaneId::Right,
+    });
+    assert!(lab.listing(PaneId::Right).await.contains(&name));
+
+    lab.send(Request::SetSpeedLimits {
+        download: None,
+        upload: None,
+    });
+    lab.log.clear();
+    lab.send(Request::Start);
+    assert_eq!(lab.finished().await, (1, 0, 0), "{:?}", lab.errors());
+    assert!(
+        std::fs::read(back.path().join(&name)).unwrap() == content,
+        "the two halves fit"
+    );
+    assert!(
+        lab.commands()
+            .iter()
+            .any(|command| command.starts_with("REST ") && *command != "REST 0"),
+        "{:?}",
+        lab.commands()
+    );
+
+    lab.send(Request::AddItems {
+        items: vec![Item::new(Work::Delete {
+            at: Location {
+                place: place(server),
+                path: Name::from(format!("/{name}").as_str()),
+            },
+            folder: false,
+            include_subfolders: true,
+            mask: String::new(),
+        })],
+        position: Position::Bottom,
+    });
+    lab.send(Request::Start);
+    assert_eq!(lab.finished().await.1, 0, "{:?}", lab.errors());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn an_aborted_download_from_glftpd_is_resumed() {
+    abort_and_resume(GL1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn an_aborted_download_from_proftpd_is_resumed() {
+    abort_and_resume(PROFTPD).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn an_aborted_download_from_pureftpd_is_resumed() {
+    abort_and_resume(PUREFTPD).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn an_aborted_download_from_vsftpd_is_resumed() {
+    abort_and_resume(VSFTPD).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn an_upload_keeps_the_date_of_the_file_where_the_server_can_set_it() {
+    let source = tempfile::tempdir().unwrap();
+    let name = format!("{}.bin", unique("dated"));
+    std::fs::write(source.path().join(&name), b"an old file").unwrap();
+    // 2020-09-13 12:26:40 UTC.
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(source.path().join(&name))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    let mut settings = settings();
+    settings.rules.preserve_date_upload = true;
+    let mut lab = Lab::new(settings);
+    lab.local(PaneId::Left, source.path()).await;
+    lab.connect(PaneId::Right, PROFTPD).await;
+    assert_eq!(
+        lab.transfer(PaneId::Left, &name).await,
+        (1, 0, 0),
+        "{:?}",
+        lab.errors()
+    );
+    assert!(
+        lab.commands()
+            .iter()
+            .any(|command| *command == format!("MFMT 20200913122640 /{name}")),
+        "{:?}",
+        lab.commands()
+    );
+    lab.log.clear();
+    lab.send(Request::Raw {
+        pane: PaneId::Right,
+        line: format!("MDTM /{name}"),
+    });
+    lab.wait("the date as the server has it", |event| match event {
+        Event::Log {
+            kind: LogKind::Reply,
+            text,
+            ..
+        } => text.starts_with("213 20200913122640").then_some(()),
+        Event::Failed { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+    .await;
+    lab.send(Request::Raw {
+        pane: PaneId::Right,
+        line: format!("DELE /{name}"),
+    });
+}

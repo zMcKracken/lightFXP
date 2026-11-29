@@ -10,6 +10,7 @@
     clippy::panic,
     clippy::indexing_slicing,
     clippy::too_many_lines,
+    clippy::assigning_clones,
     reason = "this whole file is test code; a failure should panic"
 )]
 
@@ -193,10 +194,12 @@ fn connect_browse_and_transfer_through_the_interface() {
         app.left.selected.insert(index);
         app.transfer_selection();
     }
+    // A new run of the queue clears what the last one finished.
     wait_until(&mut harness, "the upload", |app| {
-        app.queue.len() == 2 && app.queue[1].state == QueueState::Done
+        app.queue.len() == 1
+            && app.queue[0].kind == QueueKind::Upload
+            && app.queue[0].state == QueueState::Done
     });
-    assert_eq!(harness.state().queue[1].kind, QueueKind::Upload);
     assert_eq!(
         std::fs::read(remote.path().join("incoming/upload.bin")).unwrap(),
         vec![2u8; 150_000]
@@ -248,4 +251,190 @@ fn a_refused_connection_is_reported() {
             .any(|line| line.kind == lightfxp_gui::model::LogKind::Error)
     });
     assert_eq!(harness.state().right.security, Security::Offline);
+}
+
+/// A local folder on the left, the site on the right, in a fresh application.
+fn connected(
+    server_runtime: &tokio::runtime::Runtime,
+    local: &std::path::Path,
+    remote: &std::path::Path,
+    app: App,
+) -> Harness<'static, App> {
+    let address = start_server(server_runtime, remote.to_owned());
+    let mut harness = harness_for(app);
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.to_owned());
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "both listings", |app| {
+        app.right.security == Security::Plain && app.left.security == Security::Local
+    });
+    harness
+}
+
+fn select(app: &mut App, pane: PaneId, name: &str) {
+    app.active = pane;
+    let view = if pane == PaneId::Left {
+        &mut app.left
+    } else {
+        &mut app.right
+    };
+    let index = view
+        .rows
+        .iter()
+        .position(|row| row.name == name)
+        .unwrap_or_else(|| panic!("{name} is not listed"));
+    view.selected.clear();
+    view.selected.insert(index);
+}
+
+#[test]
+fn a_file_that_already_exists_is_asked_about_and_the_answer_is_obeyed() {
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("file.bin"), vec![5u8; 50_000]).unwrap();
+    std::fs::write(local.path().join("file.bin"), b"an older copy").unwrap();
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = connected(&server_runtime, local.path(), remote.path(), app);
+    wait_until(&mut harness, "the remote file", |app| {
+        names(app, PaneId::Right) == ["file.bin"]
+    });
+
+    select(harness.state_mut(), PaneId::Right, "file.bin");
+    harness.state_mut().transfer_selection();
+    wait_until(&mut harness, "the question", |app| {
+        app.asks_about_a_file() == Some("file.bin")
+    });
+    assert!(harness.state().queue_running);
+    assert_eq!(
+        std::fs::read(local.path().join("file.bin")).unwrap(),
+        b"an older copy",
+        "nothing is touched before the answer"
+    );
+    // The question is drawn like everything else.
+    harness.run_steps(3);
+
+    harness
+        .state_mut()
+        .answer_ask(lightfxp_engine::Answer::Overwrite);
+    wait_until(&mut harness, "the download", |app| {
+        app.queue.len() == 1 && app.queue[0].state == QueueState::Done
+    });
+    assert_eq!(harness.state().asks_about_a_file(), None);
+    assert_eq!(
+        std::fs::read(local.path().join("file.bin")).unwrap(),
+        vec![5u8; 50_000]
+    );
+    wait_until(&mut harness, "the queue to be idle", |app| {
+        !app.queue_running
+    });
+}
+
+#[test]
+fn queueing_waits_for_transfer_and_the_queue_can_be_cleared() {
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("a.bin"), b"aaa").unwrap();
+    std::fs::write(remote.path().join("b.bin"), b"bbb").unwrap();
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = connected(&server_runtime, local.path(), remote.path(), app);
+    wait_until(&mut harness, "the remote files", |app| {
+        names(app, PaneId::Right) == ["a.bin", "b.bin"]
+    });
+
+    // FlashFXP "Queue selected": in the queue, and nothing happens.
+    select(harness.state_mut(), PaneId::Right, "a.bin");
+    harness.state_mut().queue_selection();
+    wait_until(&mut harness, "the queued item", |app| app.queue.len() == 1);
+    for _ in 0..10 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(harness.state().queue[0].state, QueueState::Pending);
+    assert!(!harness.state().queue_running);
+    assert!(!local.path().join("a.bin").exists());
+
+    // Cleared, and queued again with another file.
+    harness.state_mut().clear_queue();
+    wait_until(&mut harness, "the empty queue", |app| app.queue.is_empty());
+    select(harness.state_mut(), PaneId::Right, "b.bin");
+    harness.state_mut().queue_selection();
+    wait_until(&mut harness, "the queued item", |app| app.queue.len() == 1);
+
+    // "Transfer" with nothing selected works through the queue.
+    harness.state_mut().right.selected.clear();
+    harness.state_mut().transfer_selection();
+    wait_until(&mut harness, "the transfer", |app| {
+        app.queue.len() == 1 && app.queue[0].state == QueueState::Done
+    });
+    assert_eq!(std::fs::read(local.path().join("b.bin")).unwrap(), b"bbb");
+    assert!(
+        !local.path().join("a.bin").exists(),
+        "the cleared item was not transferred"
+    );
+}
+
+#[test]
+fn what_is_left_in_the_queue_is_there_again_at_the_next_start() {
+    use lightfxp_config::Store;
+    use lightfxp_gui::profile::Profile;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("later.bin"), b"later").unwrap();
+    let start = || {
+        App::with_profile(
+            Language::English,
+            Live::start(egui::Context::default()).unwrap(),
+            Profile::load(Store::at(data.path())).unwrap(),
+        )
+    };
+
+    {
+        let mut harness = connected(&server_runtime, local.path(), remote.path(), start());
+        wait_until(&mut harness, "the remote file", |app| {
+            names(app, PaneId::Right) == ["later.bin"]
+        });
+        select(harness.state_mut(), PaneId::Right, "later.bin");
+        harness.state_mut().queue_selection();
+        wait_until(&mut harness, "the queued item", |app| app.queue.len() == 1);
+        // The queue is saved within a second or so of changing.
+        let started = Instant::now();
+        while !data.path().join("queue.toml").exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the queue was not saved"
+            );
+            harness.step();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // A new run: the item is back, waiting, and nothing has been transferred.
+    let mut harness = harness_for(start());
+    wait_until(&mut harness, "the restored queue", |app| {
+        app.queue.len() == 1
+    });
+    let app = harness.state();
+    assert_eq!(app.queue[0].name, "later.bin");
+    assert_eq!(app.queue[0].state, QueueState::Pending);
+    assert_eq!(app.queue[0].kind, QueueKind::Download);
+    assert!(!app.queue_running);
+    assert!(!local.path().join("later.bin").exists());
 }

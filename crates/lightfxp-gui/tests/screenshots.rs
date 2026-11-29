@@ -208,8 +208,13 @@ fn live_site_to_site_between_two_glftpd() {
             .collect();
         app.transfer_selection();
     }
+    // A new run of the queue clears what the last one finished.
     wait_until(&mut harness, "the site-to-site transfers", |app| {
-        app.queue.len() == 10 && app.queue.iter().all(|item| item.state == QueueState::Done)
+        app.queue.len() == 5
+            && app
+                .queue
+                .iter()
+                .all(|item| item.kind == QueueKind::SiteToSite && item.state == QueueState::Done)
     });
     wait_until(&mut harness, "the second server's listing", |app| {
         release
@@ -218,11 +223,6 @@ fn live_site_to_site_between_two_glftpd() {
     });
 
     let app = harness.state();
-    assert!(
-        app.queue[5..]
-            .iter()
-            .all(|item| item.kind == QueueKind::SiteToSite)
-    );
     assert!(
         app.log.iter().any(|line| line.text.starts_with("SSCN ON")),
         "the transfer was encrypted"

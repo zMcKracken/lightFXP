@@ -27,6 +27,8 @@ use lightfxp_proto::{EntryKind, Reply};
 
 use lightfxp_config::{Scheme, Site};
 
+mod queue;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "lightfxp",
@@ -122,6 +124,42 @@ enum Action {
         #[arg(required = true)]
         commands: Vec<String>,
     },
+    /// Work with saved transfer queues.
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QueueAction {
+    /// Work through a queue file from top to bottom.
+    Run {
+        /// The queue file.
+        file: PathBuf,
+        /// Where a site named in the file is, as KEY=ADDRESS. May be
+        /// repeated. Sites not given here are looked up in the Site Manager.
+        #[arg(long = "site", value_name = "KEY=ADDRESS")]
+        sites: Vec<String>,
+        /// The folder with the preferences and the Site Manager's sites.
+        #[arg(long, value_name = "DIR")]
+        data_folder: Option<PathBuf>,
+        /// What to do about a file that exists when the rules say to ask.
+        #[arg(long, value_enum, default_value = "skip")]
+        when_asked: WhenAsked,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum WhenAsked {
+    /// Replace the file.
+    Overwrite,
+    /// Continue the file.
+    Resume,
+    /// Leave the file.
+    Skip,
+    /// Set the old file aside under another name.
+    Rename,
 }
 
 /// Prints the dialogue with a server, prefixed with the server's name.
@@ -197,6 +235,30 @@ async fn run(arguments: &Arguments) -> Result<(), String> {
             site_to_site(arguments, &policy, source, destination, options).await
         }
         Action::Raw { site, commands } => raw(arguments, &policy, site, commands).await,
+        Action::Queue {
+            action:
+                QueueAction::Run {
+                    file,
+                    sites,
+                    data_folder,
+                    when_asked,
+                },
+        } => {
+            queue::run(queue::Options {
+                file,
+                sites,
+                data_folder: data_folder.as_deref(),
+                when_asked: match when_asked {
+                    WhenAsked::Overwrite => lightfxp_engine::Answer::Overwrite,
+                    WhenAsked::Resume => lightfxp_engine::Answer::Resume,
+                    WhenAsked::Skip => lightfxp_engine::Answer::Skip,
+                    WhenAsked::Rename => lightfxp_engine::Answer::Rename,
+                },
+                verbose: arguments.verbose,
+                trust: &policy,
+            })
+            .await
+        }
     }
 }
 

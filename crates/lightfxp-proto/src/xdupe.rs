@@ -77,6 +77,29 @@ pub fn dupe_names(reply: &Reply) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The same as [`dupe_names`], for a reply that is only at hand as text,
+/// one line of the reply per line of text.
+#[must_use]
+pub fn dupe_names_in_text(text: &str) -> Vec<String> {
+    const MARKER: &str = "x-dupe:";
+    text.lines()
+        .filter_map(|line| {
+            // A multi-line reply's lines start with the code and a dash.
+            let line = line.trim_start();
+            let line = line
+                .split_once(['-', ' '])
+                .filter(|(code, _)| {
+                    code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_digit())
+                })
+                .map_or(line, |(_, rest)| rest)
+                .trim_start();
+            let (marker, name) = line.split_at_checked(MARKER.len())?;
+            let name = name.trim();
+            (marker.eq_ignore_ascii_case(MARKER) && !name.is_empty()).then(|| name.to_owned())
+        })
+        .collect()
+}
+
 /// Whether a name received in a truncating mode may have been cut short.
 ///
 /// glftpd truncates names longer than 66 characters in modes 1 and 2, so a
@@ -188,5 +211,17 @@ mod tests {
         assert_eq!(XdupeMode::OnePerLineTruncated.command(), "SITE XDUPE 2");
         assert_eq!(XdupeMode::ColumnsTruncated.number(), 1);
         assert_eq!(XdupeMode::SingleLine.number(), 4);
+    }
+
+    #[test]
+    fn names_from_the_text_of_a_reply() {
+        let text = "553- X-DUPE: one.r00\n553- x-dupe: two.r01 \n X-DUPE: three.r02\n553- Something else\n553 file.r00: This file looks like a dupe!";
+        assert_eq!(
+            dupe_names_in_text(text),
+            ["one.r00", "two.r01", "three.r02"]
+        );
+        assert!(dupe_names_in_text("553 Permission denied").is_empty());
+        assert!(dupe_names_in_text("553- X-DUPE:   ").is_empty());
+        assert!(dupe_names_in_text("").is_empty());
     }
 }

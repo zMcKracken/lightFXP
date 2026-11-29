@@ -104,3 +104,16 @@ certificate-reason = Raison : { $reason }
 certificate-fingerprint = Empreinte SHA-256
 certificate-trust = Approuver et connecter
 status-address-invalid = Adresse de site invalide : { $reason }
+
+menu-queue-stop = Arrêter après le transfert en cours
+queue-kind-action = Action
+queue-state-skipped = Ignoré
+ask-title = Le fichier existe déjà
+ask-question = { $name } est déjà présent à la destination.
+ask-source = Source : { $size }
+ask-target = Destination : { $size }
+ask-timeout = Sans réponse, il est écrasé après { $seconds } s.
+ask-overwrite = Écraser
+ask-resume = Reprendre
+ask-rename = Renommer l'ancien
+ask-skip = Ignorer

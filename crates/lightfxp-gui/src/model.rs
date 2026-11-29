@@ -91,6 +91,8 @@ pub enum QueueKind {
     SiteToSite,
     /// Local to local.
     Copy,
+    /// A deletion, a rename or a command.
+    Action,
 }
 
 /// Where a queue item stands.
@@ -107,8 +109,19 @@ pub enum QueueState {
     },
     /// Finished.
     Done,
+    /// Left alone, with the reason.
+    Skipped(String),
     /// Failed, with the reason.
     Failed(String),
+}
+
+impl QueueState {
+    /// Whether the item is still in the engine's queue: finished and
+    /// skipped items are only kept on screen.
+    #[must_use]
+    pub const fn is_live(&self) -> bool {
+        !matches!(self, Self::Done | Self::Skipped(_))
+    }
 }
 
 /// One entry of the transfer queue.
@@ -120,6 +133,8 @@ pub struct QueueItem {
     pub name: String,
     /// Direction of the transfer.
     pub kind: QueueKind,
+    /// Whether it is a folder still to be opened into its contents.
+    pub folder: bool,
     /// Where it comes from.
     pub source: String,
     /// Where it goes.

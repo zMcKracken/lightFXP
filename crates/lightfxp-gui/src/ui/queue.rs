@@ -71,6 +71,7 @@ fn route(ui: &mut egui::Ui, item: &QueueItem, i18n: &I18n, palette: &Palette) {
         QueueKind::Upload => (Icon::Upload, "queue-kind-upload"),
         QueueKind::SiteToSite => (Icon::SiteToSite, "queue-kind-fxp"),
         QueueKind::Copy => (Icon::Download, "queue-kind-copy"),
+        QueueKind::Action => (Icon::Bolt, "queue-kind-action"),
     };
     ui.label(&item.source);
     icons::show(ui, arrow, palette.accent).on_hover_text(i18n.t(kind_key));
@@ -101,6 +102,12 @@ fn state(ui: &mut egui::Ui, state: &QueueState, i18n: &I18n, palette: &Palette) 
         QueueState::Done => {
             icons::show(ui, Icon::Check, palette.done);
             ui.label(RichText::new(i18n.t("queue-state-done")).color(palette.done));
+        }
+        QueueState::Skipped(reason) => {
+            ui.add(
+                egui::Label::new(RichText::new(i18n.t("queue-state-skipped")).weak()).truncate(),
+            )
+            .on_hover_text(reason);
         }
         QueueState::Failed(reason) => {
             icons::show(ui, Icon::Cross, palette.error);

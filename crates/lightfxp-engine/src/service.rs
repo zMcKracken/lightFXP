@@ -3,26 +3,35 @@
 //! The engine as a service: requests in, events out.
 //!
 //! The interface never touches the network. It sends [`Request`]s and draws
-//! whatever the [`Event`]s say; the command-line client could do the same.
+//! whatever the [`Event`]s say; the command-line client does the same.
 //! Two panes exist, each showing either a local directory or a remote site.
 //!
-//! Requests are handled one at a time, like FlashFXP handles its queue. While
-//! a transfer runs, other requests wait.
+//! Transfers go through the queue, worked from the top one item at a time,
+//! as in FlashFXP. While an item is being worked on the two connections are
+//! lent to it: the queue can still be edited, stopped or aborted, but the
+//! panes cannot browse until the item ends.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use lightfxp_config::Settings;
+use lightfxp_config::choices::{KeepAliveCommand, OnComplete, TransferMode};
 use lightfxp_ftp::{FtpError, Observer, Security, Session};
 use lightfxp_net::{Fingerprint, RustlsSession, TlsError};
 use lightfxp_proto::{Entry, EntryKind, ListingTime, Reply};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
 
-use crate::fxp::{self, FxpOptions};
+use crate::decide::{Facts, retries};
+use crate::limit::Limiter;
+use crate::queue::{
+    Direction, Item, Location, Move, Name, Next, Place, Position, Queue, State, Synchronization,
+    Work,
+};
+use crate::runner::{self, Answer, Ends, Link, Outcome, Report, Shared, target_name};
 use crate::spec::{ConnectionSpec, Protection};
 
 /// One of the two panes.
@@ -50,6 +59,8 @@ impl PaneId {
             Self::Right => 1,
         }
     }
+
+    const BOTH: [Self; 2] = [Self::Left, Self::Right];
 }
 
 /// What the interface asks of the engine.
@@ -86,19 +97,83 @@ pub enum Request {
         /// The pane.
         pane: PaneId,
     },
-    /// Transfer entries of one pane's current directory to the other pane's.
-    Transfer {
-        /// The pane the entries are in.
-        from: PaneId,
-        /// Their names.
-        names: Vec<Vec<u8>>,
-    },
     /// Send a command as typed.
     Raw {
         /// The pane, which must show a site.
         pane: PaneId,
         /// The command line.
         line: String,
+    },
+    /// FlashFXP "Transfer selected": queue entries of one pane's current
+    /// directory for the other pane's, and start the queue.
+    Transfer {
+        /// The pane the entries are in.
+        from: PaneId,
+        /// Their names.
+        names: Vec<Vec<u8>>,
+    },
+    /// FlashFXP "Queue selected": the same, without starting.
+    Enqueue {
+        /// The pane the entries are in.
+        from: PaneId,
+        /// Their names.
+        names: Vec<Vec<u8>>,
+    },
+    /// Add items made elsewhere: deletions, renames, commands.
+    AddItems {
+        /// The items.
+        items: Vec<Item>,
+        /// Where they go.
+        position: Position,
+    },
+    /// Replace the queue with the contents of a queue file.
+    LoadQueue {
+        /// The text of the file.
+        text: String,
+    },
+    /// FlashFXP "Transfer": work through the queue.
+    Start,
+    /// FlashFXP "Stop queue after current transfer".
+    StopAfterCurrent,
+    /// FlashFXP "Abort": stop now, in the middle of the item if need be.
+    Abort,
+    /// Remove items from the queue.
+    RemoveItems(Vec<u64>),
+    /// FlashFXP "Clear".
+    ClearQueue,
+    /// FlashFXP "Move".
+    MoveItems {
+        /// The items.
+        ids: Vec<u64>,
+        /// Which way.
+        how: Move,
+    },
+    /// FlashFXP "Failed > Reset Selected".
+    ResetItems(Vec<u64>),
+    /// FlashFXP "Failed > Reset All Failed".
+    ResetAllFailed,
+    /// FlashFXP "Failed > Clear All Failed".
+    ClearFailed,
+    /// FlashFXP "Failed > Mark As Failed".
+    MarkFailed(Vec<u64>),
+    /// The answer to an [`Event::Ask`].
+    Answer(Answer),
+    /// The preferences, when the application starts and whenever they change.
+    Configure {
+        /// The preferences.
+        settings: Box<Settings>,
+        /// Where the queue is saved as it changes, if anywhere.
+        autosave: Option<PathBuf>,
+    },
+    /// FlashFXP "Session > Transfer Mode".
+    SetTransferMode(TransferMode),
+    /// FlashFXP "Session > Speed Limits": limits for this session, in KB/s,
+    /// that override the preferences and the sites'. `None` removes one.
+    SetSpeedLimits {
+        /// For downloads.
+        download: Option<u32>,
+        /// For uploads.
+        upload: Option<u32>,
     },
 }
 
@@ -126,7 +201,7 @@ pub enum LogKind {
     Error,
 }
 
-/// The direction of a transfer.
+/// What a queue item is, for display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferKind {
     /// Site to local directory.
@@ -137,6 +212,85 @@ pub enum TransferKind {
     SiteToSite,
     /// Local directory to local directory.
     LocalCopy,
+    /// A deletion, a rename or a command.
+    Action,
+}
+
+/// Where a queue item stands, for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemState {
+    /// Not started, or to be tried again.
+    Waiting,
+    /// Being worked on.
+    Active,
+    /// Finished. The item has left the queue.
+    Done,
+    /// Left alone, and why. The item has left the queue.
+    Skipped(String),
+    /// Given up on, and why.
+    Failed(String),
+}
+
+/// A queue item as the interface shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemView {
+    /// Identifies the item in later events and in requests.
+    pub id: u64,
+    /// File or folder name, or the command.
+    pub name: String,
+    /// What it is.
+    pub kind: TransferKind,
+    /// Whether it is a folder still to be opened.
+    pub folder: bool,
+    /// Where it comes from.
+    pub source: String,
+    /// Where it goes.
+    pub target: String,
+    /// Size in bytes, when known.
+    pub size: Option<u64>,
+    /// Where it stands.
+    pub state: ItemState,
+}
+
+impl ItemView {
+    fn of(item: &Item) -> Self {
+        let place = |location: &Location| match &location.place {
+            Place::Local => location.path.lossy(),
+            Place::Site { name, .. } => name.clone(),
+        };
+        let (source, target, size, folder) = match &item.work {
+            Work::Transfer {
+                source,
+                target,
+                size,
+                folder,
+                ..
+            } => (place(source), place(target), *size, *folder),
+            Work::Delete { at, folder, .. } => (place(at), String::new(), None, *folder),
+            Work::Rename { place, to, .. } => (place.to_string(), to.lossy(), None, false),
+            Work::Command { place, .. } => (place.to_string(), String::new(), None, false),
+        };
+        Self {
+            id: item.id,
+            name: item.work.label(),
+            kind: match item.work.direction() {
+                Some(Direction::Download) => TransferKind::Download,
+                Some(Direction::Upload) => TransferKind::Upload,
+                Some(Direction::SiteToSite) => TransferKind::SiteToSite,
+                Some(Direction::LocalCopy) => TransferKind::LocalCopy,
+                None => TransferKind::Action,
+            },
+            folder,
+            source,
+            target,
+            size,
+            state: match &item.state {
+                State::Waiting => ItemState::Waiting,
+                State::Active => ItemState::Active,
+                State::Failed(reason) => ItemState::Failed(reason.clone()),
+            },
+        }
+    }
 }
 
 /// What the engine tells the interface.
@@ -146,7 +300,7 @@ pub enum Event {
     PaneOpened {
         /// The pane.
         pane: PaneId,
-        /// The site's host, or empty for a local directory.
+        /// The site's name, or empty for a local directory.
         title: String,
         /// How it is protected.
         security: PaneSecurity,
@@ -188,47 +342,73 @@ pub enum Event {
         /// Why it was refused.
         reason: String,
     },
-    /// A transfer was added to the queue.
-    TransferQueued {
-        /// Identifies the transfer in later events.
-        id: u64,
-        /// File name.
-        name: Vec<u8>,
-        /// Direction.
-        kind: TransferKind,
-        /// Where it comes from, for display.
-        source: String,
-        /// Where it goes, for display.
-        target: String,
-        /// Size in bytes, when known.
-        size: Option<u64>,
-    },
-    /// Bytes moved so far. Never sent for site-to-site transfers, whose data
-    /// does not pass through this computer.
-    TransferProgress {
-        /// The transfer.
-        id: u64,
-        /// Bytes transferred.
-        bytes: u64,
-    },
-    /// A transfer finished.
-    TransferDone {
-        /// The transfer.
-        id: u64,
-    },
-    /// A transfer failed.
-    TransferFailed {
-        /// The transfer.
-        id: u64,
-        /// Why.
-        reason: String,
-    },
     /// A request could not be carried out.
     Failed {
         /// The pane it concerned, if any.
         pane: Option<PaneId>,
         /// What happened.
         message: String,
+    },
+    /// Items joined the queue at this index.
+    QueueAdded {
+        /// The index of the first.
+        at: usize,
+        /// The items, in order.
+        items: Vec<ItemView>,
+    },
+    /// Items left the queue without being done.
+    QueueRemoved {
+        /// Which.
+        ids: Vec<u64>,
+    },
+    /// The order of the queue changed: every item, in the new order.
+    QueueOrder {
+        /// The identifiers, in order.
+        ids: Vec<u64>,
+    },
+    /// An item changed state.
+    ItemState {
+        /// The item.
+        id: u64,
+        /// Its new state.
+        state: ItemState,
+    },
+    /// Bytes moved so far for the item being worked on, and the speed.
+    Progress {
+        /// The item.
+        id: u64,
+        /// Bytes at the destination.
+        bytes: u64,
+        /// Bytes per second over the last moments.
+        bytes_per_second: u64,
+    },
+    /// The queue started or stopped being worked on.
+    QueueRunning(bool),
+    /// The queue was worked through to the end.
+    QueueFinished {
+        /// FlashFXP "On Transfer Complete". Disconnecting has been done;
+        /// anything else is the application's to do.
+        action: OnComplete,
+        /// Items done.
+        done: usize,
+        /// Items given up on.
+        failed: usize,
+        /// Items left alone.
+        skipped: usize,
+    },
+    /// A file exists at the destination and the rules say to ask. Answer
+    /// with [`Request::Answer`].
+    Ask {
+        /// The item.
+        id: u64,
+        /// Its name.
+        name: String,
+        /// What is known about the source.
+        source: Facts,
+        /// What is known about the file already at the destination.
+        target: Facts,
+        /// After this many seconds the file is overwritten; zero waits for ever.
+        timeout_seconds: u32,
     },
 }
 
@@ -250,32 +430,44 @@ pub fn start(wake: Wake) -> Engine {
     let (requests, incoming) = unbounded_channel();
     let (outgoing, events) = unbounded_channel();
     let service = Service {
-        panes: [Pane::Empty, Pane::Empty],
+        slots: [Slot::default(), Slot::default()],
         events: Events {
             sender: outgoing,
             wake,
         },
-        next_id: 1,
         backlog: VecDeque::new(),
+        deferred: Vec::new(),
+        queue: Queue::new(),
+        settings: Arc::new(Settings::new()),
+        mode: TransferMode::Auto,
+        limits: Limits::default(),
+        autosave: None,
+        unsaved: false,
+        running: false,
+        stop_after_current: false,
+        retried_failed: false,
+        tally: Tally::default(),
+        job: None,
     };
     tokio::spawn(service.run(incoming));
     Engine { requests, events }
 }
 
+/// Where events go. Only the engine can send through it.
 #[derive(Clone)]
-struct Events {
+pub struct Events {
     sender: UnboundedSender<Event>,
     wake: Wake,
 }
 
 impl Events {
-    fn send(&self, event: Event) {
+    pub(crate) fn send(&self, event: Event) {
         // The interface going away is not an error worth reporting to anyone.
         let _ = self.sender.send(event);
         (self.wake)();
     }
 
-    fn log(&self, pane: Option<PaneId>, kind: LogKind, text: impl Into<String>) {
+    pub(crate) fn log(&self, pane: Option<PaneId>, kind: LogKind, text: impl Into<String>) {
         self.send(Event::Log {
             pane,
             kind,
@@ -321,47 +513,164 @@ fn worth_retrying(error: &FtpError) -> bool {
     }
 }
 
-enum Pane {
+/// What a pane shows.
+#[derive(Default)]
+enum View {
+    #[default]
     Empty,
     Local {
         path: PathBuf,
         entries: Vec<Entry>,
     },
     Remote {
-        session: Box<Session>,
-        host: String,
+        /// What identifies the site in queue items.
+        key: String,
+        name: String,
         path: Vec<u8>,
         entries: Vec<Entry>,
     },
 }
 
+/// One pane: what it shows, and the connection behind it.
+#[derive(Default)]
+struct Slot {
+    view: View,
+    /// The connection. Absent while lent to the item being worked on, and
+    /// after it was lost.
+    link: Option<Link>,
+    /// How to connect again.
+    spec: Option<Box<ConnectionSpec>>,
+    /// When the connection was last used, for keep-alives.
+    used: Option<Instant>,
+    /// When keep-alives began, to stop them after a while.
+    idle_since: Option<Instant>,
+}
+
+/// Session speed limits, which override everything else.
+#[derive(Default)]
+struct Limits {
+    download: Option<u32>,
+    upload: Option<u32>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Tally {
+    done: usize,
+    failed: usize,
+    skipped: usize,
+}
+
+/// The item being worked on.
+struct Job {
+    id: u64,
+    handle: JoinHandle<JobEnd>,
+    cancel: Arc<Notify>,
+    answers: UnboundedSender<Answer>,
+}
+
+struct JobEnd {
+    links: [Option<Link>; 2],
+    /// `None` when the job was cancelled.
+    outcome: Option<Outcome>,
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the queue, not a state machine in disguise"
+)]
 struct Service {
-    panes: [Pane; 2],
+    slots: [Slot; 2],
     events: Events,
-    next_id: u64,
     /// Requests that arrived while one was being carried out and wait their turn.
     backlog: VecDeque<Request>,
+    /// Requests that have to wait for the item being worked on to end.
+    deferred: Vec<Request>,
+    queue: Queue,
+    settings: Arc<Settings>,
+    mode: TransferMode,
+    limits: Limits,
+    autosave: Option<PathBuf>,
+    unsaved: bool,
+    /// The queue is being worked through.
+    running: bool,
+    stop_after_current: bool,
+    /// Failed items were already given their second go in this run.
+    retried_failed: bool,
+    tally: Tally,
+    job: Option<Job>,
+}
+
+/// The key a connection goes by in queue items.
+fn key_of(spec: &ConnectionSpec) -> String {
+    spec.site_id.clone().unwrap_or_else(|| {
+        let (host, port) = spec.endpoints.first().cloned().unwrap_or_default();
+        format!("{}@{host}:{port}", spec.user)
+    })
+}
+
+fn local_name(path: &Path) -> Name {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        Name(path.as_os_str().as_bytes().to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        Name(path.to_string_lossy().into_owned().into_bytes())
+    }
 }
 
 impl Service {
     async fn run(mut self, mut requests: UnboundedReceiver<Request>) {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            // Requests set aside while a connection was being retried come first.
-            let request = match self.backlog.pop_front() {
-                Some(request) => request,
-                None => match requests.recv().await {
-                    Some(request) => request,
+            if self.running && self.job.is_none() {
+                self.advance(&mut requests).await;
+                continue;
+            }
+            if let Some(request) = self.backlog.pop_front() {
+                self.handle(request, &mut requests).await;
+                continue;
+            }
+            tokio::select! {
+                end = Self::job_end(&mut self.job) => self.job_ended(end),
+                request = requests.recv() => match request {
+                    Some(request) => self.handle(request, &mut requests).await,
                     None => return,
                 },
-            };
-            self.handle(request, &mut requests).await;
+                _ = tick.tick() => {
+                    self.save_if_changed();
+                    if self.job.is_none() {
+                        self.keep_alive().await;
+                    }
+                }
+            }
         }
     }
 
-    fn pane(&mut self, pane: PaneId) -> &mut Pane {
+    /// Waits for the item being worked on to end; for ever when there is none.
+    async fn job_end(job: &mut Option<Job>) -> (u64, Option<JobEnd>) {
+        match job {
+            Some(job) => {
+                let ended = (&mut job.handle).await;
+                (job.id, ended.ok())
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    fn slot(&mut self, pane: PaneId) -> &mut Slot {
         // `index()` is 0 or 1 and the array has two elements.
         #[expect(clippy::indexing_slicing, reason = "PaneId::index is always in range")]
-        &mut self.panes[pane.index()]
+        &mut self.slots[pane.index()]
+    }
+
+    fn shows_site(&self, pane: PaneId) -> bool {
+        matches!(
+            self.slots.get(pane.index()).map(|slot| &slot.view),
+            Some(View::Remote { .. })
+        )
     }
 
     fn fail(&self, pane: Option<PaneId>, message: impl Into<String>) {
@@ -370,11 +679,34 @@ impl Service {
         self.events.send(Event::Failed { pane, message });
     }
 
+    /// Whether the pane's connection is lent to the item being worked on.
+    fn lent(&self, pane: PaneId) -> bool {
+        self.job.is_some() && self.shows_site(pane)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per request")]
     async fn handle(&mut self, request: Request, requests: &mut UnboundedReceiver<Request>) {
         match request {
+            Request::Connect { pane, .. }
+            | Request::OpenLocal { pane, .. }
+            | Request::Disconnect { pane }
+                if self.lent(pane) =>
+            {
+                // The pane is in the middle of a transfer: stop it first.
+                self.abort();
+                self.deferred.push(request);
+            }
+            Request::ChangeDirectory { pane, .. }
+            | Request::Refresh { pane }
+            | Request::Raw { pane, .. }
+                if self.lent(pane) =>
+            {
+                self.fail(Some(pane), "This connection is busy with a transfer.");
+            }
             Request::Connect { pane, spec } => self.connect(pane, spec, requests).await,
             Request::OpenLocal { pane, path } => {
-                *self.pane(pane) = Pane::Local {
+                self.close(pane).await;
+                self.slot(pane).view = View::Local {
                     path,
                     entries: Vec::new(),
                 };
@@ -383,33 +715,106 @@ impl Service {
                     title: String::new(),
                     security: PaneSecurity::Local,
                 });
-                self.refresh(pane).await;
+                self.refresh(pane, requests).await;
             }
             Request::Disconnect { pane } => {
-                if let Pane::Remote { session, .. } =
-                    std::mem::replace(self.pane(pane), Pane::Empty)
-                {
-                    let _ = session.quit().await;
-                }
+                self.close(pane).await;
                 self.events.send(Event::PaneClosed { pane });
             }
-            Request::ChangeDirectory { pane, path } => self.change_directory(pane, &path).await,
-            Request::Refresh { pane } => self.refresh(pane).await,
+            Request::ChangeDirectory { pane, path } => {
+                self.change_directory(pane, &path, requests).await;
+            }
+            Request::Refresh { pane } => self.refresh(pane, requests).await,
+            Request::Raw { pane, line } => self.raw(pane, &line, requests).await,
             Request::Transfer { from, names } => {
-                for name in names {
-                    self.transfer(from, &name).await;
-                }
-                self.refresh(from.other()).await;
-            }
-            Request::Raw { pane, line } => {
-                let outcome = match self.pane(pane) {
-                    Pane::Remote { session, .. } => session.raw(&line).await.map(drop),
-                    _ => return self.fail(Some(pane), "This pane is not connected to a site."),
-                };
-                if let Err(error) = outcome {
-                    self.fail(Some(pane), error.to_string());
+                if self.enqueue(from, &names) {
+                    self.start();
                 }
             }
+            Request::Enqueue { from, names } => {
+                self.enqueue(from, &names);
+            }
+            Request::AddItems { items, position } => self.add(items, position),
+            Request::LoadQueue { text } => match Queue::from_toml(&text) {
+                Ok(loaded) => {
+                    let removed = self.queue.clear();
+                    self.removed(removed);
+                    self.add(loaded.items().to_vec(), Position::Bottom);
+                }
+                Err(error) => self.fail(None, error.to_string()),
+            },
+            Request::Start => self.start(),
+            Request::StopAfterCurrent => {
+                if self.job.is_some() {
+                    self.stop_after_current = true;
+                } else {
+                    self.stopped();
+                }
+            }
+            Request::Abort => self.abort(),
+            Request::RemoveItems(ids) => {
+                let ids = self.queue.remove(&ids);
+                self.removed(ids);
+            }
+            Request::ClearQueue => {
+                let ids = self.queue.clear();
+                self.removed(ids);
+            }
+            Request::ClearFailed => {
+                let ids = self.queue.clear_failed();
+                self.removed(ids);
+            }
+            Request::MoveItems { ids, how } => {
+                if self.queue.move_items(&ids, how) {
+                    self.events.send(Event::QueueOrder {
+                        ids: self.queue.order(),
+                    });
+                    self.unsaved = true;
+                }
+            }
+            Request::ResetItems(ids) => {
+                let ids = self.queue.reset(&ids);
+                self.waiting_again(&ids);
+            }
+            Request::ResetAllFailed => {
+                let ids = self.queue.reset_all_failed();
+                self.waiting_again(&ids);
+            }
+            Request::MarkFailed(ids) => {
+                let reason = "Marked as failed";
+                for id in self.queue.mark_failed(&ids, reason) {
+                    self.events.send(Event::ItemState {
+                        id,
+                        state: ItemState::Failed(reason.to_owned()),
+                    });
+                }
+                self.unsaved = true;
+            }
+            Request::Answer(answer) => {
+                if let Some(job) = &self.job {
+                    let _ = job.answers.send(answer);
+                }
+            }
+            Request::Configure { settings, autosave } => {
+                self.settings = Arc::new(*settings);
+                self.autosave = autosave;
+            }
+            Request::SetTransferMode(mode) => self.mode = mode,
+            Request::SetSpeedLimits { download, upload } => {
+                self.limits = Limits { download, upload };
+            }
+        }
+    }
+
+    // ---- Connections -------------------------------------------------------
+
+    /// Closes whatever a pane shows, politely.
+    async fn close(&mut self, pane: PaneId) {
+        let slot = self.slot(pane);
+        slot.view = View::Empty;
+        slot.spec = None;
+        if let Some(link) = slot.link.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), link.session.quit()).await;
         }
     }
 
@@ -423,10 +828,74 @@ impl Service {
         spec: Box<ConnectionSpec>,
         requests: &mut UnboundedReceiver<Request>,
     ) {
-        if spec.endpoints.is_empty() {
-            return self.fail(Some(pane), "The site has no address.");
+        self.close(pane).await;
+        match self.establish(pane, &spec, requests).await {
+            Ok((session, path)) => {
+                let security = match session.control_tls() {
+                    Some(info) => PaneSecurity::Encrypted(info.protocol.clone()),
+                    None => PaneSecurity::Clear,
+                };
+                let key = key_of(&spec);
+                let mut link = Link::new(
+                    key.clone(),
+                    spec.name.clone(),
+                    session,
+                    spec.options.clone(),
+                );
+                link.zone_minutes = spec.zone_minutes;
+                let title = spec.name.clone();
+                let slot = self.slot(pane);
+                slot.view = View::Remote {
+                    key,
+                    name: title.clone(),
+                    path,
+                    entries: Vec::new(),
+                };
+                slot.link = Some(link);
+                slot.spec = Some(spec);
+                slot.used = Some(Instant::now());
+                slot.idle_since = None;
+                self.events.send(Event::PaneOpened {
+                    pane,
+                    title,
+                    security,
+                });
+                self.refresh(pane, requests).await;
+            }
+            Err(Refusal::Certificate {
+                host,
+                fingerprint,
+                reason,
+            }) => {
+                self.events.log(
+                    Some(pane),
+                    LogKind::Error,
+                    format!("The server's certificate is not trusted: {reason}"),
+                );
+                self.events.send(Event::CertificateRefused {
+                    pane,
+                    spec,
+                    host,
+                    fingerprint,
+                    reason,
+                });
+            }
+            Err(Refusal::Stopped) => {}
+            Err(Refusal::Failed(message)) => self.fail(Some(pane), message),
         }
-        let mut last_error = None;
+    }
+
+    /// Goes through a site's addresses until a session is open and logged in.
+    async fn establish(
+        &mut self,
+        pane: PaneId,
+        spec: &ConnectionSpec,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> Result<(Session, Vec<u8>), Refusal> {
+        if spec.endpoints.is_empty() {
+            return Err(Refusal::Failed("The site has no address.".to_owned()));
+        }
+        let mut last_error = String::new();
         for round in 0..=spec.retries {
             if round > 0 {
                 self.events.log(
@@ -440,9 +909,9 @@ impl Service {
                     ),
                 );
                 if !self.pause(pane, spec.retry_delay, requests).await {
-                    return self
-                        .events
+                    self.events
                         .log(Some(pane), LogKind::Note, "Stopped trying to connect");
+                    return Err(Refusal::Stopped);
                 }
             }
             for (host, port) in &spec.endpoints {
@@ -451,64 +920,39 @@ impl Service {
                     LogKind::Note,
                     format!("Connecting to {host}:{port}"),
                 );
-                let attempt = Self::open_session(self.events.clone(), pane, &spec, host, *port);
+                let attempt = Self::open_session(self.events.clone(), pane, spec, host, *port);
                 match attempt.await {
-                    Ok((session, path)) => {
-                        let security = match session.control_tls() {
-                            Some(info) => PaneSecurity::Encrypted(info.protocol.clone()),
-                            None => PaneSecurity::Clear,
-                        };
-                        *self.pane(pane) = Pane::Remote {
-                            session: Box::new(session),
-                            host: spec.name.clone(),
-                            path,
-                            entries: Vec::new(),
-                        };
-                        self.events.send(Event::PaneOpened {
-                            pane,
-                            title: spec.name.clone(),
-                            security,
-                        });
-                        return self.refresh(pane).await;
-                    }
+                    Ok(opened) => return Ok(opened),
                     Err(FtpError::Tls(TlsError::UntrustedCertificate {
                         fingerprint,
                         reason,
                         ..
                     })) => {
-                        self.events.log(
-                            Some(pane),
-                            LogKind::Error,
-                            format!("The server's certificate is not trusted: {reason}"),
-                        );
-                        let host = host.clone();
-                        return self.events.send(Event::CertificateRefused {
-                            pane,
-                            spec,
-                            host,
+                        return Err(Refusal::Certificate {
+                            host: host.clone(),
                             fingerprint,
                             reason,
                         });
                     }
                     Err(error) if !worth_retrying(&error) => {
-                        return self.fail(Some(pane), error.to_string());
+                        return Err(Refusal::Failed(error.to_string()));
                     }
                     Err(error) => {
                         self.events
                             .log(Some(pane), LogKind::Error, error.to_string());
-                        last_error = Some(error);
+                        last_error = error.to_string();
                     }
                 }
             }
         }
-        let message = last_error.map_or_else(String::new, |error| error.to_string());
-        self.fail(Some(pane), message);
+        Err(Refusal::Failed(last_error))
     }
 
     /// Waits before the next attempt at connecting `pane`. Requests that
     /// arrive meanwhile are set aside for later, except one that makes the
-    /// attempt pointless (disconnecting that pane, or connecting it to
-    /// something else), which ends the wait. Returns whether to go on trying.
+    /// attempt pointless (disconnecting that pane, connecting it to
+    /// something else, or aborting), which ends the wait. Returns whether
+    /// to go on trying.
     async fn pause(
         &mut self,
         pane: PaneId,
@@ -530,7 +974,7 @@ impl Service {
                         | Request::Connect { pane: target, .. }
                         | Request::OpenLocal { pane: target, .. }
                             if *target == pane
-                    );
+                    ) || matches!(request, Request::Abort);
                     self.backlog.push_back(request);
                     if gives_up {
                         return false;
@@ -565,6 +1009,14 @@ impl Service {
         let account = (!spec.account.is_empty()).then_some(spec.account.as_str());
         session.login(&spec.user, &spec.password, account).await?;
         session.negotiate().await?;
+        // glftpd can say, when it refuses an upload as a duplicate, which
+        // other files of the folder it already has; it does not announce the
+        // command, so it is asked by name.
+        if session.features().xdupe() || session.server_kind().xdupe_unannounced() {
+            session
+                .raw(lightfxp_proto::XdupeMode::OnePerLine.command())
+                .await?;
+        }
         for command in &spec.login_commands {
             let command = command.trim();
             // A site command that fails is shown in the log and no more: the
@@ -580,10 +1032,73 @@ impl Service {
         Ok((session, path))
     }
 
-    async fn change_directory(&mut self, pane: PaneId, target: &[u8]) {
-        let outcome = match self.pane(pane) {
-            Pane::Empty => return,
-            Pane::Local { path, .. } => {
+    /// Makes sure a pane that shows a site has a working connection,
+    /// connecting again where it was lost. Returns whether it has one.
+    async fn ensure_link(
+        &mut self,
+        pane: PaneId,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> bool {
+        let slot = self.slot(pane);
+        if slot.link.as_ref().is_some_and(|link| !link.broken) {
+            return true;
+        }
+        let (View::Remote { path, .. }, Some(spec)) = (&slot.view, slot.spec.clone()) else {
+            return false;
+        };
+        let path = path.clone();
+        slot.link = None;
+        self.events.log(
+            Some(pane),
+            LogKind::Note,
+            format!("Connecting to {} again", spec.name),
+        );
+        match self.establish(pane, &spec, requests).await {
+            Ok((mut session, _)) => {
+                // Back to where the pane was.
+                let _ = session.cwd(&path).await;
+                let mut link = Link::new(
+                    key_of(&spec),
+                    spec.name.clone(),
+                    session,
+                    spec.options.clone(),
+                );
+                link.zone_minutes = spec.zone_minutes;
+                let slot = self.slot(pane);
+                slot.link = Some(link);
+                slot.used = Some(Instant::now());
+                slot.idle_since = None;
+                true
+            }
+            Err(Refusal::Certificate { reason, .. }) => {
+                self.fail(
+                    Some(pane),
+                    format!("The server's certificate is not trusted: {reason}"),
+                );
+                false
+            }
+            Err(Refusal::Stopped) => false,
+            Err(Refusal::Failed(message)) => {
+                self.fail(Some(pane), message);
+                false
+            }
+        }
+    }
+
+    // ---- Browsing ----------------------------------------------------------
+
+    async fn change_directory(
+        &mut self,
+        pane: PaneId,
+        target: &[u8],
+        requests: &mut UnboundedReceiver<Request>,
+    ) {
+        if self.shows_site(pane) && !self.ensure_link(pane, requests).await {
+            return;
+        }
+        let slot = self.slot(pane);
+        let outcome = match (&mut slot.view, &mut slot.link) {
+            (View::Local { path, .. }, _) => {
                 let target = String::from_utf8_lossy(target).into_owned();
                 let next = if target == ".." {
                     path.parent().map(Path::to_path_buf)
@@ -599,14 +1114,17 @@ impl Service {
                     None => Ok(()),
                 }
             }
-            Pane::Remote { session, path, .. } => {
+            (View::Remote { path, .. }, Some(link)) => {
+                slot.used = Some(Instant::now());
+                slot.idle_since = None;
                 let moved = if target == b".." {
-                    session.cdup().await
+                    link.session.cdup().await
                 } else {
-                    session.cwd(target).await
+                    link.session.cwd(target).await
                 };
                 match moved {
-                    Ok(()) => session
+                    Ok(()) => link
+                        .session
                         .pwd()
                         .await
                         .map(|current| *path = current)
@@ -614,35 +1132,43 @@ impl Service {
                     Err(error) => Err(error.to_string()),
                 }
             }
+            _ => return,
         };
         match outcome {
-            Ok(()) => self.refresh(pane).await,
+            Ok(()) => self.refresh(pane, requests).await,
             Err(message) => self.fail(Some(pane), message),
         }
     }
 
-    async fn refresh(&mut self, pane: PaneId) {
-        let listed = match self.pane(pane) {
-            Pane::Empty => return,
-            Pane::Local { path, entries } => match list_local(path) {
+    async fn refresh(&mut self, pane: PaneId, requests: &mut UnboundedReceiver<Request>) {
+        if self.shows_site(pane) && !self.ensure_link(pane, requests).await {
+            return;
+        }
+        let slot = self.slot(pane);
+        let listed = match (&mut slot.view, &mut slot.link) {
+            (View::Local { path, entries }, _) => match list_local(path) {
                 Ok(found) => {
                     entries.clone_from(&found);
                     Ok((path.to_string_lossy().into_owned().into_bytes(), found))
                 }
                 Err(error) => Err(format!("{}: {error}", path.display())),
             },
-            Pane::Remote {
-                session,
-                path,
-                entries,
-                ..
-            } => match session.list(None).await {
-                Ok(listing) => {
-                    entries.clone_from(&listing.entries);
-                    Ok((path.clone(), listing.entries))
+            (View::Remote { path, entries, .. }, Some(link)) => {
+                slot.used = Some(Instant::now());
+                match link.session.list(None).await {
+                    Ok(listing) => {
+                        entries.clone_from(&listing.entries);
+                        Ok((path.clone(), listing.entries))
+                    }
+                    Err(error) => {
+                        if worth_retrying(&error) {
+                            link.broken = true;
+                        }
+                        Err(error.to_string())
+                    }
                 }
-                Err(error) => Err(error.to_string()),
-            },
+            }
+            _ => return,
         };
         match listed {
             Ok((path, entries)) => self.events.send(Event::Listing {
@@ -654,156 +1180,624 @@ impl Service {
         }
     }
 
-    async fn transfer(&mut self, from: PaneId, name: &[u8]) {
-        let to = from.other();
-        let id = self.next_id;
-        self.next_id += 1;
-
-        let entry = match self.pane(from) {
-            Pane::Empty => None,
-            Pane::Local { entries, .. } | Pane::Remote { entries, .. } => {
-                entries.iter().find(|entry| entry.name == name).cloned()
-            }
+    async fn raw(&mut self, pane: PaneId, line: &str, requests: &mut UnboundedReceiver<Request>) {
+        if !self.shows_site(pane) {
+            return self.fail(Some(pane), "This pane is not connected to a site.");
+        }
+        if !self.ensure_link(pane, requests).await {
+            return;
+        }
+        // FlashFXP "Interpret ; as raw command delimiter".
+        let lines: Vec<String> = if self.settings.behaviour.semicolon_separates_raw_commands {
+            line.split(';').map(str::to_owned).collect()
+        } else {
+            vec![line.to_owned()]
         };
-        let label = |pane: &Pane| match pane {
-            Pane::Empty => String::new(),
-            Pane::Local { path, .. } => path.to_string_lossy().into_owned(),
-            Pane::Remote { host, .. } => host.clone(),
+        let slot = self.slot(pane);
+        slot.used = Some(Instant::now());
+        slot.idle_since = None;
+        let Some(link) = &mut slot.link else {
+            return;
         };
-        let (source, target) = {
-            let [left, right] = &self.panes;
-            let (a, b) = if from == PaneId::Left {
-                (left, right)
-            } else {
-                (right, left)
-            };
-            (label(a), label(b))
-        };
-        let kind = {
-            let [left, right] = &self.panes;
-            let (a, b) = if from == PaneId::Left {
-                (left, right)
-            } else {
-                (right, left)
-            };
-            match (a, b) {
-                (Pane::Remote { .. }, Pane::Local { .. }) => TransferKind::Download,
-                (Pane::Local { .. }, Pane::Remote { .. }) => TransferKind::Upload,
-                (Pane::Remote { .. }, Pane::Remote { .. }) => TransferKind::SiteToSite,
-                (Pane::Local { .. }, Pane::Local { .. }) => TransferKind::LocalCopy,
-                _ => return self.fail(Some(to), "The other pane shows nothing to transfer to."),
-            }
-        };
-
-        self.events.send(Event::TransferQueued {
-            id,
-            name: name.to_vec(),
-            kind,
-            source,
-            target,
-            size: entry.as_ref().and_then(|entry| entry.size),
-        });
-        if entry
-            .as_ref()
-            .is_some_and(|entry| entry.kind == EntryKind::Directory)
+        let mut failure = None;
+        for line in lines
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
         {
-            let reason = "Folders cannot be transferred yet.".to_owned();
-            return self.events.send(Event::TransferFailed { id, reason });
+            if let Err(error) = link.session.raw(line).await {
+                failure = Some(error.to_string());
+                break;
+            }
+        }
+        if let Some(message) = failure {
+            self.fail(Some(pane), message);
+        }
+    }
+
+    /// FlashFXP "Keep Alives": a command now and then on connections that
+    /// sit idle, so that the site does not hang up; given up after a while
+    /// if the site says so.
+    async fn keep_alive(&mut self) {
+        for pane in PaneId::BOTH {
+            let events = self.events.clone();
+            let slot = self.slot(pane);
+            let (Some(link), View::Remote { path, entries, .. }) = (&mut slot.link, &mut slot.view)
+            else {
+                continue;
+            };
+            let options = &link.options;
+            if !options.keep_alive || link.broken {
+                continue;
+            }
+            let now = Instant::now();
+            let interval =
+                Duration::from_secs(u64::from(options.keep_alive_interval_seconds.max(1)));
+            if slot
+                .used
+                .is_some_and(|used| now.duration_since(used) < interval)
+            {
+                continue;
+            }
+            let since = *slot.idle_since.get_or_insert(now);
+            let limit = Duration::from_secs(u64::from(options.keep_alive_stop_after_minutes) * 60);
+            if !limit.is_zero() && now.duration_since(since) >= limit {
+                continue;
+            }
+            slot.used = Some(now);
+            let sent = match options.keep_alive_command {
+                KeepAliveCommand::Noop => link.session.noop().await,
+                KeepAliveCommand::Pwd => link.session.pwd().await.map(drop),
+                KeepAliveCommand::Cwd => link.session.cwd(&*path).await,
+                KeepAliveCommand::List => link.session.list(None).await.map(drop),
+                KeepAliveCommand::Refresh => match link.session.list(None).await {
+                    Ok(listing) => {
+                        entries.clone_from(&listing.entries);
+                        events.send(Event::Listing {
+                            pane,
+                            path: path.clone(),
+                            entries: listing.entries,
+                        });
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                },
+            };
+            if let Err(error) = sent {
+                link.broken = true;
+                events.log(
+                    Some(pane),
+                    LogKind::Error,
+                    format!("The connection was lost: {error}"),
+                );
+            }
+        }
+    }
+
+    // ---- The queue ---------------------------------------------------------
+
+    fn place(&self, pane: PaneId) -> Option<(Place, Name)> {
+        match &self.slots.get(pane.index())?.view {
+            View::Empty => None,
+            View::Local { path, .. } => Some((Place::Local, local_name(path))),
+            View::Remote {
+                key, name, path, ..
+            } => Some((
+                Place::Site {
+                    key: key.clone(),
+                    name: name.clone(),
+                },
+                Name(path.clone()),
+            )),
+        }
+    }
+
+    /// Queues entries of one pane's directory for the other pane's.
+    /// Returns whether anything was queued.
+    fn enqueue(&mut self, from: PaneId, names: &[Vec<u8>]) -> bool {
+        let (Some((source_place, source_path)), Some((target_place, target_path))) =
+            (self.place(from), self.place(from.other()))
+        else {
+            self.fail(
+                Some(from.other()),
+                "The other pane shows nothing to transfer to.",
+            );
+            return false;
+        };
+        let entries = match &self.slot(from).view {
+            View::Local { entries, .. } | View::Remote { entries, .. } => entries.clone(),
+            View::Empty => Vec::new(),
+        };
+        let options = |pane: PaneId| {
+            self.slots
+                .get(pane.index())
+                .and_then(|slot| slot.spec.as_ref())
+                .map(|spec| spec.options.clone())
+        };
+        let (source_options, target_options) = (options(from), options(from.other()));
+        // The direction says whose case conversion applies.
+        let direction = match (&source_place, &target_place) {
+            (Place::Site { .. }, Place::Local) => Direction::Download,
+            (Place::Local, Place::Site { .. }) => Direction::Upload,
+            (Place::Site { .. }, Place::Site { .. }) => Direction::SiteToSite,
+            (Place::Local, Place::Local) => Direction::LocalCopy,
+        };
+        let items: Vec<Item> = names
+            .iter()
+            .map(|name| {
+                let entry = entries.iter().find(|entry| entry.name == *name);
+                let converted = target_name(
+                    name,
+                    direction,
+                    source_options.as_ref(),
+                    target_options.as_ref(),
+                );
+                Item::new(Work::Transfer {
+                    folder: entry.is_some_and(|entry| entry.kind == EntryKind::Directory),
+                    source: Location {
+                        place: source_place.clone(),
+                        path: source_path.join(name),
+                    },
+                    target: Location {
+                        place: target_place.clone(),
+                        path: target_path.join(&converted),
+                    },
+                    size: entry.and_then(|entry| entry.size),
+                    synchronization: Synchronization::OneWay,
+                })
+            })
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.add(items, Position::Bottom);
+        true
+    }
+
+    fn add(&mut self, items: Vec<Item>, position: Position) {
+        if items.is_empty() {
+            return;
+        }
+        let (ids, at) = self.queue.add(items, position);
+        let views = ids
+            .iter()
+            .filter_map(|id| self.queue.get(*id))
+            .map(ItemView::of)
+            .collect();
+        self.events.send(Event::QueueAdded { at, items: views });
+        self.unsaved = true;
+    }
+
+    fn removed(&mut self, ids: Vec<u64>) {
+        if !ids.is_empty() {
+            self.events.send(Event::QueueRemoved { ids });
+            self.unsaved = true;
+        }
+    }
+
+    fn waiting_again(&mut self, ids: &[u64]) {
+        for id in ids {
+            self.events.send(Event::ItemState {
+                id: *id,
+                state: ItemState::Waiting,
+            });
+        }
+        self.unsaved |= !ids.is_empty();
+    }
+
+    fn start(&mut self) {
+        self.stop_after_current = false;
+        if !self.running {
+            self.running = true;
+            self.retried_failed = false;
+            self.tally = Tally::default();
+            self.events.send(Event::QueueRunning(true));
+        }
+    }
+
+    /// The queue is no longer being worked through.
+    fn stopped(&mut self) {
+        self.stop_after_current = false;
+        if self.running {
+            self.running = false;
+            self.events.send(Event::QueueRunning(false));
+        }
+        for link in self.slots.iter_mut().filter_map(|slot| slot.link.as_mut()) {
+            link.forget_listings();
+        }
+        self.save_if_changed();
+        // What the panes show may have changed under them.
+        self.backlog.extend([
+            Request::Refresh { pane: PaneId::Left },
+            Request::Refresh {
+                pane: PaneId::Right,
+            },
+        ]);
+    }
+
+    fn abort(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancel.notify_one();
+        }
+        if self.running {
+            self.running = false;
+            self.events.send(Event::QueueRunning(false));
+        }
+        self.stop_after_current = false;
+    }
+
+    /// Takes the next item off the queue and sets a job to work on it, or
+    /// ends the run when nothing is waiting.
+    async fn advance(&mut self, requests: &mut UnboundedReceiver<Request>) {
+        let id = match self.queue.pick() {
+            Next::Item(id) => id,
+            Next::BlockedDeletion(id) => {
+                return self.give_up(id, "Not deleted: transfers of what it deletes failed");
+            }
+            Next::Nothing => return self.finished(),
+        };
+        let Some(item) = self.queue.get(id).cloned() else {
+            return;
+        };
+
+        // The sites it needs must be connected; a lost connection is made again.
+        let places: Vec<Place> = match &item.work {
+            Work::Transfer { source, target, .. } => {
+                vec![source.place.clone(), target.place.clone()]
+            }
+            Work::Delete { at, .. } => vec![at.place.clone()],
+            Work::Rename { place, .. } | Work::Command { place, .. } => vec![place.clone()],
+        };
+        for pane in PaneId::BOTH {
+            let shows = matches!(
+                &self.slot(pane).view,
+                View::Remote { key, .. } if places.iter().any(|place| place.key() == Some(key))
+            );
+            if shows && !self.ensure_link(pane, requests).await {
+                return self.give_up(id, "Not connected");
+            }
+        }
+        if !self.running {
+            // Stopped while connecting again.
+            return;
         }
 
-        let progress = Progress {
-            id,
-            events: self.events.clone(),
-            bytes: 0,
-            last: Instant::now(),
+        // The speed limits for this item: the session's if set, else the site's.
+        let governing = match item.work.direction() {
+            Some(Direction::Download) => places.first(),
+            _ => places.last(),
         };
-        let outcome = self.run_transfer(from, name, progress).await;
+        let site_options = governing
+            .and_then(|place| place.key())
+            .and_then(|key| {
+                self.slots
+                    .iter()
+                    .filter_map(|slot| slot.link.as_ref())
+                    .find(|link| link.key == key)
+            })
+            .map_or_else(|| self.settings.site.clone(), |link| link.options.clone());
+        let shared = Shared {
+            settings: self.settings.clone(),
+            mode: self.mode,
+            download: Limiter::from_kilobytes(
+                self.limits
+                    .download
+                    .unwrap_or(site_options.download_limit_kbps),
+            ),
+            upload: Limiter::from_kilobytes(
+                self.limits.upload.unwrap_or(site_options.upload_limit_kbps),
+            ),
+        };
+
+        self.queue.start(id);
+        self.unsaved = true;
+        self.events.send(Event::ItemState {
+            id,
+            state: ItemState::Active,
+        });
+        let Some(item) = self.queue.get(id).cloned() else {
+            return;
+        };
+
+        let mut links = [
+            self.slot(PaneId::Left).link.take(),
+            self.slot(PaneId::Right).link.take(),
+        ];
+        let events = self.events.clone();
+        let cancel = Arc::new(Notify::new());
+        let cancelled = cancel.clone();
+        let (answers, mut incoming) = unbounded_channel();
+        let handle = tokio::spawn(async move {
+            let outcome = {
+                let mut ends = Ends { links: &mut links };
+                let mut report = Report {
+                    id,
+                    events: &events,
+                    answers: &mut incoming,
+                };
+                tokio::select! {
+                    outcome = runner::run(&item, &mut ends, &shared, &mut report) => Some(outcome),
+                    () = cancelled.notified() => None,
+                }
+            };
+            if outcome.is_none() {
+                runner::settle(&mut links).await;
+            }
+            JobEnd { links, outcome }
+        });
+        self.job = Some(Job {
+            id,
+            handle,
+            cancel,
+            answers,
+        });
+    }
+
+    fn give_up(&mut self, id: u64, reason: &str) {
+        let remove = self.settings.transfer.remove_failed_from_queue;
+        self.queue.fail(id, reason, remove);
+        self.tally.failed += 1;
+        self.unsaved = true;
+        self.events.log(None, LogKind::Error, reason);
+        self.events.send(Event::ItemState {
+            id,
+            state: ItemState::Failed(reason.to_owned()),
+        });
+        if remove {
+            self.events.send(Event::QueueRemoved { ids: vec![id] });
+        }
+    }
+
+    /// Removes from the queue what a site said it already has: the other
+    /// files of the same folder named in its refusal.
+    fn drop_dupes(&mut self, id: u64, item: Option<&Item>, dupes: &[String]) {
+        let Some(Work::Transfer { target, .. }) = item.map(|item| &item.work) else {
+            return;
+        };
+        if dupes.is_empty() {
+            return;
+        }
+        let split = |path: &Name| {
+            let text = path.lossy();
+            match text.rsplit_once('/') {
+                Some((folder, name)) => (folder.to_owned(), name.to_owned()),
+                None => (String::new(), text),
+            }
+        };
+        let (folder, _) = split(&target.path);
+        let found: Vec<(u64, String)> = self
+            .queue
+            .items()
+            .iter()
+            .filter(|other| other.id != id && other.state == State::Waiting)
+            .filter_map(|other| match &other.work {
+                Work::Transfer { target: there, .. } if there.place.same_as(&target.place) => {
+                    let (parent, name) = split(&there.path);
+                    (parent == folder && dupes.contains(&name)).then_some((other.id, name))
+                }
+                _ => None,
+            })
+            .collect();
+        for (_, name) in &found {
+            self.events.log(
+                None,
+                LogKind::Note,
+                format!("{name} is already there: removed from the queue"),
+            );
+        }
+        let ids: Vec<u64> = found.into_iter().map(|(id, _)| id).collect();
+        let removed = self.queue.remove(&ids);
+        self.removed(removed);
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per way an item can end")]
+    fn job_ended(&mut self, (id, end): (u64, Option<JobEnd>)) {
+        self.job = None;
+        let (links, outcome) = match end {
+            Some(end) => (end.links, end.outcome),
+            // The job itself fell over: its connections went with it.
+            None => (
+                [None, None],
+                Some(Outcome::Failed(runner::Failure {
+                    reason: "The transfer stopped unexpectedly".to_owned(),
+                    retry: true,
+                    dupes: Vec::new(),
+                })),
+            ),
+        };
+        for (pane, link) in PaneId::BOTH.into_iter().zip(links) {
+            let events = self.events.clone();
+            let slot = self.slot(pane);
+            slot.used = Some(Instant::now());
+            slot.idle_since = None;
+            match link {
+                Some(link) if link.broken => {
+                    events.log(
+                        Some(pane),
+                        LogKind::Error,
+                        format!("The connection to {} was lost", link.name),
+                    );
+                }
+                link => slot.link = link,
+            }
+        }
+        self.unsaved = true;
+
+        let item = self.queue.get(id).cloned();
+        let label = item.as_ref().map_or_default(|item| item.work.label());
         match outcome {
-            Ok(()) => self.events.send(Event::TransferDone { id }),
-            Err(reason) => {
+            None => {
+                // Aborted: the item waits again.
+                self.queue.retry(id, false);
+                self.events
+                    .log(None, LogKind::Note, format!("{label}: aborted"));
+                self.events.send(Event::ItemState {
+                    id,
+                    state: ItemState::Waiting,
+                });
+            }
+            Some(Outcome::Done(_)) => {
+                self.queue.finish(id);
+                self.tally.done += 1;
+                self.events.send(Event::ItemState {
+                    id,
+                    state: ItemState::Done,
+                });
+            }
+            Some(Outcome::Skipped(skipped)) => {
+                self.queue.finish(id);
+                self.tally.skipped += 1;
                 self.events.log(
                     None,
-                    LogKind::Error,
-                    format!("{}: {reason}", String::from_utf8_lossy(name)),
+                    LogKind::Note,
+                    format!("{label}: skipped, {}", skipped.reason()),
                 );
-                self.events.send(Event::TransferFailed { id, reason });
+                self.events.send(Event::ItemState {
+                    id,
+                    state: ItemState::Skipped(skipped.reason().to_owned()),
+                });
             }
+            Some(Outcome::Expanded(children)) => {
+                let (ids, at) = self.queue.expand(id, children);
+                let views = ids
+                    .iter()
+                    .filter_map(|id| self.queue.get(*id))
+                    .map(ItemView::of)
+                    .collect();
+                self.events.send(Event::ItemState {
+                    id,
+                    state: ItemState::Done,
+                });
+                self.events.send(Event::QueueAdded { at, items: views });
+            }
+            Some(Outcome::Failed(failure)) => {
+                self.drop_dupes(id, item.as_ref(), &failure.dupes);
+                let allowed = item
+                    .as_ref()
+                    .and_then(|item| item.work.direction())
+                    .map_or(0, |direction| retries(direction, &self.settings.transfer));
+                let attempts = item.as_ref().map_or(1, |item| item.attempts);
+                if failure.retry && attempts <= allowed {
+                    self.events.log(
+                        None,
+                        LogKind::Error,
+                        format!(
+                            "{label}: {} (attempt {attempts} of {})",
+                            failure.reason,
+                            allowed + 1
+                        ),
+                    );
+                    let at_bottom = self.settings.transfer.retry_at_bottom;
+                    self.queue.retry(id, at_bottom);
+                    self.events.send(Event::ItemState {
+                        id,
+                        state: ItemState::Waiting,
+                    });
+                    if at_bottom {
+                        self.events.send(Event::QueueOrder {
+                            ids: self.queue.order(),
+                        });
+                    }
+                } else {
+                    self.give_up(id, &format!("{label}: {}", failure.reason));
+                }
+            }
+        }
+
+        if self.stop_after_current {
+            self.stopped();
+        }
+        if !self.deferred.is_empty() {
+            self.backlog.extend(self.deferred.drain(..));
+        }
+        if !self.running {
+            self.save_if_changed();
         }
     }
 
-    async fn run_transfer(
-        &mut self,
-        from: PaneId,
-        name: &[u8],
-        progress: Progress,
-    ) -> Result<(), String> {
-        let [left, right] = &mut self.panes;
-        let (source, target) = if from == PaneId::Left {
-            (left, right)
-        } else {
-            (right, left)
+    /// Nothing is waiting any more.
+    fn finished(&mut self) {
+        // FlashFXP "Reset and retry failed transfers", once per run.
+        if self.settings.transfer.retry_failed_before_completing && !self.retried_failed {
+            self.retried_failed = true;
+            let again = self.queue.reset_all_failed();
+            if !again.is_empty() {
+                self.tally.failed = self.tally.failed.saturating_sub(again.len());
+                self.waiting_again(&again);
+                return;
+            }
+        }
+        let tally = self.tally;
+        let action = self.settings.transfer.on_complete;
+        self.stopped();
+        self.events.log(
+            None,
+            LogKind::Note,
+            format!(
+                "Queue completed: {} done, {} failed, {} skipped",
+                tally.done, tally.failed, tally.skipped
+            ),
+        );
+        if action == OnComplete::Disconnect {
+            for pane in PaneId::BOTH {
+                if self.shows_site(pane) {
+                    self.backlog.push_back(Request::Disconnect { pane });
+                }
+            }
+        }
+        self.events.send(Event::QueueFinished {
+            action,
+            done: tally.done,
+            failed: tally.failed,
+            skipped: tally.skipped,
+        });
+    }
+
+    /// Writes the queue to its file if it changed since the last time.
+    fn save_if_changed(&mut self) {
+        if !self.unsaved {
+            return;
+        }
+        self.unsaved = false;
+        let Some(path) = &self.autosave else {
+            return;
         };
-        let text = |error: FtpError| error.to_string();
-        let local_name = String::from_utf8_lossy(name).into_owned();
-
-        match (source, target) {
-            (Pane::Remote { session, .. }, Pane::Local { path, .. }) => {
-                let destination = path.join(&local_name);
-                let file = tokio::fs::File::create(&destination)
-                    .await
-                    .map_err(|error| format!("{}: {error}", destination.display()))?;
-                let mut sink = Counting {
-                    inner: file,
-                    progress,
-                };
-                session
-                    .retrieve(name, 0, &mut sink)
-                    .await
-                    .map(drop)
-                    .map_err(text)
-            }
-            (Pane::Local { path, .. }, Pane::Remote { session, .. }) => {
-                let origin = path.join(&local_name);
-                let file = tokio::fs::File::open(&origin)
-                    .await
-                    .map_err(|error| format!("{}: {error}", origin.display()))?;
-                let mut source = Counting {
-                    inner: file,
-                    progress,
-                };
-                session
-                    .store(name, 0, &mut source)
-                    .await
-                    .map(drop)
-                    .map_err(text)
-            }
-            (
-                Pane::Remote {
-                    session: source, ..
-                },
-                Pane::Remote {
-                    session: target, ..
-                },
-            ) => {
-                // Encrypt between the servers whenever both control connections are encrypted.
-                let options = FxpOptions {
-                    protect: source.is_secure() && target.is_secure(),
-                    ..FxpOptions::default()
-                };
-                fxp::transfer(source, target, name, name, &options)
-                    .await
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            }
-            (Pane::Local { path: source, .. }, Pane::Local { path: target, .. }) => {
-                tokio::fs::copy(source.join(&local_name), target.join(&local_name))
-                    .await
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            }
-            _ => Err("Nothing to transfer from or to.".to_owned()),
+        if !self.settings.general.autosave_queue_on_change {
+            return;
+        }
+        let saved = self
+            .queue
+            .to_toml(None)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                // Written beside and renamed over, so a crash never leaves half a file.
+                let temporary = path.with_extension("tmp");
+                std::fs::write(&temporary, text)
+                    .and_then(|()| std::fs::rename(&temporary, path))
+                    .map_err(|error| format!("{}: {error}", path.display()))
+            });
+        if let Err(message) = saved {
+            self.events.log(
+                None,
+                LogKind::Error,
+                format!("The queue could not be saved: {message}"),
+            );
         }
     }
+}
+
+/// Why a connection was not made.
+enum Refusal {
+    /// The certificate is not trusted.
+    Certificate {
+        host: String,
+        fingerprint: Fingerprint,
+        reason: String,
+    },
+    /// Asked to stop trying.
+    Stopped,
+    /// Anything else.
+    Failed(String),
 }
 
 /// Lists a local directory in the same shape as a remote listing.
@@ -837,82 +1831,6 @@ fn list_local(path: &Path) -> std::io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// Reports bytes moved, at most a few times per second.
-struct Progress {
-    id: u64,
-    events: Events,
-    bytes: u64,
-    last: Instant,
-}
-
-impl Progress {
-    const INTERVAL: Duration = Duration::from_millis(150);
-
-    fn add(&mut self, bytes: usize) {
-        self.bytes += bytes as u64;
-        if self.last.elapsed() >= Self::INTERVAL {
-            self.last = Instant::now();
-            self.events.send(Event::TransferProgress {
-                id: self.id,
-                bytes: self.bytes,
-            });
-        }
-    }
-}
-
-impl Drop for Progress {
-    fn drop(&mut self) {
-        // The final count, so the interface does not stop short of the total.
-        self.events.send(Event::TransferProgress {
-            id: self.id,
-            bytes: self.bytes,
-        });
-    }
-}
-
-/// Counts the bytes that pass through a file being read or written.
-struct Counting<T> {
-    inner: T,
-    progress: Progress,
-}
-
-impl<T: AsyncWrite + Unpin> AsyncWrite for Counting<T> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        let written = Pin::new(&mut self.inner).poll_write(cx, buf);
-        if let Poll::Ready(Ok(count)) = written {
-            self.progress.add(count);
-        }
-        written
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-impl<T: AsyncRead + Unpin> AsyncRead for Counting<T> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let before = buf.filled().len();
-        let read = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = read {
-            self.progress.add(buf.filled().len() - before);
-        }
-        read
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -937,5 +1855,75 @@ mod tests {
         assert!(!worth_retrying(&rejected(b"530 Login incorrect")));
         assert!(!worth_retrying(&rejected(b"550 No such directory")));
         assert!(!worth_retrying(&FtpError::DataBeforeTls));
+    }
+
+    #[test]
+    fn what_the_interface_is_shown_of_each_kind_of_item() {
+        let site = Place::Site {
+            key: "k".to_owned(),
+            name: "My site".to_owned(),
+        };
+        let at = |place: &Place, path: &str| Location {
+            place: place.clone(),
+            path: Name::from(path),
+        };
+        let view = |work| ItemView::of(&Item::new(work));
+
+        let download = view(Work::Transfer {
+            folder: false,
+            source: at(&site, "/pub/file.bin"),
+            target: at(&Place::Local, "/home/me/file.bin"),
+            size: Some(42),
+            synchronization: Synchronization::OneWay,
+        });
+        assert_eq!(download.name, "file.bin");
+        assert_eq!(download.kind, TransferKind::Download);
+        assert_eq!(
+            (download.source.as_str(), download.target.as_str()),
+            ("My site", "/home/me/file.bin")
+        );
+        assert_eq!(download.size, Some(42));
+        assert_eq!(download.state, ItemState::Waiting);
+
+        let folder = view(Work::Transfer {
+            folder: true,
+            source: at(&Place::Local, "/home/me/dir"),
+            target: at(&site, "/pub/dir"),
+            size: None,
+            synchronization: Synchronization::OneWay,
+        });
+        assert!(folder.folder);
+        assert_eq!(folder.kind, TransferKind::Upload);
+
+        let deletion = view(Work::Delete {
+            at: at(&site, "/pub/old"),
+            folder: true,
+            include_subfolders: true,
+            mask: String::new(),
+        });
+        assert_eq!(
+            (deletion.kind, deletion.name.as_str()),
+            (TransferKind::Action, "old")
+        );
+
+        let command = view(Work::Command {
+            place: site.clone(),
+            line: "SITE WHO".to_owned(),
+        });
+        assert_eq!(
+            (command.kind, command.name.as_str(), command.source.as_str()),
+            (TransferKind::Action, "SITE WHO", "My site")
+        );
+
+        let mut failed = Item::new(Work::Rename {
+            place: site,
+            from: Name::from("/a"),
+            to: Name::from("/b"),
+        });
+        failed.state = State::Failed("no".to_owned());
+        assert_eq!(
+            ItemView::of(&failed).state,
+            ItemState::Failed("no".to_owned())
+        );
     }
 }

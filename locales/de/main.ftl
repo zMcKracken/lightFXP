@@ -104,3 +104,16 @@ certificate-reason = Grund: { $reason }
 certificate-fingerprint = SHA-256-Fingerabdruck
 certificate-trust = Vertrauen und verbinden
 status-address-invalid = Ungültige Serveradresse: { $reason }
+
+menu-queue-stop = Nach aktueller Übertragung anhalten
+queue-kind-action = Aktion
+queue-state-skipped = Übersprungen
+ask-title = Datei existiert bereits
+ask-question = { $name } ist am Ziel bereits vorhanden.
+ask-source = Quelle: { $size }
+ask-target = Ziel: { $size }
+ask-timeout = Ohne Antwort wird nach { $seconds } s überschrieben.
+ask-overwrite = Überschreiben
+ask-resume = Fortsetzen
+ask-rename = Alte Datei umbenennen
+ask-skip = Überspringen

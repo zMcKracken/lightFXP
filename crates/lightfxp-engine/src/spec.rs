@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use lightfxp_config::choices::{
     BufferSize, CharacterEncoding, ConnectionType, DataMode, ListCommand, LoginType,
-    PassiveAddress, Pret, TlsFloor,
+    PassiveAddress, Pret, TimeZone, TlsFloor,
 };
 use lightfxp_config::settings::Connection;
 use lightfxp_config::{Scheme, Settings, Site, SiteEntry, SiteOptions};
@@ -84,6 +84,9 @@ pub struct ConnectionSpec {
     pub retry_delay: Duration,
     /// The options of the FTP session.
     pub session: SessionOptions,
+    /// How far east of UTC the site's clock is, in minutes: what turns the
+    /// dates of its listings into moments in time.
+    pub zone_minutes: i32,
     /// The site's options in full, for what the session does not decide:
     /// transfer rules, limits, site-to-site behaviour.
     pub options: SiteOptions,
@@ -208,12 +211,25 @@ impl ConnectionSpec {
             trust,
             retries: options.retry_count,
             retry_delay: Duration::from_secs(u64::from(options.retry_delay_seconds)),
-            session: session_options(
-                &options,
-                &settings.connection,
-                port,
-                protection != Protection::None,
-            ),
+            session: SessionOptions {
+                // FlashFXP "Restart transfer if no data is transferred for N
+                // seconds": a transfer that stalls that long fails, and the
+                // queue tries it again.
+                data_idle_timeout: match settings.transfer.stalled_seconds {
+                    0 => SessionOptions::default().data_idle_timeout,
+                    seconds => Duration::from_secs(u64::from(seconds)),
+                },
+                ..session_options(
+                    &options,
+                    &settings.connection,
+                    port,
+                    protection != Protection::None,
+                )
+            },
+            zone_minutes: match entry.time_zone {
+                TimeZone::Auto => 0,
+                TimeZone::OffsetMinutes(minutes) => i32::from(minutes),
+            },
             endpoints,
             options,
         }
@@ -822,5 +838,36 @@ mod tests {
             Some(Scheme::ImplicitTls)
         );
         assert_eq!(scheme_of(ConnectionType::Sftp), None);
+    }
+
+    #[test]
+    fn time_zone_and_stalled_transfers() {
+        let mut entry = entry();
+        assert_eq!(
+            spec(&entry, SiteOptions::default()).unwrap().zone_minutes,
+            0
+        );
+        entry.time_zone = TimeZone::OffsetMinutes(-330);
+        assert_eq!(
+            spec(&entry, SiteOptions::default()).unwrap().zone_minutes,
+            -330
+        );
+
+        let build = |stalled_seconds| {
+            let mut settings = Settings::new();
+            settings.transfer.stalled_seconds = stalled_seconds;
+            let credentials = password("pw");
+            ConnectionSpec::from_site(&entry, SiteOptions::default(), &settings, credentials, &[])
+                .unwrap()
+                .session
+                .data_idle_timeout
+        };
+        assert_eq!(build(15), Duration::from_secs(15));
+        assert_eq!(build(60), Duration::from_secs(60));
+        assert_eq!(
+            build(0),
+            SessionOptions::default().data_idle_timeout,
+            "off: the session's own patience"
+        );
     }
 }

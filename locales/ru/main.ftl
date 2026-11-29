@@ -105,3 +105,16 @@ certificate-reason = Причина: { $reason }
 certificate-fingerprint = Отпечаток SHA-256
 certificate-trust = Доверять и подключиться
 status-address-invalid = Неверный адрес сайта: { $reason }
+
+menu-queue-stop = Остановить после текущей передачи
+queue-kind-action = Действие
+queue-state-skipped = Пропущено
+ask-title = Файл уже существует
+ask-question = { $name } уже есть в месте назначения.
+ask-source = Источник: { $size }
+ask-target = Назначение: { $size }
+ask-timeout = Без ответа будет перезаписан через { $seconds } с.
+ask-overwrite = Перезаписать
+ask-resume = Докачать
+ask-rename = Переименовать старый
+ask-skip = Пропустить
