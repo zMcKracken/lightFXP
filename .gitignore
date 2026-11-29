@@ -1,0 +1,19 @@
+/target/
+**/*.rs.bk
+
+# Lab: generated certificates, downloaded server binaries and runtime data are never committed.
+/lab/.generated/
+/lab/.downloads/
+
+# Local user data created when running from the source tree.
+/.lightfxp/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# CI cargo home
+/.cargo-home/
