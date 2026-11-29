@@ -17,6 +17,6 @@ pub use control::{ControlChannel, Observer, Silent};
 pub use error::FtpError;
 pub use lightfxp_net::{BoxStream, Stream};
 pub use session::{
-    AuthMechanism, ExtendedPassive, ListMethod, Listing, PassiveAddress, Pret, Security, Session,
-    SessionOptions, TransferType,
+    AuthMechanism, DataMode, ExtendedPassive, ListMethod, Listing, PassiveAddress, Pret, Security,
+    Session, SessionOptions, TransferType, UploadResume,
 };

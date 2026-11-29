@@ -55,6 +55,15 @@ pub enum FtpError {
     #[error("unusable passive mode reply: {0}")]
     DataAddress(#[from] DataAddrError),
 
+    /// In active mode, something other than the server connected to the data port.
+    #[error("the data connection came from {actual}, not from the server at {expected}")]
+    UnexpectedDataPeer {
+        /// The server's address.
+        expected: std::net::IpAddr,
+        /// Where the connection came from.
+        actual: std::net::IpAddr,
+    },
+
     /// A connection could not be secured with TLS.
     #[error(transparent)]
     Tls(#[from] TlsError),

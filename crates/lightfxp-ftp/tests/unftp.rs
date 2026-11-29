@@ -6,6 +6,9 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
     reason = "this whole file is test code; a failure should panic"
 )]
 
@@ -13,7 +16,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use lightfxp_ftp::{FtpError, ListMethod, Observer, Security, Session, SessionOptions};
+use lightfxp_ftp::{
+    DataMode, ExtendedPassive, FtpError, ListMethod, Observer, Security, Session, SessionOptions,
+    TransferType, UploadResume,
+};
 use lightfxp_proto::{EntryKind, Reply};
 use tokio::net::TcpListener;
 
@@ -28,6 +34,7 @@ async fn start_server(root: PathBuf) -> SocketAddr {
                 unftp_sbe_fs::Filesystem::new(root.clone()).unwrap()
             }))
             .greeting("LightFXP test server")
+            .active_passive_mode(libunftp::options::ActivePassiveMode::ActiveAndPassive)
             .build()
             .unwrap();
             tokio::spawn(async move {
@@ -322,4 +329,196 @@ async fn names_that_would_inject_commands_are_refused_before_sending() {
     ));
     assert!(exists(root.path(), "victim.txt"));
     assert!(!transcript.text().contains("DELE"), "{}", transcript.text());
+}
+
+// ---------------------------------------------------------------------------
+// Data connection options
+// ---------------------------------------------------------------------------
+
+/// Upload, list and download with the given options, and return the dialogue.
+async fn round_trip(options: SessionOptions) -> String {
+    let root = tempfile::tempdir().unwrap();
+    let address = start_server(root.path().to_owned()).await;
+    let (mut session, transcript) = session(address, options).await;
+
+    let content = payload(150_000);
+    session
+        .store("active.bin", 0, &mut content.as_slice())
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{}", transcript.text()));
+    let listing = session
+        .list(None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{}", transcript.text()));
+    assert_eq!(names(&listing), ["active.bin"]);
+    let mut received = Vec::new();
+    session
+        .retrieve("active.bin", 0, &mut received)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{}", transcript.text()));
+    assert_eq!(received, content);
+    transcript.text()
+}
+
+/// The port announced by the last `PORT h1,h2,h3,h4,p1,p2` in a transcript.
+fn announced_port(log: &str) -> u16 {
+    let line = log
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("> PORT "))
+        .expect("a PORT command was sent");
+    let numbers: Vec<u16> = line
+        .trim_start_matches("> PORT ")
+        .split(',')
+        .map(|n| n.parse().unwrap())
+        .collect();
+    numbers[4] * 256 + numbers[5]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn active_mode() {
+    let log = round_trip(SessionOptions {
+        data_mode: DataMode::Active,
+        ..SessionOptions::default()
+    })
+    .await;
+    assert!(log.contains("> PORT 127,0,0,1,"), "{log}");
+    assert!(!log.contains("> PASV") && !log.contains("> EPSV"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn active_mode_within_a_port_range() {
+    let options = SessionOptions {
+        data_mode: DataMode::Active,
+        active_ports: Some(50_960..=50_979),
+        ..SessionOptions::default()
+    };
+    let log = round_trip(options).await;
+    assert!((50_960..=50_979).contains(&announced_port(&log)), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn active_mode_with_no_free_port_in_the_range() {
+    // Occupy the only port of the range.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+
+    let root = tempfile::tempdir().unwrap();
+    let address = start_server(root.path().to_owned()).await;
+    let options = SessionOptions {
+        data_mode: DataMode::Active,
+        active_ports: Some(port..=port),
+        ..SessionOptions::default()
+    };
+    let (mut session, _) = session(address, options).await;
+    let error = session.list(None).await.unwrap_err();
+    assert!(
+        matches!(&error, FtpError::Io(io) if io.kind() == std::io::ErrorKind::AddrInUse),
+        "{error}"
+    );
+    // Nothing was sent, so the session is still usable.
+    assert!(session.noop().await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passive_mode_is_the_default() {
+    let log = round_trip(SessionOptions::default()).await;
+    assert!(log.contains("> PASV") && !log.contains("> PORT"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extended_passive_mode() {
+    let options = SessionOptions {
+        extended_passive: ExtendedPassive::Always,
+        ..SessionOptions::default()
+    };
+    let log = round_trip(options).await;
+    assert!(log.contains("> EPSV") && !log.contains("> PASV"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resumed_upload_both_ways() {
+    for (how, expected_command) in [
+        (UploadResume::Restart, "> STOR"),
+        (UploadResume::Append, "> APPE"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let content = payload(120_000);
+        // The server already has the first 50 000 bytes.
+        std::fs::write(root.path().join("partial.bin"), &content[..50_000]).unwrap();
+        let address = start_server(root.path().to_owned()).await;
+        let options = SessionOptions {
+            upload_resume: how,
+            ..SessionOptions::default()
+        };
+        let (mut session, transcript) = session(address, options).await;
+
+        let sent = session
+            .store("partial.bin", 50_000, &mut &content[50_000..])
+            .await
+            .unwrap_or_else(|e| panic!("{how:?}: {e}\n{}", transcript.text()));
+        assert_eq!(sent, 70_000, "{how:?}");
+        assert_eq!(
+            std::fs::read(root.path().join("partial.bin")).unwrap(),
+            content,
+            "{how:?}"
+        );
+
+        let log = transcript.text();
+        assert!(log.contains(expected_command), "{how:?}\n{log}");
+        assert_eq!(
+            log.contains("> REST 50000"),
+            how == UploadResume::Restart,
+            "{how:?}\n{log}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ascii_file_type_is_requested() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("notes.txt"), b"plain text\n").unwrap();
+    let address = start_server(root.path().to_owned()).await;
+    let options = SessionOptions {
+        file_type: TransferType::Ascii,
+        ..SessionOptions::default()
+    };
+    let (mut session, transcript) = session(address, options).await;
+
+    let mut received = Vec::new();
+    session
+        .retrieve("notes.txt", 0, &mut received)
+        .await
+        .unwrap();
+    let log = transcript.text();
+    assert!(
+        log.contains("> TYPE A") && !log.contains("> TYPE I"),
+        "{log}"
+    );
+    assert!(String::from_utf8_lossy(&received).contains("plain text"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_type_command_is_not_repeated() {
+    // FlashFXP's "smart mode handling": TYPE is sent only when the type changes.
+    let root = tempfile::tempdir().unwrap();
+    let address = start_server(root.path().to_owned()).await;
+    let options = SessionOptions {
+        list_method: ListMethod::List,
+        ..SessionOptions::default()
+    };
+    let (mut session, transcript) = session(address, options).await;
+
+    session.store("a.bin", 0, &mut &b"a"[..]).await.unwrap();
+    session.store("b.bin", 0, &mut &b"b"[..]).await.unwrap();
+    session.list(None).await.unwrap();
+    session.list(None).await.unwrap();
+    session.store("c.bin", 0, &mut &b"c"[..]).await.unwrap();
+
+    let log = transcript.text();
+    let types: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("> TYPE"))
+        .collect();
+    assert_eq!(types, ["> TYPE I", "> TYPE A", "> TYPE I"], "{log}");
 }

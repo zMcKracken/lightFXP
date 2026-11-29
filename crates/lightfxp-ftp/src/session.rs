@@ -3,16 +3,17 @@
 //! An FTP session: one control connection and the data connections it opens.
 
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
 use lightfxp_net::{BoxStream, Stream, TlsInfo, TlsSession};
 use lightfxp_proto::{
     Entry, Features, ListLine, ListingTime, MlsdLine, Reply, ServerKind, epsv_from_reply,
-    format_port, parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
+    format_eprt, format_port, parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::command::Command;
 use crate::control::{ControlChannel, Observer};
@@ -61,6 +62,26 @@ pub enum AuthMechanism {
     Tls,
     /// `AUTH SSL`, the older form some servers still expect.
     Ssl,
+}
+
+/// Who opens the data connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataMode {
+    /// The client connects to the server (`PASV`/`EPSV`). Works through NAT
+    /// on the client's side.
+    Passive,
+    /// The server connects to the client (`PORT`/`EPRT`). The client must be
+    /// reachable from the server.
+    Active,
+}
+
+/// How an interrupted upload is continued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadResume {
+    /// `REST <offset>` then `STOR`.
+    Restart,
+    /// `APPE`: the server appends to the file it has.
+    Append,
 }
 
 /// Which address to connect to after `PASV`.
@@ -138,6 +159,21 @@ pub struct SessionOptions {
     /// Time allowed for the reply that ends a transfer, after the data has
     /// been sent or received. Must exceed the server's own timeouts.
     pub transfer_end_timeout: Duration,
+    /// Who opens data connections.
+    pub data_mode: DataMode,
+    /// In active mode, the address announced to the server instead of the
+    /// local address of the control connection: the public address when the
+    /// client is behind NAT with the ports forwarded.
+    pub active_address: Option<IpAddr>,
+    /// In active mode, the local ports to listen on. Any free port when absent.
+    pub active_ports: Option<RangeInclusive<u16>>,
+    /// In active mode, accept the data connection only from the server's own
+    /// address. Turn off for servers that send data from another machine.
+    pub active_peer_must_match: bool,
+    /// How uploads are resumed.
+    pub upload_resume: UploadResume,
+    /// The transfer type for files. Listings always use ASCII.
+    pub file_type: TransferType,
     /// Address used for passive data connections.
     pub passive_address: PassiveAddress,
     /// `EPSV` or `PASV`.
@@ -175,6 +211,12 @@ impl Default for SessionOptions {
             data_connect_timeout: Duration::from_secs(30),
             data_idle_timeout: Duration::from_secs(60),
             transfer_end_timeout: Duration::from_secs(60),
+            data_mode: DataMode::Passive,
+            active_address: None,
+            active_ports: None,
+            active_peer_must_match: true,
+            upload_resume: UploadResume::Restart,
+            file_type: TransferType::Binary,
             passive_address: PassiveAddress::Auto,
             extended_passive: ExtendedPassive::Auto,
             pret: Pret::Auto,
@@ -208,6 +250,8 @@ pub struct Listing {
 pub struct Session {
     control: ControlChannel,
     peer: SocketAddr,
+    /// The local address of the control connection, when it is a TCP socket.
+    local: Option<IpAddr>,
     options: SessionOptions,
     greeting: Reply,
     system: Option<Reply>,
@@ -247,7 +291,11 @@ impl Session {
             match tokio::time::timeout(limit, TcpStream::connect(address)).await {
                 Ok(Ok(stream)) => {
                     stream.set_nodelay(true)?;
-                    return Self::over(stream, address, security.clone(), options, observer).await;
+                    let local = stream.local_addr().ok().map(|address| address.ip());
+                    let mut session =
+                        Self::over(stream, address, security.clone(), options, observer).await?;
+                    session.local = local;
+                    return Ok(session);
                 }
                 Ok(Err(error)) => last_error = Some(FtpError::Io(error)),
                 Err(_) => last_error = Some(timed_out()),
@@ -319,6 +367,7 @@ impl Session {
         Ok(Self {
             control,
             peer,
+            local: None,
             options,
             greeting,
             system: None,
@@ -623,13 +672,13 @@ impl Session {
     async fn download_listing(&mut self, command: &Command) -> Result<Vec<u8>, FtpError> {
         self.set_type(TransferType::Ascii).await?;
         self.set_protection(self.options.protect_listings).await?;
-        let stream = self.open_data(command).await?;
+        let pending = self.open_data(command).await?;
         self.start_transfer(command).await?;
 
         let limit = self.options.max_listing_bytes;
         let idle = self.options.data_idle_timeout;
         let mut listing = Vec::new();
-        let received = match self.secure_data(stream).await {
+        let received = match self.data_stream(pending).await {
             Ok(mut data) => read_all(&mut data, &mut listing, limit, idle).await,
             Err(error) => Err(error),
         };
@@ -646,14 +695,14 @@ impl Session {
         sink: &mut (impl AsyncWrite + Unpin),
     ) -> Result<u64, FtpError> {
         let command = Command::with_argument("RETR", path)?;
-        self.set_type(TransferType::Binary).await?;
+        self.set_type(self.options.file_type).await?;
         self.set_protection(self.options.protect_transfers).await?;
-        let stream = self.open_data(&command).await?;
+        let pending = self.open_data(&command).await?;
         self.restart_at(offset).await?;
         self.start_transfer(&command).await?;
 
         let idle = self.options.data_idle_timeout;
-        let copied = match self.secure_data(stream).await {
+        let copied = match self.data_stream(pending).await {
             Ok(mut data) => copy(&mut data, sink, idle).await,
             Err(error) => Err(error),
         };
@@ -668,15 +717,17 @@ impl Session {
         offset: u64,
         source: &mut (impl AsyncRead + Unpin),
     ) -> Result<u64, FtpError> {
-        let command = Command::with_argument("STOR", path)?;
-        self.set_type(TransferType::Binary).await?;
+        // An upload continued with APPE needs no offset: the server appends.
+        let append = offset > 0 && self.options.upload_resume == UploadResume::Append;
+        let command = Command::with_argument(if append { "APPE" } else { "STOR" }, path)?;
+        self.set_type(self.options.file_type).await?;
         self.set_protection(self.options.protect_transfers).await?;
-        let stream = self.open_data(&command).await?;
-        self.restart_at(offset).await?;
+        let pending = self.open_data(&command).await?;
+        self.restart_at(if append { 0 } else { offset }).await?;
         self.start_transfer(&command).await?;
 
         let idle = self.options.data_idle_timeout;
-        let copied = match self.secure_data(stream).await {
+        let copied = match self.data_stream(pending).await {
             Ok(mut data) => {
                 let copied = copy(source, &mut data, idle).await;
                 // Closing our side is what tells the server the file is
@@ -714,6 +765,33 @@ impl Session {
             .await?;
         self.protection = Some(private);
         Ok(())
+    }
+
+    /// Completes a data connection: in active mode waits for the server to
+    /// connect, then runs the TLS handshake if the protection level asks for it.
+    async fn data_stream(&mut self, pending: Pending) -> Result<BoxStream, FtpError> {
+        let stream = match pending {
+            Pending::Connected(stream) => stream,
+            Pending::Listening(listener) => {
+                let limit = self.options.data_connect_timeout;
+                let (stream, from) = tokio::time::timeout(limit, listener.accept())
+                    .await
+                    .map_err(|_| FtpError::Timeout {
+                        doing: "waiting for the server to connect",
+                        after: limit,
+                    })??;
+                // Anyone who can reach the port could otherwise step in and
+                // receive, or supply, the file.
+                if self.options.active_peer_must_match && from.ip() != self.peer.ip() {
+                    return Err(FtpError::UnexpectedDataPeer {
+                        expected: self.peer.ip(),
+                        actual: from.ip(),
+                    });
+                }
+                stream
+            }
+        };
+        self.secure_data(stream).await
     }
 
     /// Runs the TLS handshake on a data connection when the protection level asks for it.
@@ -865,12 +943,17 @@ impl Session {
         }
     }
 
-    /// Opens a passive data connection for the transfer that `command` will start.
-    async fn open_data(&mut self, command: &Command) -> Result<TcpStream, FtpError> {
+    /// Prepares the data connection for the transfer that `command` will
+    /// start: connects to the server in passive mode, or starts listening and
+    /// tells the server where in active mode.
+    async fn open_data(&mut self, command: &Command) -> Result<Pending, FtpError> {
         // A site-to-site transfer may have left the server in TLS-client role;
         // for a connection to this client it must be the TLS server again.
         self.set_sscn(false).await?;
         self.announce(command).await?;
+        if self.options.data_mode == DataMode::Active {
+            return self.listen_for_server().await.map(Pending::Listening);
+        }
 
         let extended =
             self.options.extended_passive == ExtendedPassive::Always || self.peer.is_ipv6();
@@ -891,7 +974,47 @@ impl Session {
                 doing: "opening the data connection",
                 after: limit,
             })??;
-        Ok(stream)
+        Ok(Pending::Connected(stream))
+    }
+
+    /// Active mode: binds a listening socket and announces it with `PORT` or `EPRT`.
+    async fn listen_for_server(&mut self) -> Result<TcpListener, FtpError> {
+        let no_address = || {
+            FtpError::Io(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "active mode needs the local address of the control connection",
+            ))
+        };
+        let local = self.local.ok_or_else(no_address)?;
+        let listener = match &self.options.active_ports {
+            None => TcpListener::bind((local, 0)).await?,
+            Some(ports) => {
+                let mut bound = None;
+                for port in ports.clone() {
+                    if let Ok(listener) = TcpListener::bind((local, port)).await {
+                        bound = Some(listener);
+                        break;
+                    }
+                }
+                bound.ok_or_else(|| {
+                    FtpError::Io(std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        "no free port in the range configured for active mode",
+                    ))
+                })?
+            }
+        };
+        let port = listener.local_addr()?.port();
+        let announced = SocketAddr::new(self.options.active_address.unwrap_or(local), port);
+        let command = match announced {
+            // PORT cannot carry an IPv6 address.
+            SocketAddr::V4(v4) if self.options.extended_passive != ExtendedPassive::Always => {
+                Command::raw(format_port(v4))?
+            }
+            other => Command::raw(format_eprt(other))?,
+        };
+        self.complete(&command).await?;
+        Ok(listener)
     }
 
     /// Sends `PRET` for the transfer command that will follow, when the site calls for it.
@@ -941,6 +1064,15 @@ impl std::fmt::Debug for Session {
             .field("kind", &self.kind)
             .finish_non_exhaustive()
     }
+}
+
+/// A data connection that is not established yet.
+enum Pending {
+    /// Passive mode: the client has connected.
+    Connected(TcpStream),
+    /// Active mode: the client is listening and the server will connect once
+    /// the transfer command has been sent.
+    Listening(TcpListener),
 }
 
 fn secured_note(info: &TlsInfo) -> String {

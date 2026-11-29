@@ -22,6 +22,7 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 | T3 | Database embedded: `redb` o SQLite? | Fase 6 | Proposto `redb` (puro Rust). SQLite è più ispezionabile con strumenti esterni. |
 | T4 | Trascinamento di file dall'app al file manager di sistema | Fase 11 | Non supportato dalla libreria di finestre usata da egui. Alternative: "Scarica in…" e copia negli appunti. Il trascinamento *verso* l'app e tra i pannelli funziona. |
 | T5 | Fuzzing dei parser | Fase 2 | Richiede la toolchain nightly di Rust e `cargo-fuzz`, non ancora installati su questa macchina. I test a proprietà (2000 casi per parser) coprono intanto l'assenza di panic. |
+| T7 | Provare la modalità attiva e l'FXP con client attivo contro il laboratorio | Fase 5 | Il firewall di questa macchina scarta le connessioni dai container verso l'host, quindi un server del laboratorio non riesce a collegarsi al client. Soluzione prevista: eseguire i test da dentro la rete del laboratorio, in un container, senza toccare il firewall. |
 | T6 | Font per nomi di file in cinese, giapponese, arabo | Fase 10 | I font inclusi coprono latino e cirillico. Per gli altri alfabeti si caricano i font di sistema come riserva. |
 
 ## Rischi tecnici
