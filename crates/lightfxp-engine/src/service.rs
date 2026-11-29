@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use lightfxp_config::Settings;
 use lightfxp_config::choices::{KeepAliveCommand, OnComplete, TransferMode};
-use lightfxp_ftp::{FtpError, Observer, Security, Session};
+use lightfxp_ftp::{Destination, FtpError, Observer, Security, Session};
 use lightfxp_net::{Fingerprint, RustlsSession, TlsError};
 use lightfxp_proto::{Entry, EntryKind, ListingTime, Reply};
 use tokio::sync::Notify;
@@ -1004,10 +1004,35 @@ impl Service {
                 tls: Arc::new(RustlsSession::new(host, &spec.trust)?),
             },
         };
-        let mut session =
-            Session::connect(host, port, security, spec.session.clone(), observer).await?;
+        // An FTP proxy is connected to in the site's place, and told where to
+        // go as part of the login.
+        let (connect_host, connect_port) = match &spec.ftp_proxy {
+            Some(proxy) => (proxy.host.as_str(), proxy.port),
+            None => (host, port),
+        };
+        let mut session = Session::connect(
+            connect_host,
+            connect_port,
+            security,
+            spec.session.clone(),
+            observer,
+        )
+        .await?;
         let account = (!spec.account.is_empty()).then_some(spec.account.as_str());
-        session.login(&spec.user, &spec.password, account).await?;
+        match &spec.ftp_proxy {
+            Some(proxy) => {
+                let site = Destination {
+                    host,
+                    port,
+                    user: &spec.user,
+                    password: &spec.password,
+                };
+                session.login_through(proxy, site, account).await?;
+            }
+            None => {
+                session.login(&spec.user, &spec.password, account).await?;
+            }
+        }
         session.negotiate().await?;
         // glftpd can say, when it refuses an upload as a duplicate, which
         // other files of the folder it already has; it does not announce the

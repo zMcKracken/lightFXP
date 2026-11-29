@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
+use lightfxp_net::proxy::{self as tunnel, Tunnel};
 use lightfxp_net::{BoxStream, Stream, TlsInfo, TlsSession};
 use lightfxp_proto::{
     Entry, Features, ListLine, ListingTime, MlsdLine, Reply, ServerKind, epsv_from_reply,
@@ -18,6 +19,7 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use crate::command::Command;
 use crate::control::{ControlChannel, Observer};
 use crate::error::FtpError;
+use crate::proxy::{Destination, FtpProxy, script};
 
 /// How the session is protected.
 #[derive(Clone)]
@@ -208,6 +210,8 @@ pub struct SessionOptions {
     pub send_buffer: Option<u32>,
     /// Size of the socket receive buffer, in bytes. The system's when absent.
     pub receive_buffer: Option<u32>,
+    /// A proxy every connection goes through, data connections included.
+    pub proxy: Option<Tunnel>,
 }
 
 impl Default for SessionOptions {
@@ -240,6 +244,7 @@ impl Default for SessionOptions {
             bind_address: None,
             send_buffer: None,
             receive_buffer: None,
+            proxy: None,
         }
     }
 }
@@ -260,6 +265,10 @@ pub struct Listing {
 pub struct Session {
     control: ControlChannel,
     peer: SocketAddr,
+    /// The server as it was named when connecting: a proxy is asked for
+    /// data connections by this name, since it is the proxy that resolves it.
+    host: String,
+    port: u16,
     /// The local address of the control connection, when it is a TCP socket.
     local: Option<IpAddr>,
     options: SessionOptions,
@@ -319,6 +328,57 @@ fn listen(local: SocketAddr, options: &SessionOptions) -> std::io::Result<TcpLis
     socket.listen(1)
 }
 
+fn timed_out(doing: &'static str, after: Duration) -> FtpError {
+    FtpError::Timeout { doing, after }
+}
+
+/// Connects to the first address of `host:port` that answers.
+async fn dial_any(
+    host: &str,
+    port: u16,
+    options: &SessionOptions,
+    limit: Duration,
+    doing: &'static str,
+) -> Result<(TcpStream, SocketAddr), FtpError> {
+    let addresses = tokio::time::timeout(limit, tokio::net::lookup_host((host, port)))
+        .await
+        .map_err(|_| timed_out(doing, limit))??;
+    let mut last_error = None;
+    for address in addresses {
+        match tokio::time::timeout(limit, dial(address, options)).await {
+            Ok(Ok(stream)) => return Ok((stream, address)),
+            Ok(Err(error)) => last_error = Some(FtpError::Io(error)),
+            Err(_) => last_error = Some(timed_out(doing, limit)),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        FtpError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the host name has no address",
+        ))
+    }))
+}
+
+/// Connects to `host:port`: directly, or by asking the proxy for it.
+/// Returns the stream and the address at its other end, which is the
+/// proxy's when there is one.
+async fn reach(
+    host: &str,
+    port: u16,
+    options: &SessionOptions,
+    limit: Duration,
+    doing: &'static str,
+) -> Result<(TcpStream, SocketAddr), FtpError> {
+    let Some(proxy) = &options.proxy else {
+        return dial_any(host, port, options, limit, doing).await;
+    };
+    let (mut stream, address) = dial_any(&proxy.host, proxy.port, options, limit, doing).await?;
+    tokio::time::timeout(limit, tunnel::open(&mut stream, proxy, host, port))
+        .await
+        .map_err(|_| timed_out(doing, limit))??;
+    Ok((stream, address))
+}
+
 impl Session {
     /// Connects to `host:port` and reads the server's greeting.
     pub async fn connect(
@@ -329,35 +389,23 @@ impl Session {
         observer: Arc<dyn Observer>,
     ) -> Result<Self, FtpError> {
         let limit = options.connect_timeout;
-        let timed_out = || FtpError::Timeout {
-            doing: "connecting",
-            after: limit,
+        let (stream, reached) = reach(host, port, &options, limit, "connecting").await?;
+        stream.set_nodelay(true)?;
+        let local = stream.local_addr().ok().map(|address| address.ip());
+        // Through a proxy the server's own address is known only when it
+        // was given as one; otherwise the proxy's stands in for it.
+        let peer = match (&options.proxy, host.parse::<IpAddr>()) {
+            (Some(_), Ok(address)) => SocketAddr::new(address, port),
+            _ => reached,
         };
-        let addresses = tokio::time::timeout(limit, tokio::net::lookup_host((host, port)))
-            .await
-            .map_err(|_| timed_out())??;
-
-        let mut last_error = None;
-        for address in addresses {
-            match tokio::time::timeout(limit, dial(address, &options)).await {
-                Ok(Ok(stream)) => {
-                    stream.set_nodelay(true)?;
-                    let local = stream.local_addr().ok().map(|address| address.ip());
-                    let mut session =
-                        Self::over(stream, address, security.clone(), options, observer).await?;
-                    session.local = local;
-                    return Ok(session);
-                }
-                Ok(Err(error)) => last_error = Some(FtpError::Io(error)),
-                Err(_) => last_error = Some(timed_out()),
-            }
+        if options.proxy.is_some() {
+            observer.note(&format!("Connected to {host}:{port} through the proxy"));
         }
-        Err(last_error.unwrap_or_else(|| {
-            FtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "the host name has no address",
-            ))
-        }))
+        let mut session = Self::over(stream, peer, security, options, observer).await?;
+        session.local = local;
+        host.clone_into(&mut session.host);
+        session.port = port;
+        Ok(session)
     }
 
     /// Starts a session over an already connected stream and reads the greeting.
@@ -418,6 +466,8 @@ impl Session {
         Ok(Self {
             control,
             peer,
+            host: peer.ip().to_string(),
+            port: peer.port(),
             local: None,
             options,
             greeting,
@@ -483,6 +533,48 @@ impl Session {
             command = Command::secret("PASS", password)?;
             reply = self.control.execute(&command).await?;
         }
+        if reply.code() == 332 {
+            let Some(account) = account else {
+                return Err(FtpError::rejected(&command.display(), &reply));
+            };
+            command = Command::secret("ACCT", account)?;
+            reply = self.control.execute(&command).await?;
+        }
+        if reply.is_positive_completion() {
+            Ok(reply)
+        } else {
+            Err(FtpError::rejected(&command.display(), &reply))
+        }
+    }
+
+    /// Logs in to a site through an FTP proxy: this session is connected to
+    /// the proxy, which is told where to go as part of the login.
+    pub async fn login_through(
+        &mut self,
+        proxy: &FtpProxy,
+        site: Destination<'_>,
+        account: Option<&str>,
+    ) -> Result<Reply, FtpError> {
+        let mut last: Option<(Command, Reply)> = None;
+        for command in script(proxy, site)? {
+            // A password nobody asked for is not sent: some proxies let the
+            // user in on the name alone and refuse what follows.
+            let unasked = command.display().starts_with("PASS")
+                && last.as_ref().is_some_and(|(_, reply)| reply.code() != 331);
+            if unasked {
+                continue;
+            }
+            let reply = self.control.execute(&command).await?;
+            if reply.is_negative() {
+                return Err(FtpError::rejected(&command.display(), &reply));
+            }
+            last = Some((command, reply));
+        }
+        let Some((mut command, mut reply)) = last else {
+            return Err(FtpError::InvalidReply(
+                "the proxy login is empty".to_owned(),
+            ));
+        };
         if reply.code() == 332 {
             let Some(account) = account else {
                 return Err(FtpError::rejected(&command.display(), &reply));
@@ -850,6 +942,17 @@ impl Session {
     async fn data_stream(&mut self, pending: Pending) -> Result<BoxStream, FtpError> {
         let stream = match pending {
             Pending::Connected(stream) => stream,
+            Pending::Proxied(mut stream) => {
+                let limit = self.options.data_connect_timeout;
+                let Some(proxy) = self.options.proxy.clone() else {
+                    return Err(FtpError::InvalidReply("no proxy to wait on".to_owned()));
+                };
+                // The proxy only lets in the server it was told to expect.
+                tokio::time::timeout(limit, tunnel::accepted(&mut stream, &proxy))
+                    .await
+                    .map_err(|_| timed_out("waiting for the server to connect", limit))??;
+                stream
+            }
             Pending::Listening(listener) => {
                 let limit = self.options.data_connect_timeout;
                 let (stream, from) = tokio::time::timeout(limit, listener.accept())
@@ -1030,33 +1133,71 @@ impl Session {
         self.set_sscn(false).await?;
         self.announce(command).await?;
         if self.options.data_mode == DataMode::Active {
-            return self.listen_for_server().await.map(Pending::Listening);
+            return self.listen_for_server().await;
         }
 
         let extended =
             self.options.extended_passive == ExtendedPassive::Always || self.peer.is_ipv6();
-        let target = if extended {
+        let (host, port) = if extended {
             let reply = self.complete(&Command::new("EPSV")).await?;
-            SocketAddr::new(self.peer.ip(), epsv_from_reply(&reply)?)
+            (self.control_host(), epsv_from_reply(&reply)?)
         } else {
             let reply = self.complete(&Command::new("PASV")).await?;
             let announced = pasv_from_reply(&reply)?;
-            let host = self.passive_host(IpAddr::V4(*announced.ip()));
-            SocketAddr::new(host, announced.port())
+            (
+                self.passive_target(IpAddr::V4(*announced.ip())),
+                announced.port(),
+            )
         };
 
         let limit = self.options.data_connect_timeout;
-        let stream = tokio::time::timeout(limit, dial(target, &self.options))
-            .await
-            .map_err(|_| FtpError::Timeout {
-                doing: "opening the data connection",
-                after: limit,
-            })??;
+        let (stream, _) = reach(
+            &host,
+            port,
+            &self.options,
+            limit,
+            "opening the data connection",
+        )
+        .await?;
         Ok(Pending::Connected(stream))
     }
 
+    /// Where the control connection goes, as a data connection should be
+    /// asked for: the address when connected directly, the name as given
+    /// when a proxy resolves it.
+    fn control_host(&self) -> String {
+        if self.options.proxy.is_some() {
+            self.host.clone()
+        } else {
+            self.peer.ip().to_string()
+        }
+    }
+
     /// Active mode: binds a listening socket and announces it with `PORT` or `EPRT`.
-    async fn listen_for_server(&mut self) -> Result<TcpListener, FtpError> {
+    async fn listen_for_server(&mut self) -> Result<Pending, FtpError> {
+        if let Some(proxy) = self.options.proxy.clone() {
+            // The proxy listens for us and says where; the server is told that.
+            let limit = self.options.data_connect_timeout;
+            let doing = "asking the proxy to listen";
+            let (mut stream, proxy_address) =
+                dial_any(&proxy.host, proxy.port, &self.options, limit, doing).await?;
+            let asked = tunnel::listen(&mut stream, &proxy, &self.host, self.port);
+            let mut announced = tokio::time::timeout(limit, asked)
+                .await
+                .map_err(|_| timed_out(doing, limit))??;
+            // "0.0.0.0" from a proxy means its own address.
+            if announced.ip().is_unspecified() {
+                announced.set_ip(proxy_address.ip());
+            }
+            let command = match announced {
+                SocketAddr::V4(v4) if self.options.extended_passive != ExtendedPassive::Always => {
+                    Command::raw(format_port(v4))?
+                }
+                other => Command::raw(format_eprt(other))?,
+            };
+            self.complete(&command).await?;
+            return Ok(Pending::Proxied(stream));
+        }
         let no_address = || {
             FtpError::Io(std::io::Error::new(
                 std::io::ErrorKind::AddrNotAvailable,
@@ -1092,7 +1233,7 @@ impl Session {
             other => Command::raw(format_eprt(other))?,
         };
         self.complete(&command).await?;
-        Ok(listener)
+        Ok(Pending::Listening(listener))
     }
 
     /// Sends `PRET` for the transfer command that will follow, when the site calls for it.
@@ -1110,6 +1251,34 @@ impl Session {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Where to open a passive data connection, given the address the
+    /// server announced: an address when connected directly, and possibly
+    /// the server's name when a proxy does the connecting.
+    fn passive_target(&self, announced: IpAddr) -> String {
+        if self.options.proxy.is_none() {
+            return self.passive_host(announced).to_string();
+        }
+        // Whether the server itself is on a private network is known only
+        // when it was given as an address.
+        let control_is_private = self.host.parse::<IpAddr>().is_ok_and(is_unroutable);
+        let replace = match self.options.passive_address {
+            PassiveAddress::AsSent => false,
+            PassiveAddress::ControlHost => true,
+            PassiveAddress::Auto => {
+                announced.is_unspecified() || (is_unroutable(announced) && !control_is_private)
+            }
+        };
+        if replace {
+            self.control.observer().note(&format!(
+                "The server announced {announced} for the data connection; using {} instead.",
+                self.host
+            ));
+            self.host.clone()
+        } else {
+            announced.to_string()
+        }
     }
 
     /// Applies the passive address policy to the address the server announced.
@@ -1151,6 +1320,9 @@ enum Pending {
     /// Active mode: the client is listening and the server will connect once
     /// the transfer command has been sent.
     Listening(TcpListener),
+    /// Active mode through a proxy: the proxy is listening, and will say on
+    /// this connection when the server has connected to it.
+    Proxied(TcpStream),
 }
 
 fn secured_note(info: &TlsInfo) -> String {

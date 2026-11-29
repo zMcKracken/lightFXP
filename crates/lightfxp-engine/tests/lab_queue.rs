@@ -664,3 +664,94 @@ async fn an_upload_keeps_the_date_of_the_file_where_the_server_can_set_it() {
         line: format!("DELE /{name}"),
     });
 }
+
+/// The preferences with one proxy profile for every real proxy of the lab.
+fn settings_with_proxies() -> Settings {
+    use lightfxp_config::settings::Proxy;
+    let mut settings = settings();
+    let profile = |name: &str, kind: u8, port: u16, user: &str| Proxy {
+        name: name.to_owned(),
+        kind,
+        host: "10.213.77.71".to_owned(),
+        port,
+        user: user.to_owned(),
+        prompt_for_password: false,
+    };
+    settings.proxies.profiles = vec![
+        profile("socks4", 1, 1080, ""),
+        profile("socks4a", 2, 1080, ""),
+        profile("socks5", 3, 1080, ""),
+        profile("socks5-password", 3, 1081, "tester"),
+        profile("http", 4, 8888, ""),
+        profile("http-password", 4, 8889, "tester"),
+        profile("ftp-proxy", 12, 2121, ""),
+    ];
+    settings
+}
+
+/// A release goes up to ProFTPD and comes back, every connection of it
+/// through a proxy: the Site Manager's "Proxy Server" at work.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_release_goes_up_and_comes_back_through_every_proxy() {
+    use lightfxp_config::choices::ProxyChoice;
+
+    let settings = settings_with_proxies();
+    for (name, password, encrypted) in [
+        ("socks4", None, true),
+        ("socks4a", None, true),
+        ("socks5", None, true),
+        ("socks5-password", Some("tester"), true),
+        ("http", None, true),
+        ("http-password", Some("tester"), true),
+        // The FTP proxy reads the dialogue, so it cannot be encrypted.
+        ("ftp-proxy", None, false),
+    ] {
+        let source = tempfile::tempdir().unwrap();
+        let back = tempfile::tempdir().unwrap();
+        let release = unique("Proxied");
+        make_release(source.path(), &release);
+
+        let mut lab = Lab::new(settings.clone());
+        lab.local(PaneId::Left, source.path()).await;
+        let scheme = if encrypted { "ftpes" } else { "ftp" };
+        let address = format!(
+            "{scheme}://tester:tester@{}:{}/",
+            PROFTPD.host, PROFTPD.port
+        );
+        let mut spec =
+            ConnectionSpec::from_address(&Site::parse(&address).unwrap(), &settings, &[])
+                .through(&settings, &ProxyChoice::Named(name.to_owned()), password)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let ca = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/certs/ca.crt");
+        spec.trust.system_roots = false;
+        spec.trust.extra_roots = certificates_from_pem(&std::fs::read(ca).unwrap()).unwrap();
+        spec.name = PROFTPD.name.to_owned();
+        lab.send(Request::Connect {
+            pane: PaneId::Right,
+            spec: Box::new(spec),
+        });
+        lab.listing(PaneId::Right).await;
+
+        assert_eq!(
+            lab.transfer(PaneId::Left, &release).await,
+            (6, 0, 0),
+            "{name}: {:?}",
+            lab.errors()
+        );
+        lab.local(PaneId::Left, back.path()).await;
+        assert_eq!(
+            lab.transfer(PaneId::Right, &release).await,
+            (6, 0, 0),
+            "{name}: {:?}",
+            lab.errors()
+        );
+        assert_eq!(
+            tree(back.path()),
+            tree(source.path()),
+            "{name}: what came back is what went out"
+        );
+
+        lab.remove(PROFTPD, &format!("/{release}")).await;
+    }
+}

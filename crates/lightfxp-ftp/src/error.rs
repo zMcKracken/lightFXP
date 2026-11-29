@@ -68,6 +68,10 @@ pub enum FtpError {
     #[error(transparent)]
     Tls(#[from] TlsError),
 
+    /// The proxy did not give us the connection.
+    #[error(transparent)]
+    Proxy(#[from] lightfxp_net::ProxyError),
+
     /// Unencrypted bytes were waiting behind the reply that starts TLS. A
     /// well-behaved server sends nothing there; someone on the path may be
     /// injecting commands.

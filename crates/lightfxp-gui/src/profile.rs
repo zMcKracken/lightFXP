@@ -191,6 +191,29 @@ impl Profile {
         Ok(())
     }
 
+    /// A secret by its name in the vault, when the vault is open and has it.
+    #[must_use]
+    pub fn secret(&self, name: &str) -> Option<String> {
+        match &self.vault {
+            VaultState::Open(vault) => vault.get(name).map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    /// Stores a secret under a name, or with an empty value forgets it.
+    /// Does nothing while the vault is not open.
+    pub fn set_secret(&mut self, name: &str, value: &str) -> Result<(), StorageError> {
+        let VaultState::Open(vault) = &mut self.vault else {
+            return Ok(());
+        };
+        if value.is_empty() {
+            vault.remove(name);
+        } else {
+            vault.set(name, value);
+        }
+        self.save_vault()
+    }
+
     /// The stored password of a site, when the vault is open and has one.
     #[must_use]
     pub fn password_of(&self, site: &SiteEntry) -> Option<String> {

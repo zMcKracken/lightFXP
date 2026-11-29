@@ -10,12 +10,14 @@
 pub mod command;
 pub mod control;
 pub mod error;
+pub mod proxy;
 pub mod session;
 
 pub use command::Command;
 pub use control::{ControlChannel, Observer, Silent};
 pub use error::FtpError;
 pub use lightfxp_net::{BoxStream, Stream};
+pub use proxy::{Destination, FtpProxy, FtpProxyKind};
 pub use session::{
     AuthMechanism, DataMode, ExtendedPassive, ListMethod, Listing, PassiveAddress, Pret, Security,
     Session, SessionOptions, TransferType, UploadResume,

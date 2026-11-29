@@ -468,6 +468,7 @@ fn stored_site(address: SocketAddr) -> ConnectionSpec {
     let credentials = Credentials {
         user: None,
         password: Some("secret".to_owned()),
+        ..Credentials::default()
     };
     ConnectionSpec::from_site(
         &entry,

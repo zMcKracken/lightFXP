@@ -5,9 +5,11 @@
 //! Everything a session needs to reach a server and protect the connection,
 //! independent of the protocol spoken over it.
 
+pub mod proxy;
 pub mod stream;
 pub mod tls;
 
+pub use proxy::{ProxyError, Tunnel, TunnelKind};
 pub use stream::{BoxStream, LenientEof, Stream};
 pub use tls::rustls_backend::RustlsSession;
 pub use tls::{

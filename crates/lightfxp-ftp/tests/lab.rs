@@ -796,3 +796,111 @@ async fn tls_system_roots_do_not_trust_the_lab() {
         "must be refused"
     );
 }
+
+/// Whether each of a run of data connections resumed the control
+/// connection's TLS session.
+async fn resumptions(server: &Server, port: u16, version: TlsVersion) -> Vec<bool> {
+    let policy = lab_trust(version, version);
+    let tls = Arc::new(RustlsSession::new(server.host, &policy).unwrap());
+    let security = Security::Explicit {
+        tls,
+        mechanism: AuthMechanism::Tls,
+    };
+    let transcript = Arc::new(Transcript::default());
+    let mut session = Session::connect(
+        server.host,
+        port,
+        security,
+        SessionOptions::default(),
+        transcript.clone(),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{}:{port}: {error}. Is the lab up?", server.name));
+    session
+        .login(server.user, server.password, None)
+        .await
+        .unwrap();
+    session.negotiate().await.unwrap();
+
+    let context = |what: &str, error: &FtpError| -> ! {
+        panic!(
+            "{}:{port} {version:?}, {what}: {error}\n{}",
+            server.name,
+            transcript.text()
+        )
+    };
+    let name = unique_name("reuse");
+    let content = payload(50_000);
+    let mut resumed = Vec::new();
+    let mut note = |session: &Session| {
+        resumed.push(session.last_data_tls().is_some_and(|info| info.resumed));
+    };
+    if let Err(error) = session.store(&name, 0, &mut content.as_slice()).await {
+        context("the upload", &error);
+    }
+    note(&session);
+    for round in 0..4 {
+        if let Err(error) = session.list(None).await {
+            context(&format!("listing {round}"), &error);
+        }
+        note(&session);
+        let mut received = Vec::new();
+        if let Err(error) = session.retrieve(&name, 0, &mut received).await {
+            context(&format!("download {round}"), &error);
+        }
+        assert!(
+            received == content,
+            "{}: download {round} differs",
+            server.name
+        );
+        note(&session);
+    }
+    session.delete(&name).await.unwrap();
+    resumed
+}
+
+/// vsftpd and ProFTPD, as they ship, refuse a data connection that does not
+/// resume the control connection's TLS session. The lab's main listeners
+/// have that turned off because FXP needs it off; port 2121 of each has it
+/// on. Nine data connections in a row must all be let through: the ninth
+/// as much as the first.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn servers_that_insist_on_tls_session_reuse_are_satisfied_every_time() {
+    for server in [&PROFTPD, &VSFTPD] {
+        for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
+            let resumed = resumptions(server, 2121, version).await;
+            println!("REUSE {:<9} strict {version:?}: {resumed:?}", server.name);
+            assert_eq!(resumed, [true; 9], "{} {version:?}", server.name);
+        }
+    }
+}
+
+/// The same on the ordinary listeners, where nothing insists: recorded for
+/// the lab notes. glftpd lets the first few data connections go without
+/// resuming and resumes from then on; Pure-FTPd never resumes.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn how_often_data_connections_resume_where_nothing_insists() {
+    for server in [&GL1, &PROFTPD, &PUREFTPD, &VSFTPD] {
+        for version in [TlsVersion::Tls13, TlsVersion::Tls12] {
+            let resumed = resumptions(server, server.port, version).await;
+            println!("REUSE {:<9} {version:?}: {resumed:?}", server.name);
+            match server.name {
+                // These resume every time, asked to or not.
+                "proftpd" | "vsftpd" => {
+                    assert_eq!(resumed, [true; 9], "{} {version:?}", server.name);
+                }
+                // glftpd settles into resuming after the first few.
+                "gl1" => assert_eq!(
+                    resumed.last(),
+                    Some(&true),
+                    "{} {version:?}: {resumed:?}",
+                    server.name
+                ),
+                // Pure-FTPd does not resume at all, and does not mind.
+                _ => {}
+            }
+        }
+    }
+}

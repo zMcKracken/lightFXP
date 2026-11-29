@@ -945,3 +945,31 @@ Observed with LightFXP's own engine, through `cargo xtask lab test`.
   folder the site already has, so the rest of the release need not be tried.
 - **`MFMT` on ProFTPD** sets the date, and `MDTM` reads the same value back.
 
+## 7. Proxies and TLS session reuse (2026-11-30)
+
+**The `proxy` service** (10.213.77.71) runs five proxies, all real software:
+
+| Port | What | Software | Observed |
+|---|---|---|---|
+| 1080 | SOCKS 4, 4a, 5, no authentication | OpenSSH `ssh -D` | Resolves names itself. When it cannot reach the target it closes the connection without a SOCKS reply. No `BIND`. |
+| 1081 | SOCKS 5, user name and password | microsocks | Refuses clients that do not offer the password method, and wrong passwords. No `BIND`. |
+| 8888 | HTTP `CONNECT`, open | tinyproxy | Any port. |
+| 8889 | HTTP `CONNECT`, Basic authentication | tinyproxy | Wrong or missing credentials get `401 Unauthorized`, not the `407` the standard gives a proxy. |
+| 2121 | FTP proxy | proxy-suite ftp-proxy | `USER user@host:port` (FlashFXP's type 12). Rewrites `PASV` replies to its own address and relays the data. |
+
+FTPS works inside all four tunnels. It cannot work through the FTP proxy, which has to read the dialogue.
+
+**TLS session reuse.** vsftpd (`require_ssl_reuse=YES`, its default) and ProFTPD (without
+`NoSessionReuseRequired`, its default) refuse a data connection that does not resume the control
+connection's TLS session. The main listeners have that off because FXP needs it off; port **2121**
+of each now has it on. Nine data connections in a row are accepted on both, with TLS 1.3 and 1.2.
+
+Where nothing insists, what happens over nine data connections (uploads, listings, downloads):
+
+| Server | TLS 1.3 | TLS 1.2 |
+|---|---|---|
+| ProFTPD | all resumed | all resumed |
+| vsftpd | all resumed | all resumed |
+| glftpd | the first four not resumed, then all | the first two not resumed, then all |
+| Pure-FTPd | none resumed | not recorded |
+

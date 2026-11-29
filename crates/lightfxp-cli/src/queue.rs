@@ -77,11 +77,12 @@ fn spec_for(
             .ok_or_else(|| {
                 format!("the queue names the site `{name}` ({key}): say where it is with --site {key}=ADDRESS")
             })?;
+        let secret = |name: &str| vault.and_then(|vault| vault.get(name)).map(str::to_owned);
         let credentials = Credentials {
             user: None,
-            password: vault
-                .and_then(|vault| vault.get(&entry.password_key()))
-                .map(str::to_owned),
+            password: secret(&entry.password_key()),
+            proxy_password: ConnectionSpec::proxy_profile(settings, &entry.proxy)
+                .and_then(|name| secret(&format!("proxy/{name}"))),
         };
         let options = book.options_for(&settings.site, entry);
         ConnectionSpec::from_site(entry, options, settings, credentials, &[]).map_err(|error| {

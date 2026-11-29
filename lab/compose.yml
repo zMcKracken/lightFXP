@@ -130,6 +130,19 @@ services:
     healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/22"] }
     networks: { lab: { ipv4_address: 10.213.77.61 } }
 
+  # Proxies, all in one container: 1080 SOCKS 4/4a/5 (OpenSSH -D, no authentication), 1081 SOCKS 5 with
+  # tester/tester (microsocks), 8888 HTTP CONNECT (tinyproxy), 8889 HTTP CONNECT with Basic tester/tester,
+  # 2121 FTP proxy with "USER user@host:port" (proxy-suite ftp-proxy; passive data ports 50800-50849).
+  proxy:
+    build: { context: ./deb, args: { PKGS: "openssh-server openssh-client microsocks tinyproxy ftp-proxy" } }
+    image: lfxplab-proxy:deb13
+    hostname: proxy
+    volumes: *mounts
+    command: ["/lab/conf/proxy-start.sh"]
+    stop_grace_period: 2s
+    healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/1080 && >/dev/tcp/127.0.0.1/1081 && >/dev/tcp/127.0.0.1/8888 && >/dev/tcp/127.0.0.1/8889 && >/dev/tcp/127.0.0.1/2121"] }
+    networks: { lab: { ipv4_address: 10.213.77.71 } }
+
   # One-off test client inside the lab network (python3, openssh-client, curl):
   #   docker compose run --rm client python3 /lab/tools/smoke.py
   #   docker compose run --rm client python3 /lab/tools/fxp.py gl1 gl2 sscn-act

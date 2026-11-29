@@ -13,15 +13,15 @@ use std::time::Duration;
 
 use lightfxp_config::choices::{
     BufferSize, CharacterEncoding, ConnectionType, DataMode, ListCommand, LoginType,
-    PassiveAddress, Pret, TimeZone, TlsFloor,
+    PassiveAddress, Pret, ProxyChoice, TimeZone, TlsFloor,
 };
 use lightfxp_config::settings::Connection;
 use lightfxp_config::{Scheme, Settings, Site, SiteEntry, SiteOptions};
 use lightfxp_ftp::{
-    AuthMechanism, DataMode as SessionDataMode, ListMethod, PassiveAddress as SessionPassive,
-    Pret as SessionPret, SessionOptions, UploadResume,
+    AuthMechanism, DataMode as SessionDataMode, FtpProxy, FtpProxyKind, ListMethod,
+    PassiveAddress as SessionPassive, Pret as SessionPret, SessionOptions, UploadResume,
 };
-use lightfxp_net::{Fingerprint, TlsVersion, TrustPolicy};
+use lightfxp_net::{Fingerprint, TlsVersion, TrustPolicy, Tunnel, TunnelKind};
 
 /// How a control connection is protected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,12 @@ pub enum SpecError {
     /// which only the legacy backend provides.
     #[error("this site needs the legacy TLS backend, which is not available in this version")]
     LegacyTls,
+    /// The site, or the preferences, name a proxy profile that does not exist.
+    #[error("there is no proxy profile called `{0}`")]
+    NoSuchProxy(String),
+    /// The proxy profile says to ask for its password, and none was given.
+    #[error("the proxy `{0}` needs a password")]
+    NoProxyPassword(String),
 }
 
 /// Everything needed to connect to a site.
@@ -82,8 +88,11 @@ pub struct ConnectionSpec {
     pub retries: u32,
     /// The pause before going through the addresses again.
     pub retry_delay: Duration,
-    /// The options of the FTP session.
+    /// The options of the FTP session. A proxy that carries any connection
+    /// (SOCKS, HTTP) is among them.
     pub session: SessionOptions,
+    /// An FTP proxy to connect to instead, and tell where to go.
+    pub ftp_proxy: Option<FtpProxy>,
     /// How far east of UTC the site's clock is, in minutes: what turns the
     /// dates of its listings into moments in time.
     pub zone_minutes: i32,
@@ -112,6 +121,8 @@ pub struct Credentials {
     pub user: Option<String>,
     /// The password: from the vault, or typed.
     pub password: Option<String>,
+    /// The password of the proxy the site goes through: from the vault, or typed.
+    pub proxy_password: Option<String>,
 }
 
 impl ConnectionSpec {
@@ -164,7 +175,74 @@ impl ConnectionSpec {
                 spec.password = credentials.password.ok_or(SpecError::NoPassword)?;
             }
         }
-        Ok(spec)
+        spec.through(
+            settings,
+            &entry.proxy,
+            credentials.proxy_password.as_deref(),
+        )
+    }
+
+    /// The name of the proxy profile a site's choice comes down to, if any.
+    #[must_use]
+    pub fn proxy_profile<'a>(settings: &'a Settings, choice: &'a ProxyChoice) -> Option<&'a str> {
+        let name = match choice {
+            ProxyChoice::None => return None,
+            ProxyChoice::Global => settings.proxies.default_profile.as_str(),
+            ProxyChoice::Named(name) => name.as_str(),
+        };
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Routes the connection through the proxy a site's choice comes down
+    /// to: the one it names, the default one, or none.
+    pub fn through(
+        mut self,
+        settings: &Settings,
+        choice: &ProxyChoice,
+        password: Option<&str>,
+    ) -> Result<Self, SpecError> {
+        self.session.proxy = None;
+        self.ftp_proxy = None;
+        let Some(name) = Self::proxy_profile(settings, choice) else {
+            return Ok(self);
+        };
+        let profile = settings
+            .proxies
+            .profiles
+            .iter()
+            .find(|profile| profile.name == name)
+            .ok_or_else(|| SpecError::NoSuchProxy(name.to_owned()))?;
+        if profile.prompt_for_password && password.is_none() {
+            return Err(SpecError::NoProxyPassword(name.to_owned()));
+        }
+        let password = password.unwrap_or_default().to_owned();
+        let tunnel = |kind| Tunnel {
+            kind,
+            host: profile.host.clone(),
+            port: profile.port,
+            user: profile.user.clone(),
+            password: password.clone(),
+        };
+        // FlashFXP's numbering: 0 none, 1 to 4 carry any connection, 5 to 15 speak FTP.
+        match profile.kind {
+            0 => {}
+            1 => self.session.proxy = Some(tunnel(TunnelKind::Socks4)),
+            2 => self.session.proxy = Some(tunnel(TunnelKind::Socks4a)),
+            3 => self.session.proxy = Some(tunnel(TunnelKind::Socks5)),
+            4 => self.session.proxy = Some(tunnel(TunnelKind::Http)),
+            number => {
+                let kind = FtpProxyKind::from_number(number)
+                    .ok_or_else(|| SpecError::NoSuchProxy(format!("{name} (type {number})")))?;
+                self.ftp_proxy = Some(FtpProxy {
+                    kind,
+                    host: profile.host.clone(),
+                    port: profile.port,
+                    user: profile.user.clone(),
+                    password,
+                });
+            }
+        }
+        Ok(self)
     }
 
     /// The parts that do not depend on credentials.
@@ -230,6 +308,7 @@ impl ConnectionSpec {
                 TimeZone::Auto => 0,
                 TimeZone::OffsetMinutes(minutes) => i32::from(minutes),
             },
+            ftp_proxy: None,
             endpoints,
             options,
         }
@@ -340,6 +419,7 @@ mod tests {
         Credentials {
             user: None,
             password: Some(text.to_owned()),
+            ..Credentials::default()
         }
     }
 
@@ -452,6 +532,7 @@ mod tests {
         let typed = Credentials {
             user: Some("typed".to_owned()),
             password: Some("pw".to_owned()),
+            ..Credentials::default()
         };
         assert_eq!(build(&entry, typed.clone()), pair("typed", "pw"));
         entry.user = "stored".to_owned();
@@ -869,5 +950,182 @@ mod tests {
             SessionOptions::default().data_idle_timeout,
             "off: the session's own patience"
         );
+    }
+
+    // ---- Proxies ------------------------------------------------------------
+
+    fn with_profiles() -> Settings {
+        use lightfxp_config::settings::Proxy;
+        let mut settings = Settings::new();
+        for kind in 0..=15u8 {
+            settings.proxies.profiles.push(Proxy {
+                name: format!("type-{kind}"),
+                kind,
+                host: "proxy.example.org".to_owned(),
+                port: 1080,
+                user: "fw".to_owned(),
+                prompt_for_password: false,
+            });
+        }
+        settings.proxies.profiles.push(Proxy {
+            name: "asks".to_owned(),
+            kind: 3,
+            host: "proxy.example.org".to_owned(),
+            port: 1080,
+            user: "fw".to_owned(),
+            prompt_for_password: true,
+        });
+        settings
+    }
+
+    fn via(
+        settings: &Settings,
+        choice: ProxyChoice,
+        proxy_password: Option<&str>,
+    ) -> Result<ConnectionSpec, SpecError> {
+        let mut entry = entry();
+        entry.proxy = choice;
+        let credentials = Credentials {
+            password: Some("secret".to_owned()),
+            proxy_password: proxy_password.map(str::to_owned),
+            ..Credentials::default()
+        };
+        ConnectionSpec::from_site(&entry, SiteOptions::default(), settings, credentials, &[])
+    }
+
+    #[test]
+    fn every_proxy_type_of_flashfxp_becomes_the_right_kind_of_proxy() {
+        let settings = with_profiles();
+        let named = |kind: u8| {
+            via(
+                &settings,
+                ProxyChoice::Named(format!("type-{kind}")),
+                Some("fwpass"),
+            )
+            .unwrap()
+        };
+
+        let direct = named(0);
+        assert!(direct.session.proxy.is_none() && direct.ftp_proxy.is_none());
+
+        for (number, kind) in [
+            (1, TunnelKind::Socks4),
+            (2, TunnelKind::Socks4a),
+            (3, TunnelKind::Socks5),
+            (4, TunnelKind::Http),
+        ] {
+            let spec = named(number);
+            let tunnel = spec
+                .session
+                .proxy
+                .unwrap_or_else(|| panic!("type {number} carries any connection"));
+            assert_eq!(tunnel.kind, kind);
+            assert_eq!(
+                (tunnel.host.as_str(), tunnel.port),
+                ("proxy.example.org", 1080)
+            );
+            assert_eq!(
+                (tunnel.user.as_str(), tunnel.password.as_str()),
+                ("fw", "fwpass")
+            );
+            assert!(spec.ftp_proxy.is_none());
+        }
+        for number in 5..=15u8 {
+            let spec = named(number);
+            let proxy = spec
+                .ftp_proxy
+                .unwrap_or_else(|| panic!("type {number} speaks FTP"));
+            assert_eq!(proxy.kind.number(), number);
+            assert_eq!(
+                (proxy.user.as_str(), proxy.password.as_str()),
+                ("fw", "fwpass")
+            );
+            assert!(spec.session.proxy.is_none());
+        }
+    }
+
+    #[test]
+    fn a_site_uses_the_default_proxy_its_own_or_none() {
+        let mut settings = with_profiles();
+        let kind = |spec: ConnectionSpec| spec.session.proxy.map(|tunnel| tunnel.kind);
+
+        // No default: "global" is a direct connection.
+        assert_eq!(
+            kind(via(&settings, ProxyChoice::Global, None).unwrap()),
+            None
+        );
+
+        settings.proxies.default_profile = "type-3".to_owned();
+        assert_eq!(
+            kind(via(&settings, ProxyChoice::Global, None).unwrap()),
+            Some(TunnelKind::Socks5)
+        );
+        assert_eq!(
+            kind(via(&settings, ProxyChoice::None, None).unwrap()),
+            None,
+            "the site says: no proxy"
+        );
+        assert_eq!(
+            kind(via(&settings, ProxyChoice::Named("type-4".to_owned()), None).unwrap()),
+            Some(TunnelKind::Http),
+            "the site's own choice wins over the default"
+        );
+        assert_eq!(
+            ConnectionSpec::proxy_profile(&settings, &ProxyChoice::Global),
+            Some("type-3")
+        );
+        assert_eq!(
+            ConnectionSpec::proxy_profile(&settings, &ProxyChoice::None),
+            None
+        );
+    }
+
+    #[test]
+    fn proxy_profiles_that_cannot_be_used_are_refused_not_ignored() {
+        let mut settings = with_profiles();
+        assert_eq!(
+            via(&settings, ProxyChoice::Named("gone".to_owned()), None).unwrap_err(),
+            SpecError::NoSuchProxy("gone".to_owned())
+        );
+        settings.proxies.default_profile = "also gone".to_owned();
+        assert_eq!(
+            via(&settings, ProxyChoice::Global, None).unwrap_err(),
+            SpecError::NoSuchProxy("also gone".to_owned()),
+            "a connection must not quietly go direct when a proxy was asked for"
+        );
+        settings.proxies.profiles[5].kind = 99;
+        assert!(matches!(
+            via(&settings, ProxyChoice::Named("type-5".to_owned()), None).unwrap_err(),
+            SpecError::NoSuchProxy(_)
+        ));
+
+        // "Prompt": without a password the connection is not attempted.
+        assert_eq!(
+            via(&settings, ProxyChoice::Named("asks".to_owned()), None).unwrap_err(),
+            SpecError::NoProxyPassword("asks".to_owned())
+        );
+        let asked = via(
+            &settings,
+            ProxyChoice::Named("asks".to_owned()),
+            Some("typed"),
+        )
+        .unwrap();
+        assert_eq!(asked.session.proxy.unwrap().password, "typed");
+        // A stored-password profile with nothing stored logs in with an empty one.
+        let empty = via(&settings, ProxyChoice::Named("type-3".to_owned()), None).unwrap();
+        assert_eq!(empty.session.proxy.unwrap().password, "");
+    }
+
+    #[test]
+    fn a_typed_address_can_be_routed_through_the_default_proxy() {
+        let mut settings = with_profiles();
+        settings.proxies.default_profile = "type-2".to_owned();
+        let site = Site::parse("ftp://u:p@host.example.org/").unwrap();
+        let spec = ConnectionSpec::from_address(&site, &settings, &[]);
+        assert!(spec.session.proxy.is_none(), "not until asked");
+        let spec = spec
+            .through(&settings, &ProxyChoice::Global, Some("fwpass"))
+            .unwrap();
+        assert_eq!(spec.session.proxy.unwrap().kind, TunnelKind::Socks4a);
     }
 }

@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, Align, Layout, RichText};
-use lightfxp_config::choices::{FileAction, LoginType, OnComplete};
+use lightfxp_config::choices::{FileAction, LoginType, OnComplete, ProxyChoice};
 use lightfxp_config::{Site, SiteEntry};
 use lightfxp_engine::service::{
     Event, ItemState, LogKind as EngineLogKind, PaneId, PaneSecurity, Request, TransferKind,
@@ -426,12 +426,23 @@ impl App {
                 // A password typed into the address must not stay on screen.
                 self.quick_connect = site.without_password();
                 self.remember_quick_connect(&site);
-                let spec =
-                    ConnectionSpec::from_address(&site, &self.profile.settings, &self.trusted);
-                self.send(Request::Connect {
-                    pane: self.active,
-                    spec: Box::new(spec),
-                });
+                // A typed address goes through the default proxy, like a site
+                // that leaves the choice to the preferences.
+                let settings = &self.profile.settings;
+                let choice = ProxyChoice::Global;
+                let proxy_password = self.proxy_password(&choice);
+                let spec = ConnectionSpec::from_address(&site, settings, &self.trusted).through(
+                    settings,
+                    &choice,
+                    proxy_password.as_deref(),
+                );
+                match spec {
+                    Ok(spec) => self.send(Request::Connect {
+                        pane: self.active,
+                        spec: Box::new(spec),
+                    }),
+                    Err(error) => self.notice = Some(error.to_string()),
+                }
             }
             Err(error) => {
                 self.notice = Some(self.i18n.t_with(
@@ -503,6 +514,7 @@ impl App {
         let credentials = Credentials {
             user: None,
             password,
+            ..Credentials::default()
         };
         self.connect_with(pane, &entry, credentials);
     }
@@ -518,7 +530,16 @@ impl App {
         });
     }
 
-    fn connect_with(&mut self, pane: PaneId, entry: &SiteEntry, credentials: Credentials) {
+    /// The stored password of the proxy a choice comes down to, if any.
+    fn proxy_password(&self, choice: &ProxyChoice) -> Option<String> {
+        let name = ConnectionSpec::proxy_profile(&self.profile.settings, choice)?;
+        self.profile.secret(&format!("proxy/{name}"))
+    }
+
+    fn connect_with(&mut self, pane: PaneId, entry: &SiteEntry, mut credentials: Credentials) {
+        if credentials.proxy_password.is_none() {
+            credentials.proxy_password = self.proxy_password(&entry.proxy);
+        }
         let options = self
             .profile
             .book
@@ -565,6 +586,7 @@ impl App {
         let credentials = Credentials {
             user: Some(user),
             password: Some(password),
+            ..Credentials::default()
         };
         self.connect_with(prompt.pane, &entry, credentials);
     }
