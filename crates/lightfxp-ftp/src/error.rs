@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use lightfxp_net::TlsError;
 use lightfxp_proto::{DataAddrError, LineError, Reply, ReplyError};
 
 /// What went wrong in an FTP session.
@@ -53,6 +54,10 @@ pub enum FtpError {
     /// The reply to `PASV` or `EPSV` could not be used.
     #[error("unusable passive mode reply: {0}")]
     DataAddress(#[from] DataAddrError),
+
+    /// A connection could not be secured with TLS.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
 
     /// Unencrypted bytes were waiting behind the reply that starts TLS. A
     /// well-behaved server sends nothing there; someone on the path may be

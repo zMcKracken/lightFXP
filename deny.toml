@@ -41,6 +41,12 @@ allow = [
 crate = "epaint_default_fonts"
 allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 
+# Mozilla's list of root certificates, used by the system certificate verifier.
+# It is data under a permissive data licence, accepted for this one crate.
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

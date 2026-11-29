@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use lightfxp_net::{BoxStream, Stream, TlsInfo, TlsSession};
 use lightfxp_proto::{
     Entry, Features, ListLine, ListingTime, MlsdLine, Reply, ServerKind, epsv_from_reply,
     parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
@@ -14,8 +15,53 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::command::Command;
-use crate::control::{ControlChannel, Observer, Stream};
+use crate::control::{ControlChannel, Observer};
 use crate::error::FtpError;
+
+/// How the session is protected.
+#[derive(Clone)]
+pub enum Security {
+    /// No encryption: everything, the password included, travels in the clear.
+    None,
+    /// Plain connection upgraded with `AUTH` before logging in.
+    Explicit {
+        /// The TLS state for this session.
+        tls: Arc<dyn TlsSession>,
+        /// The argument of the `AUTH` command.
+        mechanism: AuthMechanism,
+    },
+    /// TLS from the first byte, on a dedicated port (usually 990).
+    Implicit {
+        /// The TLS state for this session.
+        tls: Arc<dyn TlsSession>,
+    },
+}
+
+impl std::fmt::Debug for Security {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "None",
+            Self::Explicit {
+                mechanism: AuthMechanism::Tls,
+                ..
+            } => "Explicit(AUTH TLS)",
+            Self::Explicit {
+                mechanism: AuthMechanism::Ssl,
+                ..
+            } => "Explicit(AUTH SSL)",
+            Self::Implicit { .. } => "Implicit",
+        })
+    }
+}
+
+/// The argument of the `AUTH` command for explicit TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMechanism {
+    /// `AUTH TLS`, the standard form (RFC 4217).
+    Tls,
+    /// `AUTH SSL`, the older form some servers still expect.
+    Ssl,
+}
 
 /// Which address to connect to after `PASV`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +121,10 @@ pub enum TransferType {
 }
 
 /// Settings of a session. The defaults suit a modern server.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent per-site option"
+)]
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
     /// Time allowed for the TCP connection.
@@ -108,6 +158,13 @@ pub struct SessionOptions {
     pub server_kind: Option<ServerKind>,
     /// Largest directory listing accepted over a data connection, in bytes.
     pub max_listing_bytes: usize,
+    /// Time allowed for the server to close a data connection after an
+    /// upload, before the client closes it regardless.
+    pub data_close_timeout: Duration,
+    /// Encrypt directory listings (`PROT P`). Ignored without TLS.
+    pub protect_listings: bool,
+    /// Encrypt file transfers (`PROT P`). Ignored without TLS.
+    pub protect_transfers: bool,
 }
 
 impl Default for SessionOptions {
@@ -128,6 +185,9 @@ impl Default for SessionOptions {
             request_utf8: true,
             server_kind: None,
             max_listing_bytes: 64 * 1024 * 1024,
+            data_close_timeout: Duration::from_secs(10),
+            protect_listings: true,
+            protect_transfers: true,
         }
     }
 }
@@ -154,6 +214,12 @@ pub struct Session {
     features: Features,
     kind: ServerKind,
     transfer_type: Option<TransferType>,
+    tls: Option<Arc<dyn TlsSession>>,
+    control_tls: Option<TlsInfo>,
+    data_tls: Option<TlsInfo>,
+    buffer_size_sent: bool,
+    /// The current `PROT` level: `Some(true)` is `P`, `Some(false)` is `C`.
+    protection: Option<bool>,
 }
 
 impl Session {
@@ -161,6 +227,7 @@ impl Session {
     pub async fn connect(
         host: &str,
         port: u16,
+        security: Security,
         options: SessionOptions,
         observer: Arc<dyn Observer>,
     ) -> Result<Self, FtpError> {
@@ -178,7 +245,7 @@ impl Session {
             match tokio::time::timeout(limit, TcpStream::connect(address)).await {
                 Ok(Ok(stream)) => {
                     stream.set_nodelay(true)?;
-                    return Self::over(stream, address, options, observer).await;
+                    return Self::over(stream, address, security.clone(), options, observer).await;
                 }
                 Ok(Err(error)) => last_error = Some(FtpError::Io(error)),
                 Err(_) => last_error = Some(timed_out()),
@@ -200,9 +267,19 @@ impl Session {
     pub async fn over(
         stream: impl Stream + 'static,
         peer: SocketAddr,
+        security: Security,
         options: SessionOptions,
         observer: Arc<dyn Observer>,
     ) -> Result<Self, FtpError> {
+        let mut control_tls = None;
+        let mut stream: BoxStream = Box::new(stream);
+        if let Security::Implicit { tls } = &security {
+            let secured = tls.secure_control(stream).await?;
+            observer.note(&secured_note(&secured.info));
+            control_tls = Some(secured.info);
+            stream = secured.stream;
+        }
+
         let mut control = ControlChannel::new(stream, observer, options.reply_timeout);
         let mut greeting = control.read_reply().await?;
         // `120 Service ready in nnn minutes` may come first.
@@ -212,6 +289,30 @@ impl Session {
         if !greeting.is_positive_completion() {
             return Err(FtpError::rejected("connect", &greeting));
         }
+
+        if let Security::Explicit { tls, mechanism } = &security {
+            let argument = match mechanism {
+                AuthMechanism::Tls => "TLS",
+                AuthMechanism::Ssl => "SSL",
+            };
+            let command = Command::with_argument("AUTH", argument)?;
+            let reply = control.execute(&command).await?;
+            // 234 is the standard go-ahead; 334 was used by early drafts.
+            if !matches!(reply.code().get(), 234 | 334) {
+                return Err(FtpError::rejected(&command.display(), &reply));
+            }
+            // Nothing may have arrived in the clear behind that reply.
+            let (stream, observer, reply_timeout) = control.into_stream()?;
+            let secured = tls.secure_control(stream).await?;
+            observer.note(&secured_note(&secured.info));
+            control_tls = Some(secured.info);
+            control = ControlChannel::new(secured.stream, observer, reply_timeout);
+        }
+
+        let tls = match security {
+            Security::None => None,
+            Security::Explicit { tls, .. } | Security::Implicit { tls } => Some(tls),
+        };
         let kind = options.server_kind.unwrap_or(ServerKind::Unknown);
         Ok(Self {
             control,
@@ -222,7 +323,24 @@ impl Session {
             features: Features::default(),
             kind,
             transfer_type: None,
+            tls,
+            control_tls,
+            data_tls: None,
+            buffer_size_sent: false,
+            protection: None,
         })
+    }
+
+    /// What TLS negotiated on the control connection, if it is encrypted.
+    #[must_use]
+    pub fn control_tls(&self) -> Option<&TlsInfo> {
+        self.control_tls.as_ref()
+    }
+
+    /// What TLS negotiated on the most recent data connection, if it was encrypted.
+    #[must_use]
+    pub fn last_data_tls(&self) -> Option<&TlsInfo> {
+        self.data_tls.as_ref()
     }
 
     /// The server's greeting.
@@ -501,19 +619,17 @@ impl Session {
 
     async fn download_listing(&mut self, command: &Command) -> Result<Vec<u8>, FtpError> {
         self.set_type(TransferType::Ascii).await?;
-        let mut data = self.open_data(command).await?;
+        self.set_protection(self.options.protect_listings).await?;
+        let stream = self.open_data(command).await?;
         self.start_transfer(command).await?;
 
         let limit = self.options.max_listing_bytes;
+        let idle = self.options.data_idle_timeout;
         let mut listing = Vec::new();
-        let received = read_all(
-            &mut data,
-            &mut listing,
-            limit,
-            self.options.data_idle_timeout,
-        )
-        .await;
-        drop(data);
+        let received = match self.secure_data(stream).await {
+            Ok(mut data) => read_all(&mut data, &mut listing, limit, idle).await,
+            Err(error) => Err(error),
+        };
         self.finish_transfer(command, received).await?;
         Ok(listing)
     }
@@ -528,12 +644,16 @@ impl Session {
     ) -> Result<u64, FtpError> {
         let command = Command::with_argument("RETR", path)?;
         self.set_type(TransferType::Binary).await?;
-        let mut data = self.open_data(&command).await?;
+        self.set_protection(self.options.protect_transfers).await?;
+        let stream = self.open_data(&command).await?;
         self.restart_at(offset).await?;
         self.start_transfer(&command).await?;
 
-        let copied = copy(&mut data, sink, self.options.data_idle_timeout).await;
-        drop(data);
+        let idle = self.options.data_idle_timeout;
+        let copied = match self.secure_data(stream).await {
+            Ok(mut data) => copy(&mut data, sink, idle).await,
+            Err(error) => Err(error),
+        };
         self.finish_transfer(&command, copied).await
     }
 
@@ -547,19 +667,62 @@ impl Session {
     ) -> Result<u64, FtpError> {
         let command = Command::with_argument("STOR", path)?;
         self.set_type(TransferType::Binary).await?;
-        let mut data = self.open_data(&command).await?;
+        self.set_protection(self.options.protect_transfers).await?;
+        let stream = self.open_data(&command).await?;
         self.restart_at(offset).await?;
         self.start_transfer(&command).await?;
 
-        let mut copied = copy(source, &mut data, self.options.data_idle_timeout).await;
-        // Closing our side is what tells the server the file is complete.
-        if let Err(error) = data.shutdown().await
-            && copied.is_ok()
-        {
-            copied = Err(FtpError::Io(error));
-        }
-        drop(data);
+        let idle = self.options.data_idle_timeout;
+        let copied = match self.secure_data(stream).await {
+            Ok(mut data) => {
+                let copied = copy(source, &mut data, idle).await;
+                // Closing our side is what tells the server the file is
+                // complete; under TLS this also sends `close_notify`.
+                let closed = data.shutdown().await;
+                // Then wait for the server to close its side. Dropping the
+                // socket while unread bytes are pending (in TLS 1.3 the server
+                // sends session tickets we never asked for) makes the kernel
+                // send a reset, and the reset can destroy the tail of the
+                // file before the server has read it.
+                read_to_end(&mut data, self.options.data_close_timeout).await;
+                match (copied, closed) {
+                    (Ok(_), Err(error)) => Err(FtpError::Io(error)),
+                    (copied, _) => copied,
+                }
+            }
+            Err(error) => Err(error),
+        };
         self.finish_transfer(&command, copied).await
+    }
+
+    /// Makes the next data connection encrypted or not (`PROT P` / `PROT C`).
+    /// Does nothing on a session without TLS, or when the level is already set.
+    async fn set_protection(&mut self, private: bool) -> Result<(), FtpError> {
+        if self.tls.is_none() || self.protection == Some(private) {
+            return Ok(());
+        }
+        if !self.buffer_size_sent {
+            // RFC 4217 requires PBSZ before PROT; with TLS its value is always 0.
+            self.complete(&Command::with_argument("PBSZ", "0")?).await?;
+            self.buffer_size_sent = true;
+        }
+        let level = if private { "P" } else { "C" };
+        self.complete(&Command::with_argument("PROT", level)?)
+            .await?;
+        self.protection = Some(private);
+        Ok(())
+    }
+
+    /// Runs the TLS handshake on a data connection when the protection level asks for it.
+    async fn secure_data(&mut self, stream: TcpStream) -> Result<BoxStream, FtpError> {
+        if let (Some(tls), Some(true)) = (&self.tls, self.protection) {
+            let secured = tls.secure_data(Box::new(stream)).await?;
+            self.data_tls = Some(secured.info);
+            Ok(secured.stream)
+        } else {
+            self.data_tls = None;
+            Ok(Box::new(stream))
+        }
     }
 
     async fn restart_at(&mut self, offset: u64) -> Result<(), FtpError> {
@@ -677,6 +840,18 @@ impl std::fmt::Debug for Session {
     }
 }
 
+fn secured_note(info: &TlsInfo) -> String {
+    let how = if info.resumed {
+        ", session resumed"
+    } else {
+        ""
+    };
+    format!(
+        "Connection secured with {} ({}{how}).",
+        info.protocol, info.cipher
+    )
+}
+
 fn add_list_line(listing: &mut Listing, line: &[u8]) {
     match parse_list_line(line) {
         ListLine::Entry(entry) if entry.is_dot_entry() => {}
@@ -754,6 +929,14 @@ async fn copy(
             .map_err(|_| stalled())??;
         total += read as u64;
     }
+}
+
+/// Discards whatever the peer still sends, until it closes or `limit` passes.
+async fn read_to_end(from: &mut (impl AsyncRead + Unpin), limit: Duration) {
+    let mut scratch = [0u8; 1024];
+    let drained = async { while matches!(from.read(&mut scratch).await, Ok(read) if read > 0) {} };
+    // Giving up is fine: the reply on the control connection decides the outcome.
+    let _ = tokio::time::timeout(limit, drained).await;
 }
 
 /// Reads a whole data connection into memory, up to `limit` bytes.

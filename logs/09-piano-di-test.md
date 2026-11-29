@@ -108,4 +108,5 @@ Nessun test gira su GitLab (D12). I container si accendono solo per il tempo dei
 | Sessione FTP contro il laboratorio | 12 test (`cargo xtask lab test`) contro glftpd, ProFTPD, Pure-FTPd, vsftpd e DrFTPD veri, in chiaro: riconoscimento del server, scelta automatica del listato, i tre metodi di listato forzati (compreso il rifiuto di `MLSD` dove manca), upload, `SIZE`, download, ripresa, `MDTM`, rifiuti, `PRET` e dati su host diverso con DrFTPD, XDUPE e rifiuto dei duplicati su glftpd |
 | Laboratorio | Prove di riferimento con un client indipendente: 26 endpoint e 198 celle FXP |
 | Interfaccia | Traduzioni coerenti nelle sei lingue, controllo di accessibilità, cinque immagini |
-| Ancora nulla | TLS, modalità attiva, FXP, proxy, coda, regole, SFTP |
+| TLS contro il laboratorio | 20 test: per ciascuno dei cinque server TLS esplicito 1.3, esplicito 1.2 e implicito dove esiste, con upload, listato e download cifrati; `AUTH SSL`; controllo cifrato con dati in chiaro; listati cifrati con trasferimenti in chiaro; certificato sconosciuto rifiutato, poi accettato per impronta, impronta sbagliata rifiutata; le radici di sistema non bastano per una CA privata |
+| Ancora nulla | Modalità attiva, FXP, proxy, coda, regole, SFTP, TLS legacy |

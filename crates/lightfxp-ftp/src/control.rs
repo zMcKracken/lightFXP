@@ -5,20 +5,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use lightfxp_net::{BoxStream, Stream};
 use lightfxp_proto::{LineBuffer, Reply, ReplyParser};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::command::Command;
 use crate::error::FtpError;
-
-/// Anything a control or data connection can run over: a TCP socket, a TLS
-/// stream, a proxy tunnel, or an in-memory pipe in tests.
-pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
-
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
-
-/// A boxed [`Stream`].
-pub type BoxStream = Box<dyn Stream>;
 
 /// Receives everything said on a control connection.
 ///

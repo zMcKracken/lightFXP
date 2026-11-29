@@ -81,6 +81,8 @@ Un FXP protetto è quindi possibile solo se almeno uno dei due server è glftpd,
 
 Quando il server che **invia** fa da client TLS e chi riceve è ProFTPD, vsftpd o DrFTPD, il mittente risponde `226` (tutto bene) ma il destinatario risponde `426` e il file arriva troncato, per esempio 294.912 byte su 300.000. Succede con glftpd nella configurazione originale e con ProFTPD verso vsftpd. Non succede se glftpd ha `SSL_CLEAN_SHUTDOWN 1`, né nell'orientamento opposto.
 
+La causa è stata individuata quando LightFXP stesso ha mostrato il difetto nei propri upload in TLS 1.3: chi invia chiudeva il socket senza aver letto i "ticket di sessione" che il destinatario spedisce dopo la negoziazione. Chiudere un socket con dati non letti produce un reset invece di una chiusura ordinata, e il reset distrugge i dati che il destinatario non ha ancora letto. È lo stesso meccanismo a cui si riferisce l'opzione `SSL_CLEAN_SHUTDOWN` di glftpd. LightFXP, dopo aver inviato tutto, legge fino alla chiusura dell'altro lato prima di chiudere.
+
 Da qui tre regole:
 
 1. **Il ruolo di client TLS va al server che riceve**, ogni volta che quel server lo consente: `SSCN ON` al destinatario, oppure `CPSV` al destinatario se è il lato passivo. In tutte le prove questo orientamento non ha mai troncato.
@@ -130,7 +132,7 @@ Le tabelle complete, cella per cella, sono in `lab/NOTES.md` al paragrafo 4.4. Q
 
 ## Rischi
 
-1. **rustls non è ancora entrato in nessuna prova.** Tutto è stato guidato da Python con OpenSSL. Restano da verificare la ripresa della sessione con i ticket di TLS 1.3 sul canale dati, come la pretendono ProFTPD e vsftpd, e l'errore esatto che rustls restituisce contro la porta 2121 di `legacy`.
+1. **rustls è stato provato contro i cinque server** (TLS esplicito 1.2 e 1.3, implicito, `AUTH SSL`): tutto passa, e la sessione di controllo viene ripresa sul canale dati proprio dove serve, su ProFTPD e vsftpd. Restano da provare un'istanza che imponga il riuso e l'errore esatto che rustls restituisce contro la porta 2121 di `legacy`.
 2. **glftpd dipende da un solo sito e non ha sorgenti pubblici.** Una nuova versione può cambiare comportamento senza preavviso, come ha fatto la 2.17 con l'FXP verso indirizzi privati. L'impronta è fissata; a ogni aggiornamento si rieseguono le prove.
 3. **DrFTPD è una beta di una settimana fa**, compilata dai sorgenti perché l'immagine pubblica non è scaricabile. Un rifiuto di `SSCN ON` è rimasto senza spiegazione. Il master va in crash se riceve una connessione mentre il suo script di avvio sta ancora registrando le maschere IP: il laboratorio lo dichiara pronto solo a inizializzazione conclusa.
 4. **La causa del troncamento non è stata analizzata** oltre al fatto che lo spegnimento TLS bidirezionale lo evita. Non è stato provato se TLS 1.2 ne sia immune.

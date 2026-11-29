@@ -591,7 +591,8 @@ Each cell is "destination passive / source passive". `OK` = both 226 and size ma
    - glftpd with `SSL_CLEAN_SHUTDOWN 1` as sender is clean against every receiver.
 3. The opposite orientation never truncated in this lab: **sender = TLS server, receiver = TLS client** was OK in every cell where it was possible.
 4. Rule a client can apply: put the TLS-client role on the **receiving** server when that server supports SSCN (send it `SSCN ON`) or is the passive end and supports CPSV. Only fall back to client role on the sender when the receiver has neither, and then verify size.
-5. Cause of the truncation is not established beyond "fixed by bidirectional TLS shutdown on the glftpd side"; glftpd's changelog links it to TLS 1.3 and OpenSSL issue 7948. Whether TLS 1.2 avoids it was not tested `[?]`. For ProFTPD → vsftpd no fix was tried `[?]`.
+5. **Cause, established later with LightFXP's own client (2026-11-29).** The same `426` and short file appeared on plain client uploads over TLS 1.3 to ProFTPD, vsftpd and DrFTPD, and went away when the client, after sending `close_notify`, kept reading until the server closed instead of dropping the socket. In TLS 1.3 the receiver sends session tickets after the handshake; a sender that never reads them closes a socket with unread data, the kernel answers with RST instead of FIN, and the RST discards what the receiver has not yet read. That is what glftpd's `SSL_CLEAN_SHUTDOWN 1` avoids, and why TLS 1.2 uploads were unaffected. The original note follows.
+   Cause of the truncation is not established beyond "fixed by bidirectional TLS shutdown on the glftpd side"; glftpd's changelog links it to TLS 1.3 and OpenSSL issue 7948. Whether TLS 1.2 avoids it was not tested `[?]`. For ProFTPD → vsftpd no fix was tried `[?]`.
 
 ### 4.5 DrFTPD in the matrix (expectations written before the final check; observed cells are in section 10)
 

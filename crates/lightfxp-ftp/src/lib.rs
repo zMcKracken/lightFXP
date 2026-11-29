@@ -13,9 +13,10 @@ pub mod error;
 pub mod session;
 
 pub use command::Command;
-pub use control::{BoxStream, ControlChannel, Observer, Silent, Stream};
+pub use control::{ControlChannel, Observer, Silent};
 pub use error::FtpError;
+pub use lightfxp_net::{BoxStream, Stream};
 pub use session::{
-    ExtendedPassive, ListMethod, Listing, PassiveAddress, Pret, Session, SessionOptions,
-    TransferType,
+    AuthMechanism, ExtendedPassive, ListMethod, Listing, PassiveAddress, Pret, Security, Session,
+    SessionOptions, TransferType,
 };

@@ -1,3 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Connection layer: DNS, proxies, TLS backends, ident, rate limiting.
+//!
+//! Everything a session needs to reach a server and protect the connection,
+//! independent of the protocol spoken over it.
+
+pub mod stream;
+pub mod tls;
+
+pub use stream::{BoxStream, LenientEof, Stream};
+pub use tls::rustls_backend::RustlsSession;
+pub use tls::{
+    Fingerprint, Secured, TlsError, TlsFuture, TlsInfo, TlsSession, TlsVersion, TrustPolicy,
+    certificates_from_pem,
+};

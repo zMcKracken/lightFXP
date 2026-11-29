@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use lightfxp_ftp::{FtpError, ListMethod, Observer, Session, SessionOptions};
+use lightfxp_ftp::{FtpError, ListMethod, Observer, Security, Session, SessionOptions};
 use lightfxp_proto::{EntryKind, Reply};
 use tokio::net::TcpListener;
 
@@ -61,9 +61,15 @@ impl Transcript {
 
 async fn session(address: SocketAddr, options: SessionOptions) -> (Session, Arc<Transcript>) {
     let transcript = Arc::new(Transcript::default());
-    let mut session = Session::connect("127.0.0.1", address.port(), options, transcript.clone())
-        .await
-        .unwrap();
+    let mut session = Session::connect(
+        "127.0.0.1",
+        address.port(),
+        Security::None,
+        options,
+        transcript.clone(),
+    )
+    .await
+    .unwrap();
     session
         .login("tester", "not-a-real-password", None)
         .await
