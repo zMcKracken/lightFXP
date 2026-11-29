@@ -1,0 +1,183 @@
+# 06 — Roadmap
+
+Le fasi sono in ordine di dipendenza. Ogni fase ha un criterio "fatto quando" verificabile: non si passa alla successiva finché non è soddisfatto. La taglia (S, M, L, XL) indica il peso relativo, non una durata.
+
+La prima versione utilizzabile da riga di comando arriva alla fine della fase 5 (FXP tra due glftpd). La prima versione utilizzabile con interfaccia arriva alla fine della fase 10.
+
+## Riepilogo
+
+| Fase | Titolo | Taglia | Dipende da |
+|------|--------|--------|------------|
+| 0 | Fondamenta del repository | S | — |
+| 1 | Laboratorio Docker | M | 0 |
+| 2 | Protocollo puro e parser | M | 0 |
+| 3 | Sessione FTP in chiaro e CLI | L | 1, 2 |
+| 4 | FTPS | L | 3 |
+| 5 | FXP e compatibilità glftpd | XL | 4 |
+| 6 | Impostazioni, siti, vault | M | 3 |
+| 7 | Motore: coda e regole | L | 5, 6 |
+| 8 | Rete avanzata e TLS legacy | L | 4, 6 |
+| 9 | SFTP e relay | M | 7 |
+| 10 | GUI: base | XL | 7 |
+| 11 | GUI: tutte le opzioni e gli strumenti | XL | 8, 9, 10 |
+| 12 | Import da FlashFXP | L | 6, 11 |
+| 13 | Rilascio 1.0 | M | 11, 12 |
+
+Le fasi 6, 8 e 9 possono procedere in parallelo alla linea principale 3 → 4 → 5 → 7 → 10.
+
+---
+
+## Fase 0 — Fondamenta del repository
+
+- Workspace Cargo con i crate vuoti elencati in 02, edition 2024, lint comuni, `forbid(unsafe_code)`.
+- `LICENSE` (GPL-3.0-or-later), intestazioni SPDX, `README`, `CONTRIBUTING`, `SECURITY.md`.
+- `deny.toml` con l'elenco delle licenze ammesse; `rustfmt.toml`; `clippy` senza avvisi.
+- CI: formattazione, clippy, test su Linux, Windows, macOS; `cargo-deny` e `cargo-audit`.
+- `xtask` con i primi comandi.
+- Struttura `locales/` con le sei lingue e il controllo delle chiavi mancanti.
+
+**Fatto quando:** un commit vuoto passa la CI su tre sistemi operativi e `cargo deny check` è verde.
+
+## Fase 1 — Laboratorio Docker
+
+Dettagli in 05.
+
+- `lab/compose.yaml` con due istanze glftpd, più ProFTPD, Pure-FTPd, vsftpd, un server SFTP OpenSSH e, se la ricerca lo conferma fattibile, drftpd e un server FTPS volutamente legacy.
+- Autorità di certificazione di prova e certificati generati da `xtask lab certs`.
+- Utenti, cartelle e file di prova creati in modo non interattivo e ripetibile.
+- Rete con indirizzi fissi e intervalli di porte passive che non si sovrappongono.
+- `xtask lab up | down | reset | status` e controlli di salute.
+- Script di riferimento indipendente da LightFXP che esegue un FXP tra le due istanze glftpd con un client esistente o con comandi raw: serve a dimostrare che il laboratorio funziona prima di dare la colpa al nostro codice.
+
+**Fatto quando:** `xtask lab up` porta tutti i servizi in stato sano da zero, e lo script di riferimento completa un FXP in chiaro e uno protetto da TLS tra le due istanze glftpd.
+
+## Fase 2 — Protocollo puro e parser
+
+- Parser delle risposte, costruttore dei comandi, `FEAT`, `227`/`229`, `PORT`/`EPRT`.
+- Parser dei listati: Unix, `MLSD`, DOS/IIS, EPLF, `STAT -l`, con rilevamento automatico.
+- XDUPE.
+- Rilevamento del profilo server e tabella delle eccezioni.
+- Raccolta di campioni reali catturati dal laboratorio come snapshot.
+- Bersagli di fuzzing per ogni parser.
+
+**Fatto quando:** gli snapshot coprono ogni server del laboratorio, i test a proprietà passano, e un'ora di fuzzing per bersaglio non produce panic.
+
+## Fase 3 — Sessione FTP in chiaro e CLI
+
+- Connessione, login, `SYST`/`FEAT`/`CLNT`/`OPTS UTF8`, cambio cartella.
+- Listato con `LIST`, `STAT -l`, `MLSD`.
+- Canale dati `PASV`, `EPSV`, `PORT`, `EPRT`.
+- Download, upload, accodamento, ripresa con `REST`, ASCII/binario, `ABOR`.
+- Creazione, rinomina, cancellazione, `SITE CHMOD`, comandi raw.
+- Date dei file (`MDTM`, `MFMT`), `SIZE`.
+- Timeout e anti-idle.
+- Log del dialogo con password mascherate.
+- CLI: `lightfxp ls | get | put | rm | mkdir | raw` con sito indicato per URL.
+
+**Fatto quando:** la suite d'integrazione passa contro `libunftp` e contro ogni server FTP del laboratorio in chiaro, compresa la ripresa di un file interrotto a metà in entrambe le direzioni.
+
+## Fase 4 — FTPS
+
+- Astrazione `TlsBackend` e implementazione rustls.
+- TLS esplicito (`AUTH TLS`, `AUTH SSL`) e implicito; `PBSZ`, `PROT P`/`PROT C`; opzioni "listato sicuro" e "trasferimento sicuro" indipendenti; `CCC`.
+- Riuso della sessione TLS sul canale dati, con TLS 1.2 e con TLS 1.3.
+- Verifica dei certificati: store di sistema e store proprio con conferma al primo uso e impronta.
+- Certificati client, se FlashFXP li prevede (da confermare nell'inventario).
+
+**Fatto quando:** listati e trasferimenti protetti passano contro ogni server del laboratorio, compresi quelli configurati per pretendere il riuso della sessione; un certificato che cambia blocca la connessione.
+
+## Fase 5 — FXP e compatibilità glftpd
+
+- Orchestratore FXP come descritto in 02: scelta del lato passivo, metodo alternativo, ripresa, `PRET`.
+- FXP protetto con `SSCN` e con `CPSV`; ripieghi configurabili.
+- Gestione degli errori dei due canali di controllo in parallelo, `ABOR` su entrambi.
+- Specifiche glftpd: `STAT -l` come listato predefinito, XDUPE, chiusura delle sessioni fantasma, `IDNT`, messaggi dello zipscript nel log, comandi `SITE` d'uso comune.
+- CLI: `lightfxp fxp sorgente destinazione`.
+- Esecuzione dell'intera matrice FXP di 05.
+
+**Fatto quando:** la matrice FXP di 05 dà per ogni cella il risultato atteso; un FXP da 1 GB tra due glftpd protetto da TLS termina con dimensione e checksum corretti; un FXP interrotto riprende.
+
+## Fase 6 — Impostazioni, siti, vault
+
+- Modello tipizzato delle impostazioni a tre livelli (globale, gruppo, sito) con ereditarietà.
+- `settings.toml`, `sites.toml`, `commands.toml`; versione dello schema e migrazioni.
+- Vault con Argon2id e XChaCha20-Poly1305; sblocco dal keyring di sistema; cambio della master password.
+- Modalità portabile.
+- Mappa completa opzione FlashFXP → chiave LightFXP, generata dall'inventario 04, con test che segnala le opzioni non ancora mappate.
+
+**Fatto quando:** ogni opzione dell'inventario 04 marcata "in ambito" ha una chiave, un valore predefinito e un test di lettura e scrittura; il vault supera i test con vettori noti e non lascia segreti nei log.
+
+## Fase 7 — Motore: coda e regole
+
+- Coda con tutti i tipi di elemento, espansione delle cartelle, riordino, pausa, ripetizione, salvataggio e caricamento, ripristino dopo un crash.
+- Tabella "file esistente" per download, upload e FXP.
+- Skiplist, lista di priorità, trasferimento selettivo, filtri.
+- Tentativi e riconnessione; sessioni multiple per sito; trasferimenti simultanei.
+- Limiti di banda.
+- Azioni a fine coda.
+- Bus degli eventi; CLI `lightfxp queue run file`.
+
+**Fatto quando:** una coda mista (download, upload, FXP) con cartelle annidate e regole diverse termina correttamente nel laboratorio, sopravvive all'uccisione del processo a metà e riprende senza duplicare né perdere file.
+
+## Fase 8 — Rete avanzata e TLS legacy
+
+- Proxy SOCKS4, SOCKS4a, SOCKS5, HTTP CONNECT, varianti di proxy FTP; proxy anche per il canale dati.
+- Server IDENT.
+- Bouncer con più indirizzi.
+- MODE Z.
+- IPv6 completo.
+- Modalità attiva dietro NAT: IP esterno, intervallo di porte.
+- Backend OpenSSL per i siti legacy, con verifica preliminare di quale versione di OpenSSL supporta ancora TLS 1.0/1.1.
+
+**Fatto quando:** ogni tipo di proxy funziona nel laboratorio per controllo e dati; il sito legacy del laboratorio si collega solo con il backend OpenSSL attivato e viene rifiutato con un errore chiaro dal backend predefinito.
+
+## Fase 9 — SFTP e relay
+
+- Sessione SFTP con tutti i metodi di autenticazione, store delle chiavi host, gestione delle chiavi.
+- Implementazione di `RemoteFs` per SFTP con ripresa.
+- Relay tra qualunque coppia di sessioni.
+- Algoritmi SSH deboli attivabili per sito.
+
+**Fatto quando:** la suite dei trasferimenti passa anche su SFTP; un relay SFTP → glftpd e uno glftpd → SFTP terminano con checksum corretto; una chiave host che cambia blocca la connessione.
+
+## Fase 10 — GUI: base
+
+- Guscio dell'applicazione: runtime in thread separato, canali comandi ed eventi.
+- Pannelli file con tabelle virtualizzate, ordinamento, selezione, navigazione, menu contestuale, trascinamento tra pannelli.
+- Site Manager di base e connessione rapida.
+- Coda e log di stato.
+- Dialoghi di conferma, di "file esistente", di certificato e di chiave host.
+- Sei lingue, tema chiaro e scuro, scorciatoie di FlashFXP.
+- Prototipo per scegliere tra `egui_tiles` ed `egui_dock`.
+
+**Fatto quando:** dall'interfaccia si crea un sito, ci si collega a due glftpd del laboratorio, si mette in coda una cartella e la si trasferisce in FXP, vedendo log e avanzamento; una cartella con centomila voci scorre senza scatti; l'interfaccia resta reattiva durante i trasferimenti.
+
+## Fase 11 — GUI: tutte le opzioni e gli strumenti
+
+- Site Manager completo e impostazioni complete: ogni opzione dell'inventario 04 è raggiungibile dall'interfaccia, con ricerca.
+- Comandi personalizzati con variabili, comandi raw, segnalibri.
+- Strumenti: ricerca sul server, confronto e sincronizzazione di cartelle, navigazione sincronizzata, pianificatore, SFV e checksum, spazio occupato, modifica di file remoti, monitor degli appunti, statistiche per sito.
+- Evidenziazione dei file, filtri, colonne configurabili.
+- Test dell'interfaccia con `egui_kittest`.
+
+**Fatto quando:** il test di copertura dichiara zero opzioni "in ambito" non esposte nell'interfaccia; le sei lingue non hanno chiavi mancanti.
+
+## Fase 12 — Import da FlashFXP
+
+Dettagli in 07.
+
+- Procurare i file campione.
+- Analisi dei formati; `flashfxp.ini`, `Sites.dat` con e senza master password, code `.fqf`, comandi personalizzati, skiplist.
+- Procedura guidata di import con anteprima e rapporto di ciò che non è stato convertito.
+
+**Fatto quando:** un'installazione FlashFXP di prova con siti, password, code e comandi noti viene importata e il risultato coincide voce per voce con i valori attesi.
+
+## Fase 13 — Rilascio 1.0
+
+- Pacchetti per i tre sistemi con `cargo-dist`; firma su Windows, notarizzazione su macOS; AppImage, Flatpak, AUR.
+- Aggiornamento automatico.
+- Manuale utente e guida "da FlashFXP a LightFXP".
+- Revisione di sicurezza del codice e delle dipendenze.
+- Lista di controllo manuale eseguita sui tre sistemi.
+
+**Fatto quando:** gli installer firmati si installano e si avviano su macchine pulite dei tre sistemi, e la lista di controllo è completa.
