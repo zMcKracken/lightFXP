@@ -16,6 +16,7 @@ Chi riprende il lavoro dopo una pausa legge, nell'ordine: lo stato in cima a [06
 | [06-roadmap.md](06-roadmap.md) | Le 14 fasi con il criterio di completamento di ciascuna, e lo stato attuale |
 | [07-import-flashfxp.md](07-import-flashfxp.md) | Come si importano siti, password, code e comandi da un'installazione FlashFXP |
 | [08-domande-aperte.md](08-domande-aperte.md) | Decisioni ancora da prendere, scelte tecniche rinviate, rischi |
+| [09-piano-di-test.md](09-piano-di-test.md) | Come si provano tutte le opzioni e le loro combinazioni, e come si misura la copertura |
 | [screenshots/](screenshots/) | Immagini del prototipo dell'interfaccia |
 
 Fuori da questa cartella: [`lab/NOTES.md`](../lab/NOTES.md) contiene le note complete della ricerca sui server (in inglese), [`lab/README.md`](../lab/README.md) le istruzioni del laboratorio.

@@ -59,7 +59,7 @@ pub fn parse_mlsd_line(line: &[u8]) -> MlsdLine {
                 Type::SelfOrParent => return MlsdLine::SelfOrParent,
             },
             b"size" => entry.size = parse_u64(value),
-            b"modify" => entry.modified = parse_time_value(value),
+            b"modify" => entry.modified = parse_timestamp(value),
             b"unix.mode" => entry.mode = parse_octal_mode(value),
             b"unix.owner" | b"unix.ownername" => entry.owner = Some(value.to_vec()),
             b"unix.group" | b"unix.groupname" => entry.group = Some(value.to_vec()),
@@ -102,8 +102,10 @@ fn parse_type(value: &[u8]) -> Type {
     }
 }
 
-/// `YYYYMMDDHHMMSS` with an optional fraction, always UTC.
-fn parse_time_value(value: &[u8]) -> Option<ListingTime> {
+/// Reads a `YYYYMMDDHHMMSS` time with an optional fraction, as used by the
+/// `modify` fact and by the reply to `MDTM`. Such times are always UTC.
+#[must_use]
+pub fn parse_timestamp(value: &[u8]) -> Option<ListingTime> {
     let digits = match value.iter().position(|&byte| byte == b'.') {
         Some(dot) => value.get(..dot)?,
         None => value,

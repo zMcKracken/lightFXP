@@ -1,3 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Asynchronous FTP/FTPS session.
+//!
+//! A [`Session`] owns one control connection and opens data connections as
+//! transfers need them. Everything said on the control connection is reported
+//! to an [`Observer`], which is how the interface shows the dialogue with the
+//! server.
+
+pub mod command;
+pub mod control;
+pub mod error;
+pub mod session;
+
+pub use command::Command;
+pub use control::{BoxStream, ControlChannel, Observer, Silent, Stream};
+pub use error::FtpError;
+pub use session::{
+    ExtendedPassive, ListMethod, Listing, PassiveAddress, Pret, Session, SessionOptions,
+    TransferType,
+};

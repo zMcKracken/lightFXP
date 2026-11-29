@@ -1,0 +1,835 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! An FTP session: one control connection and the data connections it opens.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use lightfxp_proto::{
+    Entry, Features, ListLine, ListingTime, MlsdLine, Reply, ServerKind, epsv_from_reply,
+    parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::command::Command;
+use crate::control::{ControlChannel, Observer, Stream};
+use crate::error::FtpError;
+
+/// Which address to connect to after `PASV`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassiveAddress {
+    /// Use the address in the reply, unless it is unroutable (private,
+    /// loopback, unspecified) while the server itself is not: then the server
+    /// is behind NAT and announced its internal address, so use the address
+    /// of the control connection.
+    Auto,
+    /// Always use the address of the control connection.
+    ControlHost,
+    /// Always use the address in the reply.
+    AsSent,
+}
+
+/// When to use `EPSV` instead of `PASV`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtendedPassive {
+    /// `EPSV` on IPv6 control connections, `PASV` on IPv4 ones.
+    Auto,
+    /// Always `EPSV`.
+    Always,
+}
+
+/// When to announce a transfer with `PRET`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pret {
+    /// When the server lists `PRET` in `FEAT` or is known to require it.
+    Auto,
+    /// Always.
+    Always,
+    /// Never.
+    Never,
+}
+
+/// How directories are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListMethod {
+    /// `STAT -l` where that is the server's natural listing, else `MLSD` when
+    /// announced, else `LIST`.
+    Auto,
+    /// `LIST` over a data connection.
+    List,
+    /// `MLSD` over a data connection.
+    Mlsd,
+    /// `STAT -l` over the control connection: no data connection at all.
+    StatL,
+}
+
+/// The representation type of a transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferType {
+    /// `TYPE A`.
+    Ascii,
+    /// `TYPE I`.
+    Binary,
+}
+
+/// Settings of a session. The defaults suit a modern server.
+#[derive(Debug, Clone)]
+pub struct SessionOptions {
+    /// Time allowed for the TCP connection.
+    pub connect_timeout: Duration,
+    /// Time allowed for a reply to an ordinary command.
+    pub reply_timeout: Duration,
+    /// Time allowed for a data connection to open.
+    pub data_connect_timeout: Duration,
+    /// Longest pause tolerated in the middle of a transfer.
+    pub data_idle_timeout: Duration,
+    /// Time allowed for the reply that ends a transfer, after the data has
+    /// been sent or received. Must exceed the server's own timeouts.
+    pub transfer_end_timeout: Duration,
+    /// Address used for passive data connections.
+    pub passive_address: PassiveAddress,
+    /// `EPSV` or `PASV`.
+    pub extended_passive: ExtendedPassive,
+    /// Use of `PRET`.
+    pub pret: Pret,
+    /// Listing method.
+    pub list_method: ListMethod,
+    /// Flags passed to `LIST` and `STAT`, without the path. Empty for none.
+    pub list_flags: String,
+    /// Send `FEAT`. Turn off for servers that hang or disconnect on it.
+    pub use_feat: bool,
+    /// Name sent with `CLNT` when the server accepts it.
+    pub client_name: Option<String>,
+    /// Send `OPTS UTF8 ON` when the server announces UTF8.
+    pub request_utf8: bool,
+    /// Skip detection and treat the server as this kind.
+    pub server_kind: Option<ServerKind>,
+    /// Largest directory listing accepted over a data connection, in bytes.
+    pub max_listing_bytes: usize,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(30),
+            reply_timeout: Duration::from_secs(30),
+            data_connect_timeout: Duration::from_secs(30),
+            data_idle_timeout: Duration::from_secs(60),
+            transfer_end_timeout: Duration::from_secs(60),
+            passive_address: PassiveAddress::Auto,
+            extended_passive: ExtendedPassive::Auto,
+            pret: Pret::Auto,
+            list_method: ListMethod::Auto,
+            list_flags: "-al".to_owned(),
+            use_feat: true,
+            client_name: Some(concat!("LightFXP ", env!("CARGO_PKG_VERSION")).to_owned()),
+            request_utf8: true,
+            server_kind: None,
+            max_listing_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+/// The contents of a directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// The entries, without `.` and `..`.
+    pub entries: Vec<Entry>,
+    /// Lines the parser could not read. A listing with many of these should
+    /// be shown raw rather than trusted.
+    pub unrecognised: Vec<Vec<u8>>,
+    /// The method that produced it.
+    pub method: ListMethod,
+}
+
+/// An established FTP session.
+pub struct Session {
+    control: ControlChannel,
+    peer: SocketAddr,
+    options: SessionOptions,
+    greeting: Reply,
+    system: Option<Reply>,
+    features: Features,
+    kind: ServerKind,
+    transfer_type: Option<TransferType>,
+}
+
+impl Session {
+    /// Connects to `host:port` and reads the server's greeting.
+    pub async fn connect(
+        host: &str,
+        port: u16,
+        options: SessionOptions,
+        observer: Arc<dyn Observer>,
+    ) -> Result<Self, FtpError> {
+        let limit = options.connect_timeout;
+        let timed_out = || FtpError::Timeout {
+            doing: "connecting",
+            after: limit,
+        };
+        let addresses = tokio::time::timeout(limit, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| timed_out())??;
+
+        let mut last_error = None;
+        for address in addresses {
+            match tokio::time::timeout(limit, TcpStream::connect(address)).await {
+                Ok(Ok(stream)) => {
+                    stream.set_nodelay(true)?;
+                    return Self::over(stream, address, options, observer).await;
+                }
+                Ok(Err(error)) => last_error = Some(FtpError::Io(error)),
+                Err(_) => last_error = Some(timed_out()),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            FtpError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the host name has no address",
+            ))
+        }))
+    }
+
+    /// Starts a session over an already connected stream and reads the greeting.
+    ///
+    /// `peer` is the server's address: it decides between `PASV` and `EPSV`
+    /// and is where passive data connections go when the server's own answer
+    /// cannot be used.
+    pub async fn over(
+        stream: impl Stream + 'static,
+        peer: SocketAddr,
+        options: SessionOptions,
+        observer: Arc<dyn Observer>,
+    ) -> Result<Self, FtpError> {
+        let mut control = ControlChannel::new(stream, observer, options.reply_timeout);
+        let mut greeting = control.read_reply().await?;
+        // `120 Service ready in nnn minutes` may come first.
+        while greeting.is_positive_preliminary() {
+            greeting = control.read_reply().await?;
+        }
+        if !greeting.is_positive_completion() {
+            return Err(FtpError::rejected("connect", &greeting));
+        }
+        let kind = options.server_kind.unwrap_or(ServerKind::Unknown);
+        Ok(Self {
+            control,
+            peer,
+            options,
+            greeting,
+            system: None,
+            features: Features::default(),
+            kind,
+            transfer_type: None,
+        })
+    }
+
+    /// The server's greeting.
+    #[must_use]
+    pub fn greeting(&self) -> &Reply {
+        &self.greeting
+    }
+
+    /// What the server announced in `FEAT`. Empty before [`Self::negotiate`].
+    #[must_use]
+    pub fn features(&self) -> &Features {
+        &self.features
+    }
+
+    /// The server software, as detected or as forced in the options.
+    #[must_use]
+    pub fn server_kind(&self) -> ServerKind {
+        self.kind
+    }
+
+    /// The server's address.
+    #[must_use]
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
+    }
+
+    /// Logs in. `account` is sent only if the server asks for it.
+    pub async fn login(
+        &mut self,
+        user: &str,
+        password: &str,
+        account: Option<&str>,
+    ) -> Result<Reply, FtpError> {
+        let mut command = Command::with_argument("USER", user)?;
+        let mut reply = self.control.execute(&command).await?;
+        if reply.code() == 331 {
+            command = Command::secret("PASS", password)?;
+            reply = self.control.execute(&command).await?;
+        }
+        if reply.code() == 332 {
+            let Some(account) = account else {
+                return Err(FtpError::rejected(&command.display(), &reply));
+            };
+            command = Command::secret("ACCT", account)?;
+            reply = self.control.execute(&command).await?;
+        }
+        if reply.is_positive_completion() {
+            Ok(reply)
+        } else {
+            Err(FtpError::rejected(&command.display(), &reply))
+        }
+    }
+
+    /// Learns what the server is and can do: `SYST`, `FEAT`, then `CLNT` and
+    /// `OPTS UTF8 ON` where they apply. Call after logging in; none of the
+    /// commands is allowed to fail the session.
+    pub async fn negotiate(&mut self) -> Result<(), FtpError> {
+        let system = self.control.execute(&Command::new("SYST")).await?;
+        self.system = system.is_positive_completion().then_some(system);
+
+        if self.options.use_feat {
+            let reply = self.control.execute(&Command::new("FEAT")).await?;
+            self.features = Features::from_reply(&reply);
+        }
+        if self.options.server_kind.is_none() {
+            self.kind =
+                ServerKind::detect(Some(&self.greeting), self.system.as_ref(), &self.features);
+        }
+
+        if self.features.clnt()
+            && let Some(name) = self.options.client_name.clone()
+        {
+            self.control
+                .execute(&Command::with_argument("CLNT", name)?)
+                .await?;
+        }
+        if self.options.request_utf8 && self.features.utf8() {
+            // Some servers list UTF8 and still refuse this; nothing depends on the answer.
+            self.control
+                .execute(&Command::with_argument("OPTS", "UTF8 ON")?)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Sends a command typed by the user and returns whatever the server
+    /// answers, positive or not.
+    pub async fn raw(&mut self, line: impl AsRef<[u8]>) -> Result<Reply, FtpError> {
+        let command = Command::raw(line)?;
+        // A raw `TYPE` changes what the session believes about the transfer type.
+        if command.verb().eq_ignore_ascii_case("TYPE") {
+            self.transfer_type = None;
+        }
+        self.control.execute(&command).await
+    }
+
+    /// Sends a command and requires a `2yz` reply.
+    async fn complete(&mut self, command: &Command) -> Result<Reply, FtpError> {
+        let reply = self.control.execute(command).await?;
+        if reply.is_positive_completion() {
+            Ok(reply)
+        } else {
+            Err(FtpError::rejected(&command.display(), &reply))
+        }
+    }
+
+    /// The current directory.
+    pub async fn pwd(&mut self) -> Result<Vec<u8>, FtpError> {
+        let command = Command::new("PWD");
+        let reply = self.complete(&command).await?;
+        quoted_path(reply.last_line()).ok_or_else(|| FtpError::rejected("PWD", &reply))
+    }
+
+    /// Changes directory.
+    pub async fn cwd(&mut self, path: impl AsRef<[u8]>) -> Result<(), FtpError> {
+        self.complete(&Command::with_argument("CWD", path)?)
+            .await
+            .map(drop)
+    }
+
+    /// Changes to the parent directory.
+    pub async fn cdup(&mut self) -> Result<(), FtpError> {
+        self.complete(&Command::new("CDUP")).await.map(drop)
+    }
+
+    /// Creates a directory.
+    pub async fn mkdir(&mut self, path: impl AsRef<[u8]>) -> Result<(), FtpError> {
+        self.complete(&Command::with_argument("MKD", path)?)
+            .await
+            .map(drop)
+    }
+
+    /// Removes an empty directory.
+    pub async fn rmdir(&mut self, path: impl AsRef<[u8]>) -> Result<(), FtpError> {
+        self.complete(&Command::with_argument("RMD", path)?)
+            .await
+            .map(drop)
+    }
+
+    /// Deletes a file.
+    pub async fn delete(&mut self, path: impl AsRef<[u8]>) -> Result<(), FtpError> {
+        self.complete(&Command::with_argument("DELE", path)?)
+            .await
+            .map(drop)
+    }
+
+    /// Renames or moves a file or directory.
+    pub async fn rename(
+        &mut self,
+        from: impl AsRef<[u8]>,
+        to: impl AsRef<[u8]>,
+    ) -> Result<(), FtpError> {
+        let rnfr = Command::with_argument("RNFR", from)?;
+        let reply = self.control.execute(&rnfr).await?;
+        if !reply.is_positive_intermediate() {
+            return Err(FtpError::rejected(&rnfr.display(), &reply));
+        }
+        self.complete(&Command::with_argument("RNTO", to)?)
+            .await
+            .map(drop)
+    }
+
+    /// The size of a file in bytes.
+    pub async fn size(&mut self, path: impl AsRef<[u8]>) -> Result<u64, FtpError> {
+        let command = Command::with_argument("SIZE", path)?;
+        let reply = self.complete(&command).await?;
+        // `213 4096`, or `213 4096 bytes` from a few servers.
+        reply
+            .last_line()
+            .split(u8::is_ascii_whitespace)
+            .find(|token| !token.is_empty())
+            .and_then(|token| std::str::from_utf8(token).ok())
+            .and_then(|token| token.parse().ok())
+            .ok_or_else(|| FtpError::rejected(&command.display(), &reply))
+    }
+
+    /// The modification time of a file, in UTC.
+    pub async fn modification_time(
+        &mut self,
+        path: impl AsRef<[u8]>,
+    ) -> Result<ListingTime, FtpError> {
+        let command = Command::with_argument("MDTM", path)?;
+        let reply = self.complete(&command).await?;
+        parse_timestamp(reply.last_line().trim_ascii())
+            .ok_or_else(|| FtpError::rejected(&command.display(), &reply))
+    }
+
+    /// Sends `NOOP`.
+    pub async fn noop(&mut self) -> Result<(), FtpError> {
+        self.complete(&Command::new("NOOP")).await.map(drop)
+    }
+
+    /// Says goodbye. The session cannot be used afterwards.
+    pub async fn quit(mut self) -> Result<(), FtpError> {
+        self.control.execute(&Command::new("QUIT")).await.map(drop)
+    }
+
+    /// Sets the transfer type, skipping the command when it is already set.
+    pub async fn set_type(&mut self, transfer_type: TransferType) -> Result<(), FtpError> {
+        if self.transfer_type == Some(transfer_type) {
+            return Ok(());
+        }
+        let letter = match transfer_type {
+            TransferType::Ascii => "A",
+            TransferType::Binary => "I",
+        };
+        self.complete(&Command::with_argument("TYPE", letter)?)
+            .await?;
+        self.transfer_type = Some(transfer_type);
+        Ok(())
+    }
+
+    /// Lists a directory: the current one when `path` is `None`.
+    pub async fn list(&mut self, path: Option<&[u8]>) -> Result<Listing, FtpError> {
+        let method = match self.options.list_method {
+            ListMethod::Auto if self.kind.prefers_stat_listing() => ListMethod::StatL,
+            ListMethod::Auto if self.features.mlsd() => ListMethod::Mlsd,
+            ListMethod::Auto => ListMethod::List,
+            chosen => chosen,
+        };
+
+        let mut listing = Listing {
+            entries: Vec::new(),
+            unrecognised: Vec::new(),
+            method,
+        };
+        match method {
+            ListMethod::StatL => {
+                let command = Command::with_argument("STAT", self.list_argument(path))?;
+                let reply = self.complete(&command).await?;
+                for line in reply.body_lines() {
+                    add_list_line(&mut listing, line);
+                }
+            }
+            ListMethod::Mlsd => {
+                let command = match path {
+                    Some(path) => Command::with_argument("MLSD", path)?,
+                    None => Command::new("MLSD"),
+                };
+                let data = self.download_listing(&command).await?;
+                for line in lines(&data) {
+                    match parse_mlsd_line(line) {
+                        MlsdLine::Entry(entry) => listing.entries.push(entry),
+                        MlsdLine::SelfOrParent => {}
+                        MlsdLine::Unrecognised => listing.unrecognised.push(line.to_vec()),
+                    }
+                }
+            }
+            ListMethod::List | ListMethod::Auto => {
+                let argument = self.list_argument(path);
+                let command = if argument.is_empty() {
+                    Command::new("LIST")
+                } else {
+                    Command::with_argument("LIST", argument)?
+                };
+                let data = self.download_listing(&command).await?;
+                for line in lines(&data) {
+                    add_list_line(&mut listing, line);
+                }
+            }
+        }
+        Ok(listing)
+    }
+
+    /// The flags and the path of a `LIST` or `STAT` command, joined.
+    fn list_argument(&self, path: Option<&[u8]>) -> Vec<u8> {
+        let mut argument = self.options.list_flags.clone().into_bytes();
+        if let Some(path) = path {
+            if !argument.is_empty() {
+                argument.push(b' ');
+            }
+            argument.extend_from_slice(path);
+        }
+        argument
+    }
+
+    async fn download_listing(&mut self, command: &Command) -> Result<Vec<u8>, FtpError> {
+        self.set_type(TransferType::Ascii).await?;
+        let mut data = self.open_data(command).await?;
+        self.start_transfer(command).await?;
+
+        let limit = self.options.max_listing_bytes;
+        let mut listing = Vec::new();
+        let received = read_all(
+            &mut data,
+            &mut listing,
+            limit,
+            self.options.data_idle_timeout,
+        )
+        .await;
+        drop(data);
+        self.finish_transfer(command, received).await?;
+        Ok(listing)
+    }
+
+    /// Downloads a file into `sink`, starting at `offset`. Returns the number
+    /// of bytes received.
+    pub async fn retrieve(
+        &mut self,
+        path: impl AsRef<[u8]>,
+        offset: u64,
+        sink: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<u64, FtpError> {
+        let command = Command::with_argument("RETR", path)?;
+        self.set_type(TransferType::Binary).await?;
+        let mut data = self.open_data(&command).await?;
+        self.restart_at(offset).await?;
+        self.start_transfer(&command).await?;
+
+        let copied = copy(&mut data, sink, self.options.data_idle_timeout).await;
+        drop(data);
+        self.finish_transfer(&command, copied).await
+    }
+
+    /// Uploads `source` to a file, starting at `offset` in the remote file.
+    /// Returns the number of bytes sent.
+    pub async fn store(
+        &mut self,
+        path: impl AsRef<[u8]>,
+        offset: u64,
+        source: &mut (impl AsyncRead + Unpin),
+    ) -> Result<u64, FtpError> {
+        let command = Command::with_argument("STOR", path)?;
+        self.set_type(TransferType::Binary).await?;
+        let mut data = self.open_data(&command).await?;
+        self.restart_at(offset).await?;
+        self.start_transfer(&command).await?;
+
+        let mut copied = copy(source, &mut data, self.options.data_idle_timeout).await;
+        // Closing our side is what tells the server the file is complete.
+        if let Err(error) = data.shutdown().await
+            && copied.is_ok()
+        {
+            copied = Err(FtpError::Io(error));
+        }
+        drop(data);
+        self.finish_transfer(&command, copied).await
+    }
+
+    async fn restart_at(&mut self, offset: u64) -> Result<(), FtpError> {
+        if offset == 0 {
+            return Ok(());
+        }
+        let command = Command::with_argument("REST", offset.to_string())?;
+        let reply = self.control.execute(&command).await?;
+        if reply.is_positive_intermediate() {
+            Ok(())
+        } else {
+            Err(FtpError::rejected(&command.display(), &reply))
+        }
+    }
+
+    /// Sends the transfer command and waits for the server to accept it.
+    async fn start_transfer(&mut self, command: &Command) -> Result<(), FtpError> {
+        let reply = self.control.execute(command).await?;
+        if reply.is_positive_preliminary() {
+            Ok(())
+        } else {
+            Err(FtpError::rejected(&command.display(), &reply))
+        }
+    }
+
+    /// Reads the reply that ends a transfer and combines it with the outcome
+    /// of the data connection.
+    ///
+    /// The reply is read even when the data connection failed, so that the
+    /// control connection stays in step; the data error is the one reported.
+    async fn finish_transfer<T>(
+        &mut self,
+        command: &Command,
+        data: Result<T, FtpError>,
+    ) -> Result<T, FtpError> {
+        let reply = self
+            .control
+            .read_reply_within(self.options.transfer_end_timeout)
+            .await;
+        let value = data?;
+        let reply = reply?;
+        if reply.is_positive_completion() {
+            Ok(value)
+        } else {
+            Err(FtpError::rejected(&command.display(), &reply))
+        }
+    }
+
+    /// Opens a passive data connection for the transfer that `command` will start.
+    async fn open_data(&mut self, command: &Command) -> Result<TcpStream, FtpError> {
+        let announce = match self.options.pret {
+            Pret::Always => true,
+            Pret::Never => false,
+            Pret::Auto => self.features.pret() || self.kind.requires_pret(),
+        };
+        if announce {
+            // The argument of PRET is the command line that will follow.
+            let mut line = command.to_wire();
+            line.truncate(line.len().saturating_sub(2));
+            self.complete(&Command::with_argument("PRET", line)?)
+                .await?;
+        }
+
+        let extended =
+            self.options.extended_passive == ExtendedPassive::Always || self.peer.is_ipv6();
+        let target = if extended {
+            let reply = self.complete(&Command::new("EPSV")).await?;
+            SocketAddr::new(self.peer.ip(), epsv_from_reply(&reply)?)
+        } else {
+            let reply = self.complete(&Command::new("PASV")).await?;
+            let announced = pasv_from_reply(&reply)?;
+            let host = self.passive_host(IpAddr::V4(*announced.ip()));
+            SocketAddr::new(host, announced.port())
+        };
+
+        let limit = self.options.data_connect_timeout;
+        let stream = tokio::time::timeout(limit, TcpStream::connect(target))
+            .await
+            .map_err(|_| FtpError::Timeout {
+                doing: "opening the data connection",
+                after: limit,
+            })??;
+        Ok(stream)
+    }
+
+    /// Applies the passive address policy to the address the server announced.
+    fn passive_host(&self, announced: IpAddr) -> IpAddr {
+        let control = self.peer.ip();
+        // In automatic mode the announced address is replaced when it cannot be
+        // right: `0.0.0.0` is never meant literally, and a private address
+        // announced by a public server is its address behind NAT.
+        let replace = match self.options.passive_address {
+            PassiveAddress::AsSent => false,
+            PassiveAddress::ControlHost => true,
+            PassiveAddress::Auto => {
+                announced.is_unspecified() || (is_unroutable(announced) && !is_unroutable(control))
+            }
+        };
+        let chosen = if replace { control } else { announced };
+        if chosen != announced {
+            self.control.observer().note(&format!(
+                "The server announced {announced} for the data connection; using {chosen} instead."
+            ));
+        }
+        chosen
+    }
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("peer", &self.peer)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+fn add_list_line(listing: &mut Listing, line: &[u8]) {
+    match parse_list_line(line) {
+        ListLine::Entry(entry) if entry.is_dot_entry() => {}
+        ListLine::Entry(entry) => listing.entries.push(entry),
+        ListLine::Ignored => {}
+        ListLine::Unrecognised => listing.unrecognised.push(line.to_vec()),
+    }
+}
+
+/// Splits listing data into lines, accepting both CR LF and bare LF.
+fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    data.split(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| !line.is_empty())
+}
+
+/// Extracts the path from a `257 "path" ...` reply, undoing the doubled quotes.
+fn quoted_path(text: &[u8]) -> Option<Vec<u8>> {
+    let start = text.iter().position(|&byte| byte == b'"')? + 1;
+    let mut path = Vec::new();
+    let mut rest = text.get(start..)?.iter().copied().peekable();
+    while let Some(byte) = rest.next() {
+        if byte != b'"' {
+            path.push(byte);
+        } else if rest.peek() == Some(&b'"') {
+            rest.next();
+            path.push(b'"');
+        } else {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Whether an address cannot be reached across the internet.
+fn is_unroutable(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+/// Copies until end of stream, failing if nothing moves for `idle`.
+async fn copy(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+    idle: Duration,
+) -> Result<u64, FtpError> {
+    let stalled = || FtpError::Timeout {
+        doing: "transferring data",
+        after: idle,
+    };
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = tokio::time::timeout(idle, from.read(&mut buffer))
+            .await
+            .map_err(|_| stalled())??;
+        if read == 0 {
+            tokio::time::timeout(idle, to.flush())
+                .await
+                .map_err(|_| stalled())??;
+            return Ok(total);
+        }
+        let chunk = buffer.get(..read).unwrap_or(&[]);
+        tokio::time::timeout(idle, to.write_all(chunk))
+            .await
+            .map_err(|_| stalled())??;
+        total += read as u64;
+    }
+}
+
+/// Reads a whole data connection into memory, up to `limit` bytes.
+async fn read_all(
+    from: &mut (impl AsyncRead + Unpin),
+    into: &mut Vec<u8>,
+    limit: usize,
+    idle: Duration,
+) -> Result<(), FtpError> {
+    let mut buffer = vec![0u8; 32 * 1024];
+    loop {
+        let read = tokio::time::timeout(idle, from.read(&mut buffer))
+            .await
+            .map_err(|_| FtpError::Timeout {
+                doing: "receiving the listing",
+                after: idle,
+            })??;
+        if read == 0 {
+            return Ok(());
+        }
+        if into.len() + read > limit {
+            return Err(FtpError::InvalidReply(format!(
+                "the directory listing exceeds {limit} bytes"
+            )));
+        }
+        into.extend_from_slice(buffer.get(..read).unwrap_or(&[]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoted_paths() {
+        assert_eq!(
+            quoted_path(b"\"/pub/incoming\" is current directory.").as_deref(),
+            Some(&b"/pub/incoming"[..])
+        );
+        assert_eq!(quoted_path(b"\"/\"").as_deref(), Some(&b"/"[..]));
+        assert_eq!(
+            quoted_path(b"\"/a \"\"quoted\"\" dir\" created").as_deref(),
+            Some(&b"/a \"quoted\" dir"[..])
+        );
+        assert_eq!(
+            quoted_path(b"\"\" is current directory").as_deref(),
+            Some(&b""[..])
+        );
+        assert_eq!(quoted_path(b"no quotes here"), None);
+        assert_eq!(quoted_path(b"\"unterminated"), None);
+    }
+
+    #[test]
+    fn listing_lines() {
+        let data = b"a\r\nb\nc\r\n\r\n";
+        assert_eq!(lines(data).collect::<Vec<_>>(), [b"a", b"b", b"c"]);
+        assert_eq!(lines(b"").count(), 0);
+    }
+
+    #[test]
+    fn unroutable_addresses() {
+        for text in [
+            "10.1.2.3",
+            "192.168.0.1",
+            "172.16.5.5",
+            "127.0.0.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert!(is_unroutable(text.parse().unwrap()), "{text}");
+        }
+        for text in ["8.8.8.8", "192.0.2.1", "2001:db8::1"] {
+            assert!(!is_unroutable(text.parse().unwrap()), "{text}");
+        }
+    }
+}

@@ -12,7 +12,6 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 | A4 | Firma del codice: si acquistano i certificati? | Fase 13 | Su Windows senza firma compare l'avviso di SmartScreen; su macOS senza notarizzazione l'app non si apre con un doppio clic. Costi indicativi: iscrizione annuale al programma sviluppatori Apple; per Windows un certificato o un servizio di firma, alcuni gratuiti per progetti open source. |
 | A5 | Aggiornamento automatico: attivo, facoltativo o assente? | Fase 13 | FlashFXP ha il "Live Update". Per un client che gestisce credenziali, un aggiornamento automatico è anche una superficie d'attacco: va firmato e deve potersi disattivare. |
 | A6 | Le estensioni rispetto a FlashFXP vanno tutte bene? | Fase 5 | Elencate in 04: `CPSV`, trasferimenti simultanei, relay senza file temporaneo, login `!utente`, `PRET` forzato, TLS 1.3, CLI. Sono spente di default dove cambiano il comportamento. |
-| A7 | L'interfaccia del prototipo va nella direzione giusta? | Prima di proseguire la fase 10 | Immagini in `logs/screenshots/`. È il momento più economico per cambiare disposizione, colori o densità. |
 
 ## Scelte tecniche ancora da fare
 

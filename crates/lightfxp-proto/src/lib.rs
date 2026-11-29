@@ -23,6 +23,7 @@ pub use feat::{Features, MlstFact};
 pub use line::{LineBuffer, LineError};
 pub use listing::{
     Entry, EntryKind, ListLine, ListingTime, MlsdLine, TimeOfDay, parse_list_line, parse_mlsd_line,
+    parse_timestamp,
 };
 pub use reply::{Reply, ReplyClass, ReplyCode, ReplyError, ReplyLimits, ReplyParser};
 pub use server::{ServerKind, SetModificationTime};

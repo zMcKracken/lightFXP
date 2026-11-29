@@ -16,7 +16,7 @@ mod dos;
 mod mlsd;
 mod unix;
 
-pub use mlsd::{MlsdLine, parse_mlsd_line};
+pub use mlsd::{MlsdLine, parse_mlsd_line, parse_timestamp};
 
 /// What kind of object a listing entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

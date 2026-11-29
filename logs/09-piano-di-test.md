@@ -1,0 +1,110 @@
+# 09 — Piano di test
+
+Regola decisa dall'utente (D16): **nei test si provano tutte le opzioni di FlashFXP e le loro combinazioni.** Questo documento dice come, e come si verifica che nessuna opzione resti fuori.
+
+## Principi
+
+1. **Ogni opzione dell'inventario (04) ha almeno un test che la esercita.** Non basta che l'opzione esista nella configurazione: un test deve cambiare il suo valore e osservare che il comportamento cambia come atteso.
+2. **Le opzioni che interagiscono si provano in combinazione**, non una per volta. Due opzioni interagiscono quando l'effetto dell'una dipende dall'altra: per esempio modalità dati, cifratura e metodo di listato.
+3. **Si prova contro server veri** ogni volta che il comportamento dipende dal server. Il laboratorio (05) esiste per questo.
+4. **Un test fallito blocca il commit.** `cargo xtask check` li esegue tutti, tranne quelli che richiedono i container, che hanno un comando dedicato.
+5. **La copertura si misura, non si dichiara.** Un registro elenca ogni opzione con i test che la coprono; un controllo fallisce se un'opzione "in ambito" non ne ha.
+
+## Come si evita l'esplosione delle combinazioni
+
+FlashFXP ha qualche centinaio di opzioni: provarle tutte contro tutte è impossibile e inutile, perché la maggior parte non si influenza. Si usano tre livelli.
+
+| Livello | Quando | Come |
+|---------|--------|------|
+| **Esaustivo** | Logica pura con poche variabili, dove ogni caso è economico | Si enumerano tutte le combinazioni in un ciclo. Esempio: le regole di trasferimento hanno 5 confronti di dimensione × 5 di data × 4 tipi × 5 azioni: 500 casi, tutti provati |
+| **A matrice** | Opzioni che interagiscono e dipendono dal server | Prodotto completo delle dimensioni, eseguito contro il laboratorio. Esempio: la matrice FXP |
+| **A coppie** | Molte opzioni che potrebbero interagire | Si genera un insieme di casi in cui ogni coppia di valori compare almeno una volta. Copre i difetti dovuti all'interazione di due opzioni con poche decine di casi invece di migliaia |
+
+Le opzioni puramente visive (colori, font, disposizione) si provano una per volta con le immagini di confronto dell'interfaccia.
+
+## Matrici
+
+### Connessione e trasferimento
+
+Ogni cella è: login, listato, upload, download, ripresa, verifica byte per byte.
+
+| Dimensione | Valori |
+|------------|--------|
+| Server | glftpd originale, glftpd con spegnimento TLS pulito, ProFTPD, Pure-FTPd, vsftpd, DrFTPD, legacy |
+| Tipo di connessione | FTP, TLS esplicito con `AUTH TLS`, TLS esplicito con `AUTH SSL`, TLS implicito |
+| Versione TLS | 1.3, 1.2, e 1.0/1.1 sul server legacy con il backend OpenSSL |
+| Modalità dati | Passiva (`PASV`), passiva estesa (`EPSV`), attiva (`PORT`), attiva estesa (`EPRT`) |
+| Comando di listato | Automatico, `LIST`, `MLSD`, `STAT -l` |
+| Listato cifrato | Sì, no |
+| Trasferimento cifrato | Sì, no |
+| Ripresa upload | `REST` + `STOR`, `APPE` |
+| Tipo di trasferimento | Binario, ASCII, automatico |
+| MODE Z | Spento, acceso |
+
+Le combinazioni impossibili (per esempio `MLSD` su glftpd, che non lo ha) non si saltano: si prova che LightFXP le rifiuti o ripieghi come deve.
+
+### FXP
+
+Prodotto completo, come la matrice osservata in 05.
+
+| Dimensione | Valori |
+|------------|--------|
+| Sorgente × destinazione | Tutte le coppie ordinate di server |
+| Protezione | In chiaro; controllo cifrato e dati in chiaro; `SSCN` sul mittente; `SSCN` sul destinatario; `CPSV` sul mittente; `CPSV` sul destinatario; `PROT P` senza nulla (deve fallire in modo pulito) |
+| Lato passivo | Sorgente, destinazione, e le due caselle di inversione per sito |
+| Metodo | Diretto, indiretto |
+| Ripresa | Da zero, da metà |
+| Esito atteso | Quello osservato in 05, cella per cella, compresi i casi di troncamento che LightFXP deve evitare o rilevare |
+
+### Proxy
+
+Ogni tipo (i sedici dell'inventario, 04 §8) × controllo e dati × con e senza autenticazione.
+
+### Regole di trasferimento, skiplist, filtri
+
+Esaustive, come logica pura: ogni confronto × ogni tipo di trasferimento × ogni azione, più i ripieghi ("se nessuna regola corrisponde", "in caso di errore"), il rollback alla ripresa e la conservazione della data. Skiplist: ogni tipo di confronto (nome di file, nome di cartella, percorso di file, percorso di cartella, qualsiasi) × ogni sintassi di maschera (caratteri jolly, insiemi, espressioni regolari).
+
+### Coda
+
+Ogni tipo di elemento × ogni stato × ogni operazione (sposta, ripeti, segna come fallito, espandi), più l'interruzione a metà e il ripristino.
+
+## Il registro di copertura
+
+Un file elenca ogni opzione dell'inventario con un identificativo, lo stato e i test che la coprono:
+
+```toml
+[[option]]
+id = "site.ftp.list-command"
+label = "List command"            # etichetta di FlashFXP
+inventory = "04 §2.2"
+status = "covered"                # covered | planned | out-of-scope
+tests = ["lab::listing_methods", "unftp::both_data_listing_methods_agree"]
+```
+
+`cargo xtask check` controlla che:
+
+- ogni opzione `covered` citi almeno un test che esiste davvero;
+- nessuna opzione in ambito resti `planned` oltre la fase in cui viene implementata;
+- ogni opzione `out-of-scope` abbia una motivazione scritta (per esempio il plugin per Internet Explorer, o lo spegnimento del modem).
+
+Il registro nasce con la fase 6, quando ogni opzione diventa una chiave di configurazione; fino ad allora la copertura si tiene per fase, nei criteri "fatto quando" della roadmap.
+
+## Dove girano i test
+
+| Insieme | Comando | Richiede |
+|---------|---------|----------|
+| Unità, proprietà, server FTP interno | `cargo xtask check` | Nulla |
+| Laboratorio | `cargo xtask lab test` (avvia i container necessari, esegue, spegne) | Docker |
+| Immagini dell'interfaccia | `cargo test -p lightfxp-gui --test screenshots -- --ignored` | Una scheda grafica |
+
+Nessun test gira su GitLab (D12). I container si accendono solo per il tempo dei test (D13). I file di prova non superano i 90 MB circa (D11).
+
+## Stato
+
+| Area | Coperto oggi |
+|------|--------------|
+| Parser del protocollo | 112 test unitari, 11 a proprietà (2000 casi ciascuno), 10 con risposte reali catturate dai cinque server |
+| Sessione FTP | 17 test unitari; 8 contro un server FTP reale interno ai test: login, negoziazione, listato con `LIST` e `MLSD`, upload, download, ripresa del download, cartelle, rinomina, cancellazione, rifiuti, comandi diretti, tentativo di iniezione di comandi |
+| Laboratorio | Prove di riferimento con un client indipendente: 26 endpoint e 198 celle FXP |
+| Interfaccia | Traduzioni coerenti nelle sei lingue, controllo di accessibilità, cinque immagini |
+| Ancora nulla | TLS, modalità attiva, FXP, proxy, coda, regole, SFTP |
