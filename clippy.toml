@@ -4,5 +4,5 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 # Product and protocol names that are not code and need no backticks in docs.
 doc-valid-idents = [
-    "FlashFXP", "LightFXP", "ProFTPD", "DrFTPD", "ioFTPD", "FileZilla", "OpenSSH", "OpenSSL", "..",
+    "FlashFXP", "LightFXP", "ProFTPD", "DrFTPD", "ioFTPD", "FileZilla", "OpenSSH", "OpenSSL", "QoS", "..",
 ]

@@ -172,7 +172,7 @@ impl Site {
 }
 
 /// Splits `host:port`, with the host optionally an IPv6 address in brackets.
-fn split_host_port(endpoint: &str) -> Result<(&str, Option<&str>), SiteError> {
+pub(crate) fn split_host_port(endpoint: &str) -> Result<(&str, Option<&str>), SiteError> {
     if let Some(rest) = endpoint.strip_prefix('[') {
         let (host, after) = rest.split_once(']').ok_or(SiteError::Host)?;
         return match after.strip_prefix(':') {
@@ -188,7 +188,7 @@ fn split_host_port(endpoint: &str) -> Result<(&str, Option<&str>), SiteError> {
 }
 
 /// Percent-encodes everything that is not plainly safe in an address.
-fn encode(bytes: &[u8]) -> String {
+pub(crate) fn encode(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut text = String::with_capacity(bytes.len());
     for &byte in bytes {

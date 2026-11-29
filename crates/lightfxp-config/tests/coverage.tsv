@@ -1,0 +1,266 @@
+# Which setting holds each option of the FlashFXP inventory (logs/04).
+#
+#   section <TAB> label <TAB> keys separated by spaces, or "!" and a reason
+#
+# A section number with a star is an option the inventory describes in prose
+# or in a table other than the per-option ones; the test cannot look those
+# labels up, but it still checks their keys. Reasons:
+#   !vault      a secret: lives in the vault, never in a settings file
+#   !action     a button that does something, not a value that is stored
+#   !windows    tied to Windows facilities with no counterpart elsewhere
+#   !redesign   belongs to the FlashFXP look that LightFXP does not copy (D4)
+1.1	Anonymous FTP E-mail Address	general.anonymous_email
+1.1	Session status window line limit	general.status_line_limit
+1.1	Quick Connect sites to keep in history	general.quick_connect_history
+1.1	Default download folder	general.default_download_folder general.use_last_working_folder
+1.1	Queue: Display restore queue dialog on startup	general.restore_queue_dialog
+1.1	Queue: Auto Save queue on change	general.autosave_queue_on_change
+1.1	Queue: Auto save queue on exit	general.autosave_queue_on_exit
+1.2	High color toolbars	!redesign
+1.2	Minimize to system tray	behaviour.minimize_to_tray
+1.2	Tab key switches between file lists (v2.x style)	behaviour.tab_switches_lists
+1.2	Extended taskbar tray tooltip window	behaviour.extended_tray_tooltip
+1.2	Activate FlashFXP window on connect	behaviour.activate_on_connect
+1.2	Pop up window for login messages	behaviour.popup_login_messages
+1.2	Open Site Manager on Startup	behaviour.open_site_manager_on_startup
+1.2	Start with Error/Transfer Status	behaviour.start_with_transfer_status
+1.2	Remember last used site in Site Manager	behaviour.remember_last_site
+1.2	Enter folder after create	behaviour.enter_folder_after_create
+1.2	Interpret ; as raw command delimiter	behaviour.semicolon_separates_raw_commands
+1.2	Include Quick Connect sites in history	behaviour.quick_connect_in_history
+1.2	Security: Reveal password when selecting password field	behaviour.reveal_password
+1.3	Drag Drop > Drag Drop	actions.drag_drop
+1.3	Drag Drop > Drag drop from Explorer	actions.drag_from_system
+1.3	Drag Drop > Local to Local	actions.local_to_local
+1.3	Mouse Click: Double Click > Local File Listing	actions.double_click_local
+1.3	Mouse Click: Double Click > Remote File Listing	actions.double_click_remote
+1.3	Mouse Click: Double Click > Queue List	actions.double_click_queue
+1.3	Keyboard: Enter Key > Local File Listing	actions.enter_local
+1.3	Keyboard: Enter Key > Remote File Listing	actions.enter_remote
+1.3	Advanced > URL Clipboard Monitor	actions.clipboard_monitor actions.clipboard_auto_transfer
+1.3	Advanced > Internet Explorer Plugin	!windows
+1.4*	Prompts	confirmations.delete confirmations.move_items confirmations.clear_queue confirmations.delete_queue_items confirmations.exit_with_queue confirmations.exit_during_transfer confirmations.save_site_changes confirmations.delete_saved_queue
+1.5	Auto check for update, every N days	updates.check_automatically updates.check_every_days
+1.5	Release type	updates.channel
+1.5	Connections Type	updates.web_proxy
+1.5	Address, Port, User, Password	updates.web_proxy_address updates.web_proxy_port updates.web_proxy_user
+1.6	Enable Global logging	logging.enabled
+1.6	Store logs in unique session folders	logging.session_folders
+1.6	Number of logs to store on disk (0 = unlimited)	logging.keep_logs
+1.6	Limit session log size (MB)	logging.limit_megabytes
+1.6	Log Folder / Browse; Open log folder; Delete logs	logging.folder
+1.6	Server: Session	logging.session
+1.6	Server: Upload / Download / Site to Site	logging.uploads logging.downloads logging.site_to_site
+1.6	File Transfer: Successful / Failed / Skipped / Summary	logging.successful logging.failed logging.skipped logging.summary
+1.7*	Sound Events	sounds.enabled sounds.connect sounds.disconnect sounds.connection_lost sounds.queue_complete sounds.error sounds.file_exists sounds.keep_alive_sent sounds.transfer_error sounds.schedule_start sounds.schedule_end sounds.search_completed sounds.space_calculated sounds.edit_uploaded
+1.8	Default file viewer / Browse	view_edit.viewer
+1.8	Default file editor / Browse	view_edit.editor
+1.8	Remote Edit > Default action on save	view_edit.on_save
+1.8	Show the active edits window when editing a file	view_edit.show_active_edits
+1.8	Remember edit history	view_edit.remember_history
+1.8	Include "Edit and Upload" in edit history	view_edit.history_includes_uploads
+1.9	Connection Connect timeout	site.connect_timeout_seconds
+1.9	Connect retry delay	site.retry_delay_seconds
+1.9	Connect retry count	site.retry_count
+1.9	Bind Socket to IP	site.bind_address
+1.9	Network friendly QoS	connection.quality_of_service
+1.9	Folder Cache: Enable Cache	site.cache_directories
+1.9	Folder Cache: Refresh on file transfer	site.cache_refresh_on_transfer
+1.9	Folder Cache: Expire after N Minutes	site.cache_expiry_minutes
+1.9	TCP/IP Buffer Size: Send	site.send_buffer
+1.9	TCP/IP Buffer Size: Receive	site.receive_buffer
+1.9	Character Encoding	site.character_encoding
+1.10	Data Connection Mode	site.data_mode
+1.10	Active Mode (PORT): Limit Local Port Range	connection.limit_active_ports
+1.10	Minimum / Maximum	connection.active_port_minimum connection.active_port_maximum
+1.10	Force active mode to use local IP	site.use_active_address connection.active_address
+1.10	Use this IP only for non-port 21 and SSL/TLS connections	connection.active_address_only_when_needed
+1.10	List Parameters	site.list_parameters
+1.11	Enable Ident	ident.enabled
+1.11	Enable only when connecting	ident.only_while_connecting
+1.11	User ID	ident.user
+1.11	System	ident.system
+1.11	Port	ident.port
+1.12	Enable Global keep Alives	site.keep_alive
+1.12	Keep Alives Command	site.keep_alive_command
+1.12	Interval (seconds)	site.keep_alive_interval_seconds
+1.12	Stop sending Keep Alives after N minutes	site.keep_alive_stop_after_minutes
+1.12	Send NOOP command during transfer. (not recommended)	site.noop_during_transfer
+1.13*	Proxy profiles and Make Default	proxies.profiles proxies.default_profile
+1.14*	Ciphers and MACs	sftp.ciphers sftp.macs
+1.15	Transfer Mode (default)	transfer.mode
+1.15	Use smart mode handling when auto is selected	transfer.smart_mode
+1.15	On Transfer Complete (default)	transfer.on_complete
+1.15	Reset and retry failed transfers	transfer.retry_failed_before_completing
+1.15	Show confirmation	transfer.confirm_completion_action
+1.15	Retry Failed Transfers: Move to the bottom of queue before retrying	transfer.retry_at_bottom
+1.15	Retry Failed Transfers: Upload N Times	transfer.retry_uploads
+1.15	Retry Failed Transfers: Download N Times	transfer.retry_downloads
+1.15	Retry Failed Transfers: Site to Site N Times	transfer.retry_site_to_site
+1.16	Check for free space before download	transfer.check_free_space
+1.16	Flash window on transfer complete	transfer.flash_on_complete
+1.16	Advanced: Remove empty folder on upload failure	transfer.remove_empty_folder_on_failure
+1.16	Advanced: Follow symbolic links recursively	transfer.follow_symbolic_links
+1.16	Advanced: Use APPE to resume uploads	site.resume_uploads_with_appe
+1.16	Advanced: Close unused server connections during transfer	transfer.close_unused_connections
+1.16	Advanced: Remove failed transfers from queue	transfer.remove_failed_from_queue
+1.16	Stalled Transfers: Restart transfer if no data is transferred for N seconds	transfer.stalled_seconds
+1.16	Filename Case Conversion: Upload	site.case_conversion_upload
+1.16	Filename Case Conversion: Download	site.case_conversion_download
+1.16	Filename Case Conversion: Site to Site	site.case_conversion_site_to_site
+1.17	List	site.mode_z_list
+1.17	Download	site.mode_z_download
+1.17	Upload	site.mode_z_upload
+1.17	FXP	site.mode_z_site_to_site
+1.17	Disable for local network servers	transfer.no_mode_z_on_local_network
+1.17	SFTP: Enable Compression	site.sftp_compression
+1.17	SFTP: Disable for local network transfers	sftp.no_compression_on_local_network
+1.18*	Speed limits	site.download_limit_kbps site.upload_limit_kbps transfer.no_speed_limit_on_local_network
+1.19	Transfer	transfer.caption_transfer
+1.19	FXP Transfer	transfer.caption_site_to_site
+1.20	Layout: Main	interface.panes
+1.20	Layout: Queue / Status	interface.queue_and_status
+1.20	Layout: Folder Tree	interface.folder_tree
+1.20	Position: Queue / Status	interface.queue_position
+1.20	Position: Transfer Graph	interface.graph_position
+1.20	Display: List Icons	interface.list_style
+1.20	Display: Break Menu at (lines)	interface.break_menu_at
+1.20	Display: Speed format	interface.speed_format
+1.20	Display: Size Format	interface.size_format
+1.21*	Colours	colours.list_text colours.list_background colours.list_background_offline colours.bar_active colours.bar_normal colours.log_command colours.log_reply_left colours.log_reply_right colours.log_error colours.log_info colours.log_queue_completed colours.log_url colours.log_background colours.progress_existing colours.progress_new colours.progress_blend
+1.22	File List Default Sort: Local	file_browser.sort_local file_browser.sort_local_descending
+1.22	File List Default Sort: Remote	file_browser.sort_remote file_browser.sort_remote_descending
+1.22	Auto size file list columns	file_browser.autosize_file_columns
+1.22	Auto size queue list columns	file_browser.autosize_queue_columns
+1.22	Group folders on top	file_browser.folders_first
+1.22	Group symbolic link folders under regular folder	file_browser.links_after_folders
+1.22	Full row select	file_browser.full_row_select
+1.22	Grid lines	file_browser.grid_lines
+1.22	Folder Tree: Auto expand folders	file_browser.tree_auto_expand
+1.22	Folder Tree: Double click to change folder	file_browser.tree_double_click
+1.22	Local Browser: Generic shell icons	!windows
+1.22	Local Browser: Overlay icons	!windows
+1.22	Local Browser: Show Hidden Files, folders, or drives	file_browser.show_hidden_local
+1.23*	Fonts	fonts.application fonts.file_list fonts.status fonts.queue fonts.graph
+1.24	Clear graph on connect	graph.clear_on_connect
+1.24	Monitor	graph.monitor
+1.24	Scale Values	graph.scale
+1.24	Disable hint window	graph.no_hint
+1.24	Grid Style	graph.grid
+1.24	Type	graph.kind
+1.24	Max Value	graph.maximum_kbps
+1.24	Colors	graph.colour_transfer graph.colour_text graph.colour_grid graph.colour_border graph.colour_graph_background graph.colour_background
+1.26	Screen reader friendly taskbar caption	behaviour.screen_reader_caption
+1.26	Use single color application icon	behaviour.single_colour_icon
+1.26	Create a backup copy of file original file on upload	view_edit.backup_before_upload
+2.1	Site Name	entry.name
+2.1	Connection Type	entry.connection
+2.1	Protocol version (FTP+SSL)	site.tls_minimum_version
+2.1	Protocol version (SFTP)	site.sftp_version
+2.1	Address	entry.addresses entry.start_at
+2.1	Port	entry.port
+2.1	Login Type	entry.login
+2.1	User Name	entry.user
+2.1	Password	!vault
+2.1	Private Key	entry.private_key
+2.1	Client Certificate	entry.client_certificate
+2.1	Key Manager	!action
+2.1	Remote Path	entry.remote_path
+2.1	Local Path	entry.local_path
+2.1	Proxy Server	entry.proxy
+2.1	Time Zone	entry.time_zone
+2.1	Notes	entry.notes
+2.2	List command	site.list_command
+2.2	List parameters	site.list_parameters
+2.2	Data Connection mode	site.data_mode
+2.2	Resume Support	site.resume_support
+2.2	Character Encoding	site.character_encoding
+2.2	Strict character encoding	site.strict_character_encoding
+2.2	Cache directories	site.cache_directories
+2.2	Use skiplist	site.use_skiplist
+2.2	Activate synchronized browsing on connect	site.synchronized_browsing
+2.2	Use site IP for passive mode connections	site.passive_address
+2.2	Send anti-idle keep alive	site.keep_alive
+2.2	Send NOOP during transfer (not recommended)	site.noop_during_transfer
+2.2	Use APPE to resume uploads	site.resume_uploads_with_appe
+2.2	Site does not support FEAT command	site.use_feat
+2.2	Force custom IP address in active mode	site.use_active_address
+2.2	Compression (MODE Z): List / Upload / Download / FXP	site.mode_z_list site.mode_z_upload site.mode_z_download site.mode_z_site_to_site
+2.2	Account	entry.account
+2.3	File Transfer Rules: Custom Rules	site.transfer_rules
+2.3	File Transfer Rules: Custom Skiplist	site.skiplist
+2.3	Speed Limits: Download / Upload	site.download_limit_kbps site.upload_limit_kbps
+2.3	TCP/IP Buffer Size: Send	site.send_buffer
+2.3	TCP/IP Buffer Size: Receive	site.receive_buffer
+2.3	File Name Conversion: Upload / Download / Site to Site	site.case_conversion_upload site.case_conversion_download site.case_conversion_site_to_site
+2.3	Site to site method	site.site_to_site_method
+2.3	Transfer From (RETR) Active Mode (PORT)	site.source_uses_active_mode
+2.3	Transfer To (STOR) Passive Mode (PASV)	site.target_uses_passive_mode
+2.4	Retry Delay	site.retry_delay_seconds
+2.4	Retry Count	site.retry_count
+2.4	Bind Socket to IP	site.bind_address
+2.4	Ident User ID	site.ident_user
+2.4	Copy URL - Mapping: HTTP URL	site.http_url
+2.4	Copy URL - Mapping: Server Web Root Path	site.http_root_path
+2.5	Secure file listing	site.secure_listing
+2.5	Secure File Transfers	site.secure_transfers
+2.5	Secure site to site transfers (not supported by all servers)	site.secure_site_to_site
+2.5	Turn off fingerprinting checking on data connection	site.check_data_certificate
+2.5	After login use Clear Command Channel	site.clear_command_channel
+2.5	Use Compression	site.tls_compression
+2.5	Ciphers	site.tls_ciphers
+2.5	Server Certificate: View	!action
+2.5	Server Certificate: Reset	entry.trusted_certificates
+2.6	Cache directories	site.cache_directories
+2.6	Use skiplist	site.use_skiplist
+2.6	Activate synchronized browsing on connect	site.synchronized_browsing
+2.6	Send anti-idle keep alive	site.keep_alive
+2.6	Enable Compression	site.sftp_compression
+2.6	Retry Delay / Retry Count	site.retry_delay_seconds site.retry_count
+2.6	Speed Limits: Download / Upload	site.download_limit_kbps site.upload_limit_kbps
+2.6	Bind Socket to IP	site.bind_address
+2.6	TCP/IP Buffer Size: Send / Receive	site.send_buffer site.receive_buffer
+2.6	Copy URL - Mapping: HTTP URL / Server Web Root Path	site.http_url site.http_root_path
+2.6	Encryption	site.sftp_ciphers site.sftp_macs
+2.6	Custom SFTP server (exact label unknown)	site.sftp_server
+2.0*	Groups nest; a site belongs to one	entry.group
+2.6*	SSH host keys accepted for the site	entry.trusted_host_keys
+2.7*	Bookmarks tab	entry.bookmarks bookmark.caption bookmark.remote_path bookmark.local_path bookmark.synchronized
+2.9*	IP Address dialog	entry.addresses entry.start_at
+2.10*	Disable Site	entry.disabled
+2.11*	Custom commands on login	entry.login_commands
+4.6*	Filters > ASCII	filters.ascii
+4.7	Entries (New / Delete / Edit)	filters.skiplist
+4.7	Compare	filters.skiplist
+4.7	Enable skip list	filters.skiplist_enabled
+4.7	Skip 0 byte files	filters.skip_empty_files
+4.7	Skip empty folders	filters.skip_empty_folders
+4.7	Display skip items in (colour)	filters.skipped_colour
+4.7	When to skip	filters.skip_when
+4.7*	Priority List	filters.priority
+4.7*	Highlights	filters.highlights filters.highlights_enabled
+4.8*	Selective Transfer rule sets	filters.selective
+4.9	Size (destination vs source)	rules.rules
+4.9	Date (destination vs source)	rules.rules
+4.9	Transfer	rules.rules
+4.9	Action	rules.rules
+4.9	On transfer error	rules.on_error
+4.9	If no rules match then	rules.no_match
+4.9	When asked, wait specified number of seconds, then overwrite	rules.ask_timeout_seconds
+4.9	KB's to Rollback on resumed downloads	rules.rollback_kb
+4.9	Only resume files transferred in binary mode	rules.resume_binary_only
+4.9	Request size/date prior to transfer	rules.request_size_and_date
+4.9	Preserve file Date: Upload / Download / Site to Site	rules.preserve_date_upload rules.preserve_date_download rules.preserve_date_site_to_site
+6.1*	View menu: which parts of the window are shown	interface.show_left_tree interface.show_right_tree interface.show_status interface.show_queue interface.show_raw_command_line interface.show_graph
+6.5*	Status window: Timestamp, Identification Tags	interface.log_timestamps interface.log_side_tags
+6.1*	Options > Language	general.language
+10.5*	TmpVEPath	view_edit.temporary_folder
+10.5*	Zlib_Level	transfer.mode_z_level
+10.5*	DiskBuffer	transfer.disk_buffer_kilobytes
+10.5*	file_mem_cache	connection.listing_cache_megabytes
+10.5*	FtpNatTrick	connection.nat_workaround
+10.5*	DirSizeWorker	transfer.measure_local_folders
+10.5*	CDiT	file_browser.folders_in_selection_size
+10.5*	[proxy] SKAI	site.noop_during_transfer_interval_seconds
+10.5*	[run] app / param	transfer.run_after_transfer transfer.run_after_transfer_arguments
+10.5*	app.browser.delete.recycle	file_browser.delete_to_bin
