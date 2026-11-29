@@ -1,7 +1,469 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Headless command-line client.
+//!
+//! ```text
+//! lightfxp ls   ftpes://user@host:1337/site/incoming
+//! lightfxp get  ftpes://user@host/pub/file.bin
+//! lightfxp put  file.bin ftpes://user@host/incoming/
+//! lightfxp fxp  ftpes://user@one/a/file.bin ftpes://user@two/b/
+//! lightfxp raw  ftpes://user@host "SITE WHO"
+//! ```
+//!
+//! Passwords come from the address, or from the `LIGHTFXP_PASSWORD`
+//! environment variable when the address has none.
 
-fn main() {
-    println!("lightfxp {}", env!("CARGO_PKG_VERSION"));
+mod site;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use lightfxp_engine::fxp::{self, FxpOptions, Side, Unprotectable};
+use lightfxp_ftp::{
+    AuthMechanism, FtpError, ListMethod, Observer, Security, Session, SessionOptions,
+};
+use lightfxp_net::{Fingerprint, RustlsSession, TlsError, TrustPolicy, certificates_from_pem};
+use lightfxp_proto::{EntryKind, Reply};
+
+use crate::site::{Scheme, Site};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "lightfxp",
+    version,
+    about = "FTP, FTPS and site-to-site (FXP) transfers from the command line"
+)]
+struct Arguments {
+    /// Print the dialogue with the servers.
+    #[arg(short, long, global = true)]
+    verbose: bool,
+
+    /// Trust the certificates in this PEM file in addition to the system's.
+    #[arg(long, global = true, value_name = "FILE")]
+    ca: Vec<PathBuf>,
+
+    /// Accept the certificate with this SHA-256 fingerprint. May be repeated.
+    #[arg(long, global = true, value_name = "FINGERPRINT")]
+    trust: Vec<String>,
+
+    /// How to list directories.
+    #[arg(long, global = true, value_enum, default_value = "auto")]
+    list: Listing,
+
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Listing {
+    /// Whatever suits the server.
+    Auto,
+    /// LIST over a data connection.
+    List,
+    /// MLSD over a data connection.
+    Mlsd,
+    /// STAT -l over the control connection.
+    Stat,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Listener {
+    /// The source server listens (the default, as in FlashFXP).
+    Source,
+    /// The destination server listens.
+    Destination,
+}
+
+#[derive(Debug, Subcommand)]
+enum Action {
+    /// List a directory.
+    Ls {
+        /// The directory to list.
+        site: String,
+    },
+    /// Download a file.
+    Get {
+        /// The file to download.
+        site: String,
+        /// Where to save it; defaults to the file's name in the current directory.
+        local: Option<PathBuf>,
+        /// Continue a partial download.
+        #[arg(long)]
+        resume: bool,
+    },
+    /// Upload a file.
+    Put {
+        /// The file to upload.
+        local: PathBuf,
+        /// The destination: a file, or a directory ending in `/`.
+        site: String,
+    },
+    /// Transfer a file from one server straight to another.
+    Fxp {
+        /// The file on the source server.
+        source: String,
+        /// The destination: a file, or a directory ending in `/`.
+        destination: String,
+        /// Leave the data connection between the servers unencrypted.
+        #[arg(long)]
+        clear: bool,
+        /// If neither server can encrypt the data connection, transfer in the clear instead of failing.
+        #[arg(long)]
+        allow_clear: bool,
+        /// Which server listens for the other.
+        #[arg(long, value_enum, default_value = "source")]
+        listener: Listener,
+    },
+    /// Send commands as typed and print the replies.
+    Raw {
+        /// The site to connect to.
+        site: String,
+        /// The commands, one per argument.
+        #[arg(required = true)]
+        commands: Vec<String>,
+    },
+}
+
+/// Prints the dialogue with a server, prefixed with the server's name.
+struct Console {
+    label: String,
+    verbose: bool,
+}
+
+impl Observer for Console {
+    fn command(&self, text: &str) {
+        if self.verbose {
+            eprintln!("[{}] > {text}", self.label);
+        }
+    }
+
+    fn reply(&self, reply: &Reply) {
+        if self.verbose {
+            for line in reply.text_lossy().lines() {
+                eprintln!("[{}] < {} {line}", self.label, reply.code());
+            }
+        }
+    }
+
+    fn note(&self, text: &str) {
+        if self.verbose {
+            eprintln!("[{}] # {text}", self.label);
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let arguments = Arguments::parse();
+    match run(&arguments).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(arguments: &Arguments) -> Result<(), String> {
+    let policy = trust_policy(arguments)?;
+    match &arguments.command {
+        Action::Ls { site } => list(arguments, &policy, site).await,
+        Action::Get {
+            site,
+            local,
+            resume,
+        } => download(arguments, &policy, site, local.as_ref(), *resume).await,
+        Action::Put { local, site } => upload(arguments, &policy, local, site).await,
+        Action::Fxp {
+            source,
+            destination,
+            clear,
+            allow_clear,
+            listener,
+        } => {
+            let options = FxpOptions {
+                protect: !clear,
+                when_unprotectable: if *allow_clear {
+                    Unprotectable::Clear
+                } else {
+                    Unprotectable::Fail
+                },
+                passive: match listener {
+                    Listener::Source => Side::Source,
+                    Listener::Destination => Side::Destination,
+                },
+                ..FxpOptions::default()
+            };
+            site_to_site(arguments, &policy, source, destination, options).await
+        }
+        Action::Raw { site, commands } => raw(arguments, &policy, site, commands).await,
+    }
+}
+
+fn trust_policy(arguments: &Arguments) -> Result<TrustPolicy, String> {
+    let mut policy = TrustPolicy::default();
+    for path in &arguments.ca {
+        let pem = std::fs::read(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        policy
+            .extra_roots
+            .extend(certificates_from_pem(&pem).map_err(|error| error.to_string())?);
+    }
+    for text in &arguments.trust {
+        let fingerprint = Fingerprint::from_hex(text)
+            .ok_or_else(|| format!("`{text}` is not a SHA-256 fingerprint"))?;
+        policy.pinned.push(fingerprint);
+    }
+    Ok(policy)
+}
+
+/// Connects, logs in and negotiates.
+async fn open(arguments: &Arguments, policy: &TrustPolicy, site: &Site) -> Result<Session, String> {
+    let secure = |mechanism| -> Result<Security, String> {
+        let tls =
+            Arc::new(RustlsSession::new(&site.host, policy).map_err(|error| error.to_string())?);
+        Ok(match mechanism {
+            Some(mechanism) => Security::Explicit { tls, mechanism },
+            None => Security::Implicit { tls },
+        })
+    };
+    let security = match site.scheme {
+        Scheme::Plain => Security::None,
+        Scheme::ExplicitTls => secure(Some(AuthMechanism::Tls))?,
+        Scheme::ImplicitTls => secure(None)?,
+    };
+    let options = SessionOptions {
+        list_method: match arguments.list {
+            Listing::Auto => ListMethod::Auto,
+            Listing::List => ListMethod::List,
+            Listing::Mlsd => ListMethod::Mlsd,
+            Listing::Stat => ListMethod::StatL,
+        },
+        ..SessionOptions::default()
+    };
+    let observer = Arc::new(Console {
+        label: site.host.clone(),
+        verbose: arguments.verbose,
+    });
+
+    let password = match &site.password {
+        Some(password) => password.clone(),
+        None => std::env::var("LIGHTFXP_PASSWORD").unwrap_or_default(),
+    };
+
+    let mut session = Session::connect(&site.host, site.port, security, options, observer)
+        .await
+        .map_err(|error| explain(&site.host, &error))?;
+    session
+        .login(&site.user, &password, None)
+        .await
+        .map_err(|error| explain(&site.host, &error))?;
+    session
+        .negotiate()
+        .await
+        .map_err(|error| explain(&site.host, &error))?;
+    Ok(session)
+}
+
+/// Turns an error into a message that says what to do about it.
+fn explain(host: &str, error: &FtpError) -> String {
+    match error {
+        FtpError::Tls(TlsError::UntrustedCertificate {
+            fingerprint,
+            reason,
+            ..
+        }) => format!(
+            "{host}: the server's certificate is not trusted ({reason}).\n\
+             If you recognise this fingerprint, accept the certificate by adding:\n  --trust {fingerprint}"
+        ),
+        other => format!("{host}: {other}"),
+    }
+}
+
+fn parse(address: &str) -> Result<Site, String> {
+    Site::parse(address).map_err(|error| format!("{address}: {error}"))
+}
+
+async fn list(arguments: &Arguments, policy: &TrustPolicy, address: &str) -> Result<(), String> {
+    let site = parse(address)?;
+    let mut session = open(arguments, policy, &site).await?;
+    let path = (!site.path.is_empty()).then_some(site.path.as_slice());
+    let listing = session
+        .list(path)
+        .await
+        .map_err(|error| explain(&site.host, &error))?;
+
+    let mut entries = listing.entries;
+    entries.sort_by(|a, b| {
+        (a.kind != EntryKind::Directory, &a.name).cmp(&(b.kind != EntryKind::Directory, &b.name))
+    });
+    for entry in &entries {
+        let kind = match entry.kind {
+            EntryKind::Directory => 'd',
+            EntryKind::Symlink => 'l',
+            EntryKind::File => '-',
+            EntryKind::Other => '?',
+        };
+        let size = entry.size.map_or_else(String::new, |size| size.to_string());
+        println!(
+            "{kind} {size:>14}  {}",
+            String::from_utf8_lossy(&entry.name)
+        );
+    }
+    for line in &listing.unrecognised {
+        eprintln!(
+            "warning: unreadable listing line: {}",
+            String::from_utf8_lossy(line)
+        );
+    }
+    let _ = session.quit().await;
+    Ok(())
+}
+
+async fn download(
+    arguments: &Arguments,
+    policy: &TrustPolicy,
+    address: &str,
+    local: Option<&PathBuf>,
+    resume: bool,
+) -> Result<(), String> {
+    let site = parse(address)?;
+    let (_, name) = site.split_path();
+    if name.is_empty() {
+        return Err(format!(
+            "{address}: the address names a directory, not a file"
+        ));
+    }
+    let local = local
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(String::from_utf8_lossy(name).into_owned()));
+
+    let mut session = open(arguments, policy, &site).await?;
+    let offset = if resume {
+        std::fs::metadata(&local).map_or(0, |metadata| metadata.len())
+    } else {
+        0
+    };
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(offset > 0)
+        .truncate(offset == 0)
+        .open(&local)
+        .await
+        .map_err(|error| format!("cannot open {}: {error}", local.display()))?;
+
+    let received = session
+        .retrieve(&site.path, offset, &mut file)
+        .await
+        .map_err(|error| explain(&site.host, &error))?;
+    println!("{}: {received} bytes received", local.display());
+    let _ = session.quit().await;
+    Ok(())
+}
+
+/// Appends the name of `local` when the address ends in a directory.
+fn remote_target(site: &Site, default_name: &[u8]) -> Vec<u8> {
+    let mut target = site.path.clone();
+    if target.is_empty() || target.ends_with(b"/") {
+        target.extend_from_slice(default_name);
+    }
+    target
+}
+
+async fn upload(
+    arguments: &Arguments,
+    policy: &TrustPolicy,
+    local: &PathBuf,
+    address: &str,
+) -> Result<(), String> {
+    let site = parse(address)?;
+    let name = local
+        .file_name()
+        .ok_or_else(|| format!("{}: not a file", local.display()))?;
+    let target = remote_target(&site, name.to_string_lossy().as_bytes());
+    let mut file = tokio::fs::File::open(local)
+        .await
+        .map_err(|error| format!("cannot open {}: {error}", local.display()))?;
+
+    let mut session = open(arguments, policy, &site).await?;
+    let sent = session
+        .store(&target, 0, &mut file)
+        .await
+        .map_err(|error| explain(&site.host, &error))?;
+    println!("{}: {sent} bytes sent", String::from_utf8_lossy(&target));
+    let _ = session.quit().await;
+    Ok(())
+}
+
+async fn site_to_site(
+    arguments: &Arguments,
+    policy: &TrustPolicy,
+    source: &str,
+    destination: &str,
+    options: FxpOptions,
+) -> Result<(), String> {
+    let from = parse(source)?;
+    let to = parse(destination)?;
+    let (_, name) = from.split_path();
+    if name.is_empty() {
+        return Err(format!(
+            "{source}: the address names a directory, not a file"
+        ));
+    }
+    let target = remote_target(&to, name);
+
+    let mut source_session = open(arguments, policy, &from).await?;
+    let mut destination_session = open(arguments, policy, &to).await?;
+    let outcome = fxp::transfer(
+        &mut source_session,
+        &mut destination_session,
+        &from.path,
+        &target,
+        &options,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let protection = match outcome.method {
+        Some(method) => format!("encrypted, {:?} server as TLS client", method.tls_client()),
+        None => "not encrypted".to_owned(),
+    };
+    let size = outcome.size.map_or_else(
+        || "size not checked".to_owned(),
+        |size| format!("{size} bytes on the destination"),
+    );
+    println!("{} -> {}: {size} ({protection})", from.host, to.host);
+    let _ = source_session.quit().await;
+    let _ = destination_session.quit().await;
+    Ok(())
+}
+
+async fn raw(
+    arguments: &Arguments,
+    policy: &TrustPolicy,
+    address: &str,
+    commands: &[String],
+) -> Result<(), String> {
+    let site = parse(address)?;
+    let mut session = open(arguments, policy, &site).await?;
+    if !site.path.is_empty() {
+        session
+            .cwd(&site.path)
+            .await
+            .map_err(|error| explain(&site.host, &error))?;
+    }
+    for command in commands {
+        let reply = session
+            .raw(command)
+            .await
+            .map_err(|error| explain(&site.host, &error))?;
+        for line in reply.text_lossy().lines() {
+            println!("{} {line}", reply.code());
+        }
+    }
+    let _ = session.quit().await;
+    Ok(())
 }

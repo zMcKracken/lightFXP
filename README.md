@@ -4,7 +4,27 @@
 
 A cross-platform FTP, FTPS and SFTP client with site-to-site (FXP) transfers, written in Rust. It aims to offer every option of the Windows client FlashFXP on Windows, macOS and Linux, with glftpd as the first compatibility target.
 
-**Status: early development.** Nothing here transfers a file yet. The workspace, the tooling and the plan are in place; the protocol engine comes next.
+**Status: early development.** The engine works from the command line; the graphical client is a prototype with canned data.
+
+What works today, verified against real servers (glftpd, DrFTPD, ProFTPD, Pure-FTPd, vsftpd) in the Docker lab under `lab/`:
+
+- FTP and FTPS: explicit (`AUTH TLS`, `AUTH SSL`) and implicit, TLS 1.2 and 1.3, with TLS session resumption on data connections.
+- Listings by `STAT -l`, `MLSD` or `LIST`; upload, download, resumed download; raw commands.
+- Site-to-site (FXP) transfers, clear and TLS-protected with `SSCN` or `CPSV`, with the result verified on the receiving server.
+
+Not there yet: active mode, proxies, the transfer queue, SFTP, legacy TLS, and the graphical client's connection to the engine.
+
+## Command line
+
+```sh
+lightfxp ls  ftpes://user:password@host:1337/site/incoming
+lightfxp get ftpes://user@host/pub/file.bin            # password from $LIGHTFXP_PASSWORD
+lightfxp put file.bin ftpes://user@host/incoming/
+lightfxp fxp ftpes://user@one/a/file.bin ftpes://user@two/b/
+lightfxp raw ftpes://user@host "SITE WHO"
+```
+
+`ftp://` is unencrypted, `ftpes://` is explicit TLS, `ftps://` is implicit TLS. `-v` prints the dialogue with the servers. A server whose certificate is not trusted is refused with its SHA-256 fingerprint; pass `--trust <fingerprint>` to accept that certificate, or `--ca <file.pem>` to trust a private authority.
 
 ## Goals
 
@@ -53,6 +73,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask i18n-check
 cargo deny check        # needs cargo-deny
 ```
+
+`cargo xtask check` runs all of the above. `cargo xtask lab test` starts the Docker lab, runs the tests that need real servers, and shuts it down.
 
 ## Licence
 

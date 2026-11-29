@@ -13,3 +13,12 @@ workspace = true
 [[bin]]
 name = "lightfxp"
 path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
+lightfxp-ftp = { version = "0.1.0", path = "../lightfxp-ftp" }
+lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
+lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+thiserror = "2"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "io-std"] }

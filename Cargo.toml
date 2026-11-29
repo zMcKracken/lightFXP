@@ -27,6 +27,7 @@ todo = "warn"
 # Pedantic lints that cost more than they give in this codebase.
 module_name_repetitions = "allow"
 assert_is_empty = "allow"
+similar_names = "allow"
 missing_errors_doc = "allow"
 
 [profile.release]
