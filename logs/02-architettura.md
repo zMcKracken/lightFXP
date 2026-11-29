@@ -76,7 +76,7 @@ Sequenza di accesso, ogni passo regolato da un'opzione del sito:
 1. Connessione (diretta o via proxy), TLS immediato se implicito.
 2. Banner `220`; rilevamento del profilo server.
 3. `AUTH TLS` (o `AUTH SSL`) se esplicito; fallimento o prosecuzione in chiaro secondo l'opzione.
-4. `USER` / `PASS` / `ACCT`; gestione dei casi glftpd: troppe connessioni (riconnessione con `!utente` per chiudere le sessioni fantasma, se l'opzione è attiva), `IDNT` per i bouncer.
+4. `USER` / `PASS` / `ACCT` (quest'ultimo alla richiesta `332`); password monouso S/KEY riconosciuta automaticamente; su glftpd, se l'estensione è attiva, riconnessione con `!utente` per chiudere le sessioni fantasma quando il server risponde che le connessioni sono troppe.
 5. `PBSZ 0`, `PROT P` o `PROT C` secondo le opzioni "listato sicuro" e "trasferimento sicuro".
 6. `SYST`, `FEAT`, `CLNT`, `OPTS UTF8 ON`, `TYPE`, `MODE Z` se richiesto.
 7. Comandi personalizzati dopo il login; cambio alla cartella iniziale.
@@ -100,10 +100,10 @@ Un trait `RemoteFs` comune a locale, FTP e SFTP: elenca, informazioni su un file
 ## `lightfxp-engine` — motore
 
 - **Coda**: elementi download, upload, FXP, relay, cancellazione, comando raw; cartelle espanse durante l'esecuzione; riordino, pausa, ripetizione; salvataggio e caricamento; persistenza automatica per riprendere dopo un crash; azioni a fine coda (disconnetti, esci, spegni, esegui un programma).
-- **Regole "file esistente"**: la tabella di FlashFXP per download, upload e FXP, con azione per ciascun caso (destinazione più piccola, uguale, più grande): chiedi, sovrascrivi, riprendi, salta, rinomina automaticamente.
+- **Regole di trasferimento ("file esistente")**: lista ordinata di regole come in FlashFXP 4.x/5.x, dove vince la prima che corrisponde. Ogni regola confronta dimensione (più piccolo, uguale, più grande, diverso) e data (più vecchio, uguale, più recente, diverso) della destinazione rispetto alla sorgente, per tipo di trasferimento (download, upload, sito-a-sito), e sceglie un'azione: chiedi, sovrascrivi, salta, riprendi, rinomina il file esistente. In più: azione se nessuna regola corrisponde, azione in caso di errore, attesa con sovrascrittura automatica, KB di rollback alla ripresa, ripresa solo in binario, richiesta di dimensione e data prima del trasferimento, conservazione della data. Valgono a livello globale, per sito e per attività pianificata.
 - **Skiplist, lista di priorità, trasferimento selettivo, filtri**: per sito e globali.
 - **Tentativi**: numero e intervallo, riconnessione automatica, cambio di IP del bouncer.
-- **Sessioni multiple**: più connessioni per sito entro il limite configurato, per trasferimenti simultanei.
+- **Sessioni multiple** (estensione, spenta di default): più connessioni per sito entro il limite configurato, per trasferimenti simultanei. FlashFXP trasferisce un file alla volta per istanza.
 - **Strumenti**: ricerca di file sul server, confronto e sincronizzazione di cartelle, navigazione sincronizzata, calcolo dello spazio occupato, controllo SFV e checksum, pianificatore, modifica di un file remoto con un editor esterno e ricaricamento al salvataggio.
 - **Bus degli eventi**: avanzamento, righe di log, cambi di stato, richieste di conferma. La GUI e la CLI sono due consumatori dello stesso bus.
 
@@ -112,10 +112,10 @@ Un trait `RemoteFs` comune a locale, FTP e SFTP: elenca, informazioni su un file
 Il cuore del progetto. Per ogni trasferimento sito-a-sito:
 
 1. **Preparazione** su entrambe le sessioni: `TYPE I`; `MODE` coerente; `REST` sui due lati se si riprende (offset = dimensione sulla destinazione); `PRET RETR`/`PRET STOR` se richiesto.
-2. **Scelta del lato passivo**: secondo le opzioni dei due siti (quale lato preferisce `PASV`, "metodo FXP alternativo") e le capacità note. Un lato dà `PASV` e restituisce indirizzo e porta; l'altro riceve `PORT` con quell'indirizzo.
+2. **Scelta del lato passivo**: come in FlashFXP, di default la sorgente (`RETR`) riceve `PASV` e l'indirizzo della sua risposta `227` va alla destinazione (`STOR`) come `PORT`. Due opzioni per sito invertono i ruoli: "Transfer From (RETR) Active Mode (PORT)" sulla sorgente e "Transfer To (STOR) Passive Mode (PASV)" sulla destinazione. L'opzione a tre stati "Use site IP for passive mode connections" decide se l'IP della `227` viene sostituito con l'indirizzo a cui il client è collegato.
 3. **Protezione del canale dati** (FXP sicuro), in ordine di preferenza:
    - `PROT P` su entrambi e `SSCN ON` su uno dei due: quel server fa da client TLS verso l'altro;
-   - `PROT P` su entrambi e `CPSV` al posto di `PASV` su uno dei due;
+   - `PROT P` su entrambi e `CPSV` al posto di `PASV` su uno dei due (estensione: FlashFXP documenta solo `SSCN`);
    - se nessuno dei due supporta `SSCN` o `CPSV`: secondo l'opzione, dati in chiaro (`PROT C`) con avviso, oppure relay, oppure errore.
 4. **Avvio**: `STOR` sulla destinazione, `RETR` sulla sorgente; attesa di `150` su entrambi, poi di `226` su entrambi. I due canali di controllo si leggono in parallelo.
 5. **Durante**: nessun dato passa dal client, quindi l'avanzamento è solo tempo trascorso, più un sondaggio opzionale della dimensione sulla destinazione attraverso una seconda sessione. Anti-idle attivo.
@@ -126,7 +126,7 @@ La matrice delle combinazioni server × server × protezione da provare è nel d
 
 ### Relay
 
-Per le coppie senza FXP: lettura in streaming dalla sorgente e scrittura sulla destinazione attraverso `RemoteFs`, senza passare dal disco, con ripresa quando entrambi i lati la supportano. Mostra avanzamento e velocità reali, a differenza dell'FXP.
+Per le coppie senza FXP, e per i siti impostati sul metodo "Indirect (protocol independent)": lettura in streaming dalla sorgente e scrittura sulla destinazione attraverso `RemoteFs`, senza passare dal disco, con ripresa quando entrambi i lati la supportano. Mostra avanzamento e velocità reali, a differenza dell'FXP.
 
 ## `lightfxp-config` — impostazioni e segreti
 

@@ -91,7 +91,7 @@ Dettagli in 05.
 - Orchestratore FXP come descritto in 02: scelta del lato passivo, metodo alternativo, ripresa, `PRET`.
 - FXP protetto con `SSCN` e con `CPSV`; ripieghi configurabili.
 - Gestione degli errori dei due canali di controllo in parallelo, `ABOR` su entrambi.
-- Specifiche glftpd: `STAT -l` come listato predefinito, XDUPE, chiusura delle sessioni fantasma, `IDNT`, messaggi dello zipscript nel log, comandi `SITE` d'uso comune.
+- Specifiche glftpd: `STAT -l` come listato predefinito, XDUPE (modalità 2 e 3 come FlashFXP), chiusura delle sessioni fantasma con `!utente` (estensione), messaggi dello zipscript nel log, comandi `SITE` d'uso comune.
 - CLI: `lightfxp fxp sorgente destinazione`.
 - Esecuzione dell'intera matrice FXP di 05.
 
@@ -110,9 +110,9 @@ Dettagli in 05.
 ## Fase 7 — Motore: coda e regole
 
 - Coda con tutti i tipi di elemento, espansione delle cartelle, riordino, pausa, ripetizione, salvataggio e caricamento, ripristino dopo un crash.
-- Tabella "file esistente" per download, upload e FXP.
+- Regole di trasferimento: lista ordinata con dimensione, data, tipo e azione, più i ripieghi e le opzioni avanzate (vedi 02 e 04 §4.9).
 - Skiplist, lista di priorità, trasferimento selettivo, filtri.
-- Tentativi e riconnessione; sessioni multiple per sito; trasferimenti simultanei.
+- Tentativi e riconnessione, con contatori separati per upload, download e sito-a-sito; sessioni multiple per sito e trasferimenti simultanei come estensione.
 - Limiti di banda.
 - Azioni a fine coda.
 - Bus degli eventi; CLI `lightfxp queue run file`.
@@ -166,8 +166,9 @@ Dettagli in 05.
 
 Dettagli in 07.
 
-- Procurare i file campione.
-- Analisi dei formati; `flashfxp.ini`, `Sites.dat` con e senza master password, code `.fqf`, comandi personalizzati, skiplist.
+- Procurare i file campione per ricavare i nomi delle chiavi non documentate.
+- `Sites.dat` e `Quick.dat` (INI, password con XOR a chiave nota), `FlashFXP.ini`, code `.fqf`, `bookmarks.dat`, `Skiplist.dat`, `Favorite.dat`, `cmdv2.dat`, `Stats.dat`, export `.ftp` in XML.
+- File protetti da "Application Password Protection": rilevati e rifiutati con istruzioni per disattivarla.
 - Procedura guidata di import con anteprima e rapporto di ciò che non è stato convertito.
 
 **Fatto quando:** un'installazione FlashFXP di prova con siti, password, code e comandi noti viene importata e il risultato coincide voce per voce con i valori attesi.

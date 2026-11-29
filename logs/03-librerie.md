@@ -83,7 +83,6 @@ Un controllo in CI fallisce se una chiave esiste in inglese ma manca in una dell
 
 | Crate | Versione | Uso |
 |-------|----------|-----|
-| `winnow` | 1.0.5 | Parser delle risposte FTP e dei listati |
 | `encoding_rs` | 0.8.44 | Nomi di file non UTF-8 (CP1251, CP1252, ISO-8859-x, Shift-JIS…) |
 | `jiff` | 1.0.3 | Date, fusi orari dei server, pianificatore |
 | `globset` / `regex` | 0.4.22 / 1.13.2 | Skiplist, filtri, lista di priorità, evidenziazione dei file |
@@ -99,9 +98,8 @@ Un controllo in CI fallisce se una chiave esiste in inglese ma manca in una dell
 |-------|----------|-----|
 | `rust-ini` | 0.21.3 | `flashfxp.ini` |
 | `quick-xml` | 0.42.0 | Export XML dei siti, se il formato risulta XML |
-| `des`, `aes`, `blowfish`, `cbc` | 0.9.0 / 0.9.4 / 0.10.0 / 0.2.1 | Candidati per decifrare `Sites.dat`. L'algoritmo reale va stabilito dall'analisi del formato (07); nel workspace entra solo quello che serve. |
 
-Questi cifrari restano confinati nel crate `lightfxp-import` e non si usano per nient'altro.
+Le password di `Sites.dat` sono offuscate con uno XOR a chiave fissa: per leggerle non serve nessuna libreria crittografica. I cifrari a blocchi (`aes` 0.9.4, `blowfish` 0.10.0, `des` 0.9.0, `cbc` 0.2.1) servirebbero solo per leggere i file protetti dalla "Application Password Protection", il cui algoritmo non è documentato: per ora quel caso è fuori ambito (vedi 07) e nessuno di questi crate entra nel workspace.
 
 ## Test
 

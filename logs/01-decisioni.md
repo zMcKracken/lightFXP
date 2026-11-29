@@ -12,12 +12,12 @@ LightFXP è una riscrittura in Rust del client FTP/FXP FlashFXP (riferimento: li
 
 | # | Tema | Decisione | Conseguenze |
 |---|------|-----------|-------------|
-| D1 | Protocolli | FTP, FTPS (esplicito e implicito), SFTP. FXP solo tra server FTP/FTPS. | SFTP non fa FXP: tra coppie senza FXP si usa il relay attraverso il client (D9). |
+| D1 | Protocolli | FTP, FTPS (esplicito e implicito), SFTP. FXP solo tra server FTP/FTPS. | SFTP non fa FXP: tra coppie senza FXP si usa il relay attraverso il client (C4). |
 | D2 | S3 | Fuori dal progetto. | Nessuna astrazione tarata su object storage. Il laboratorio Docker non include S3. |
 | D3 | Toolkit GUI | egui / eframe. | Puro Rust, un solo binario. Aspetto uguale su tutti gli OS. Il trascinamento di file *dall'app verso* il file manager di sistema non è supportato da winit: va trattato come limite noto (vedi 08). |
 | D4 | TLS | rustls di default; backend OpenSSL opzionale, attivabile solo sul singolo sito marcato "legacy". | Serve un'astrazione `TlsBackend` con due implementazioni. Il sito legacy mostra un avviso permanente. |
 | D5 | Fedeltà UI | Stesse funzioni e stesse opzioni, interfaccia ripensata. | Non si clona il layout dei dialoghi. Ogni opzione di FlashFXP deve però esistere ed essere rintracciabile: l'inventario (04) mappa ogni opzione originale su una chiave di configurazione LightFXP. |
-| D6 | Import da FlashFXP | Import completo: siti con tutte le opzioni e le password, code, comandi personalizzati, skiplist. | Richiede di decodificare `Sites.dat` (cifrato). File campione non disponibili per ora: l'import è l'ultima fase e i campioni vanno procurati quando ci si arriva (vedi 07). |
+| D6 | Import da FlashFXP | Import completo: siti con tutte le opzioni e le password, code, comandi personalizzati, skiplist. | `Sites.dat` è risultato un INI in chiaro con password offuscate da uno XOR a chiave nota, quindi l'import è fattibile senza reverse engineering. Restano da ricavare i nomi di molte chiavi: servono file campione, non disponibili per ora, da procurare quando si arriva a quella fase (vedi 07). |
 | D7 | Distribuzione | Open source pubblico. | Repository pubblico, CI che produce i binari per i tre OS, pacchetti, firma del codice. |
 | D8 | Licenza | GPL-3.0-or-later. | Tutte le dipendenze devono essere compatibili con GPLv3. Le licenze delle librerie chiave sono state verificate (vedi 03). `cargo-deny` lo impone in CI. |
 | D9 | Lingue UI | Inglese, italiano, spagnolo, russo, tedesco, francese. | Tutte le stringhe passano da file Fluent dal primo giorno. L'inglese è la lingua sorgente. Il russo richiede font con cirillico e regole di plurale (Fluent le gestisce). |
@@ -32,10 +32,11 @@ Scelte tecniche fatte senza chiedere perché hanno un default sensato. Se una no
 | C1 | Nome | LightFXP, prefisso crate `lightfxp-`. | È il nome della cartella di progetto. |
 | C2 | Motore FTP | Scritto in casa, non basato su `suppaftp`. | FXP, SSCN, CPSV, PRET, XDUPE, `STAT -l`, comandi raw, log riga per riga e le eccezioni per singolo server richiedono il controllo completo del canale di controllo. Nessuna libreria esistente li espone tutti. |
 | C3 | Ordine di costruzione | Prima il motore senza interfaccia più una CLI, poi la GUI. | Il motore si prova contro i server Docker in modo automatico; la GUI arriva su fondamenta già testate. |
-| C4 | Relay | Trasferimento sito-a-sito attraverso il client per le coppie senza FXP (SFTP↔FTP, SFTP↔SFTP, FXP rifiutato dal server). | Estensione rispetto a FlashFXP, a costo basso una volta che esiste il filesystem remoto astratto. È sempre un'azione esplicita o un fallback dichiarato, mai silenzioso. |
+| C4 | Relay | Trasferimento sito-a-sito attraverso il client per le coppie senza FXP (SFTP↔FTP, SFTP↔SFTP, FXP rifiutato dal server), in streaming senza file temporaneo. | Corrisponde al metodo "Indirect (protocol independent)" di FlashFXP, che però passa da un file temporaneo. È sempre un'azione esplicita o un fallback dichiarato, mai silenzioso. |
 | C5 | Lingua dei documenti | Questo piano è in italiano. Codice, commenti, messaggi di commit e documentazione pubblica del repository in inglese. | Il progetto è open source pubblico. |
 | C6 | Codice unsafe | `#![forbid(unsafe_code)]` in tutti i crate di LightFXP. | L'unsafe resta confinato nelle dipendenze verificate. |
 | C7 | Persistenza | Impostazioni e siti in TOML leggibile; segreti nel vault; coda, statistiche, cache e chiavi host in un database embedded. | I file di testo si possono controllare e versionare; i dati voluminosi no. |
+| C9 | Estensioni | LightFXP aggiunge alcune funzioni che FlashFXP non ha (`CPSV`, trasferimenti simultanei, TLS 1.3, login `!utente` su glftpd, CLI). Sono elencate in 04 e sono spente di default dove cambiano il comportamento. | "Copiare tutte le opzioni" è il minimo, non il massimo: servono alla compatibilità con glftpd. |
 | C8 | Backend legacy nei binari ufficiali | Il backend OpenSSL è compilato nei binari rilasciati ma inattivo finché un sito non lo richiede esplicitamente. | Senza, la "massima compatibilità" richiederebbe a ogni utente di ricompilare. |
 
 ## Fuori ambito
