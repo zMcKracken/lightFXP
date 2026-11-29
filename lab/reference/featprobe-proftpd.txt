@@ -1,0 +1,134 @@
+
+=== PROBE proftpd tls=False
+  login ok in 0.01s; banner: 220 ProFTPD Server (lab-proftpd) [10.213.77.21]
+  FEAT: 211-Features: |  AUTH TLS |  CCC |  CLNT |  CSID |  EPRT |  EPSV |  HASH CRC32;MD5;SHA-1*;SHA-256;SHA-512; |  HOST |  LANG en-US* |  MD5 |  MDTM |  MFF modify;UNIX.group;UNIX.mode; |  MFMT |  MLST modify*;perm*;size*;type*;unique*;UNIX.group*;UNIX.groupname*;UNIX.mode*;UNIX.owner*;UNIX.ownername*; |  MODE Z |  PBSZ |  PROT |  RANG STREAM |  REST STREAM |  SITE COPY |  SITE MKDIR |  SITE RMDIR |  SITE SYMLINK |  SITE UTIME |  SIZE |  SSCN |  TVFS |  UTF8 |  XCRC |  XMD5 |  XSHA |  XSHA1 |  XSHA256 |  XSHA512 | 211 End
+  SYST: 215 UNIX Type: L8
+  upload(PASV) ok p500848.bin
+  'PRET LIST'                                -> ERR 500 PRET not understood
+  'PRET RETR p500848.bin'                    -> ERR 500 PRET not understood
+  'SSCN'                                     -> ERR 500 SSCN not understood
+  'SSCN ON'                                  -> ERR 500 SSCN not understood
+  'SSCN OFF'                                 -> ERR 500 SSCN not understood
+  'CPSV'                                     -> ERR 500 CPSV not understood
+  'ABOR'                                     -> 226 Abort successful
+  'SITE XDUPE 3'                             -> ERR 500 'SITE XDUPE' not understood
+  'XDUPE 3'                                  -> ERR 500 XDUPE not understood
+  'STAT -l'                                  -> 212-Status of .: |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 . |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 .. |  -rw-r--r-…
+  'STAT -la /'                               -> 212-Status of /: |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 . |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 .. |  -rw-r--r-…
+  'MLST p500848.bin'                         -> 250-Start of list for p500848.bin |  modify=20261129185349;perm=adfrw;size=4096;type=file;unique=94U514C129;UNIX.group=1000;UNIX.groupname=1000;UNIX.m…
+  'MDTM p500848.bin'                         -> 213 20261129185349
+  'MFMT 20200102030405 p500848.bin'          -> 213 Modify=20200102030405; p500848.bin
+  'MDTM 20200102030405 p500848.bin'          -> ERR 550 20200102030405 p500848.bin: No such file or directory
+  'SITE UTIME p500848.bin 20200102030405 20200102030405 20200102030405 UTC' -> 200 SITE UTIME command successful
+  'SIZE p500848.bin'                         -> 213 4096
+  'XCRC p500848.bin'                         -> 250-Computing CRC32 digest | 250 3A5AC385
+  'XMD5 p500848.bin'                         -> 250-Computing MD5 digest | 250 0A2F4B78025D0C9C588B1B6733D72F14
+  'XSHA1 p500848.bin'                        -> 250-Computing SHA1 digest | 250 DD04B13D41B1F1DE9C5F426D5B755BE0B8DA8A41
+  'HASH p500848.bin'                         -> 213-Computing SHA-1 digest | 213 SHA-1 0-4096 dd04b13d41b1f1de9c5f426d5b755be0b8da8a41 p500848.bin
+  'MODE Z'                                   -> 200 OK
+  'MODE S'                                   -> 200 Mode set to S
+  'EPSV'                                     -> 229 Entering Extended Passive Mode (|||50322|)
+  'ABOR'                                     -> 226 Abort successful
+  'CEPR ON'                                  -> ERR 500 CEPR not understood
+  'CLNT labprobe'                            -> 200 OK
+  'OPTS UTF8 ON'                             -> 200 UTF8 set to on
+  'OPTS MLST type;size;modify;'              -> 200 MLST OPTS type;size;modify;
+  'REST 100'                                 -> 350 Restarting at 100. Send STORE or RETRIEVE to initiate transfer
+  'REST 0'                                   -> 350 Restarting at 0. Send STORE or RETRIEVE to initiate transfer
+  'ALLO 100'                                 -> 202 No storage allocation necessary
+  'NOOP'                                     -> 200 NOOP command successful
+  'LANG'                                     -> ERR 500 Unable to handle command
+  'HOST lab.test'                            -> ERR 503 Bad sequence of commands
+  'PWD'                                      -> 257 "/" is the current directory
+  'XPWD'                                     -> 257 "/" is the current directory
+  'SITE HELP'                                -> 214-The following SITE commands are recognized (* =>'s unimplemented) |  CPFR <sp> pathname |  CPTO <sp> pathname |  UTIME <sp> YYYYMMDDhhmm[ss] <sp> …
+  'SITE WHO'                                 -> ERR 500 'SITE WHO' not understood
+  'SITE NEW'                                 -> ERR 500 'SITE NEW' not understood
+  'SITE DUPE test'                           -> ERR 500 'SITE DUPE' not understood
+  'SITE CHMOD 644 p500848.bin'               -> 200 SITE CHMOD command successful
+  'SITE INVITE nick'                         -> ERR 500 'SITE INVITE' not understood
+  'SITE IDLE 100'                            -> ERR 500 'SITE IDLE' not understood
+  'SITE STAT'                                -> ERR 500 'SITE STAT' not understood
+  'SITE SYMLINK a b'                         -> ERR 550 SYMLINK a b: No such file or directory
+  'SITE CPFR p500848.bin'                    -> 350 File or directory exists, ready for destination name
+  'AVBL'                                     -> ERR 500 AVBL not understood
+  'THMB'                                     -> ERR 500 THMB not understood
+  'COMB'                                     -> ERR 500 COMB not understood
+  'RMDA x'                                   -> ERR 500 RMDA not understood
+  'DSIZ /'                                   -> ERR 500 DSIZ not understood
+  'SPSV'                                     -> ERR 500 SPSV not understood
+  'LPSV'                                     -> ERR 500 LPSV not understood
+  'HELP'                                     -> 214-The following commands are recognized (* =>'s unimplemented): |  CWD     XCWD    CDUP    XCUP    SMNT*   QUIT    PORT    PASV     |  EPRT    EPSV …
+  MLSD ok, 6 lines; first: modify=20261129185349;type=cdir; .
+  LIST ok, 4 lines; first: -rw-r--r--   1 tester   1000         4096 Jan  2  2020 p500848.bin
+  LIST -al ok, 6 lines; first: drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 .
+  NLST ok, 4 lines; first: welcome.msg
+  LIST active(PORT) ok 4
+
+=== PROBE proftpd tls=True
+  login ok in 0.41s; banner: 220 ProFTPD Server (lab-proftpd) [10.213.77.21]
+  ctrl TLS: TLSv1.3 TLS_AES_256_GCM_SHA384
+  FEAT: 211-Features: |  AUTH TLS |  CCC |  CLNT |  CSID |  EPRT |  EPSV |  HASH CRC32;MD5;SHA-1*;SHA-256;SHA-512; |  HOST |  LANG en-US* |  MD5 |  MDTM |  MFF modify;UNIX.group;UNIX.mode; |  MFMT |  MLST modify*;perm*;size*;type*;unique*;UNIX.group*;UNIX.groupname*;UNIX.mode*;UNIX.owner*;UNIX.ownername*; |  MODE Z |  PBSZ |  PROT |  RANG STREAM |  REST STREAM |  SITE COPY |  SITE MKDIR |  SITE RMDIR |  SITE SYMLINK |  SITE UTIME |  SIZE |  SSCN |  TVFS |  UTF8 |  XCRC |  XMD5 |  XSHA |  XSHA1 |  XSHA256 |  XSHA512 | 211 End
+  SYST: 215 UNIX Type: L8
+  upload(PASV) ok p524403.bin
+  'PRET LIST'                                -> ERR 500 PRET not understood
+  'PRET RETR p524403.bin'                    -> ERR 500 PRET not understood
+  'SSCN'                                     -> 200 SSCN:SERVER METHOD
+  'SSCN ON'                                  -> 200 SSCN:CLIENT METHOD
+  'SSCN OFF'                                 -> 200 SSCN:SERVER METHOD
+  'CPSV'                                     -> ERR 500 CPSV not understood
+  'ABOR'                                     -> 226 Abort successful
+  'SITE XDUPE 3'                             -> ERR 500 'SITE XDUPE' not understood
+  'XDUPE 3'                                  -> ERR 500 XDUPE not understood
+  'STAT -l'                                  -> 212-Status of .: |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 . |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 .. |  -rw-r--r-…
+  'STAT -la /'                               -> 212-Status of /: |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 . |  drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 .. |  -rw-r--r-…
+  'MLST p524403.bin'                         -> 250-Start of list for p524403.bin |  modify=20261129185349;perm=adfrw;size=4096;type=file;unique=94U514C143;UNIX.group=1000;UNIX.groupname=1000;UNIX.m…
+  'MDTM p524403.bin'                         -> 213 20261129185349
+  'MFMT 20200102030405 p524403.bin'          -> 213 Modify=20200102030405; p524403.bin
+  'MDTM 20200102030405 p524403.bin'          -> ERR 550 20200102030405 p524403.bin: No such file or directory
+  'SITE UTIME p524403.bin 20200102030405 20200102030405 20200102030405 UTC' -> 200 SITE UTIME command successful
+  'SIZE p524403.bin'                         -> 213 4096
+  'XCRC p524403.bin'                         -> 250-Computing CRC32 digest | 250 8FA39FBC
+  'XMD5 p524403.bin'                         -> 250-Computing MD5 digest | 250 848FD3C4C53805CB3C554620F9A399CA
+  'XSHA1 p524403.bin'                        -> 250-Computing SHA1 digest | 250 25DD8C329CE536283200ABA5BDCC2E349B17D12A
+  'HASH p524403.bin'                         -> 213-Computing SHA-1 digest | 213 SHA-1 0-4096 25dd8c329ce536283200aba5bdcc2e349b17d12a p524403.bin
+  'MODE Z'                                   -> 200 OK
+  'MODE S'                                   -> 200 Mode set to S
+  'EPSV'                                     -> 229 Entering Extended Passive Mode (|||50307|)
+  'ABOR'                                     -> 226 Abort successful
+  'CEPR ON'                                  -> ERR 500 CEPR not understood
+  'CLNT labprobe'                            -> 200 OK
+  'OPTS UTF8 ON'                             -> 200 UTF8 set to on
+  'OPTS MLST type;size;modify;'              -> 200 MLST OPTS type;size;modify;
+  'REST 100'                                 -> 350 Restarting at 100. Send STORE or RETRIEVE to initiate transfer
+  'REST 0'                                   -> 350 Restarting at 0. Send STORE or RETRIEVE to initiate transfer
+  'ALLO 100'                                 -> 202 No storage allocation necessary
+  'NOOP'                                     -> 200 NOOP command successful
+  'LANG'                                     -> ERR 500 Unable to handle command
+  'HOST lab.test'                            -> ERR 503 Bad sequence of commands
+  'PWD'                                      -> 257 "/" is the current directory
+  'XPWD'                                     -> 257 "/" is the current directory
+  'SITE HELP'                                -> 214-The following SITE commands are recognized (* =>'s unimplemented) |  CPFR <sp> pathname |  CPTO <sp> pathname |  UTIME <sp> YYYYMMDDhhmm[ss] <sp> …
+  'SITE WHO'                                 -> ERR 500 'SITE WHO' not understood
+  'SITE NEW'                                 -> ERR 500 'SITE NEW' not understood
+  'SITE DUPE test'                           -> ERR 500 'SITE DUPE' not understood
+  'SITE CHMOD 644 p524403.bin'               -> 200 SITE CHMOD command successful
+  'SITE INVITE nick'                         -> ERR 500 'SITE INVITE' not understood
+  'SITE IDLE 100'                            -> ERR 500 'SITE IDLE' not understood
+  'SITE STAT'                                -> ERR 500 'SITE STAT' not understood
+  'SITE SYMLINK a b'                         -> ERR 550 SYMLINK a b: No such file or directory
+  'SITE CPFR p524403.bin'                    -> 350 File or directory exists, ready for destination name
+  'AVBL'                                     -> ERR 500 AVBL not understood
+  'THMB'                                     -> ERR 500 THMB not understood
+  'COMB'                                     -> ERR 500 COMB not understood
+  'RMDA x'                                   -> ERR 500 RMDA not understood
+  'DSIZ /'                                   -> ERR 500 DSIZ not understood
+  'SPSV'                                     -> ERR 500 SPSV not understood
+  'LPSV'                                     -> ERR 500 LPSV not understood
+  'HELP'                                     -> 214-The following commands are recognized (* =>'s unimplemented): |  CWD     XCWD    CDUP    XCUP    SMNT*   QUIT    PORT    PASV     |  EPRT    EPSV …
+  MLSD ok, 6 lines; first: modify=20261129185349;type=cdir; .
+  LIST ok, 4 lines; first: -rw-r--r--   1 tester   1000         4096 Jan  2  2020 p524403.bin
+  LIST -al ok, 6 lines; first: drwxr-xr-x   1 tester   1000           70 Nov 29 18:53 .
+  NLST ok, 4 lines; first: welcome.msg
+  LIST active(PORT) ok 4
+  CCC -> 200 Clearing control channel protection

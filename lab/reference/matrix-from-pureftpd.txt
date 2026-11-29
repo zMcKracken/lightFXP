@@ -1,0 +1,388 @@
+ pureftpd -> gl1       plain     passive=dst: OK
+ pureftpd -> gl1       plain     passive=src: OK
+ pureftpd -> gl1       none      passive=dst: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      gl1 > PASV
+      gl1 < 227 Entering Passive Mode (10,213,77,11,195,211)
+      pureftpd > PORT 10,213,77,11,195,211
+      pureftpd < 200-FXP transfer: from 10.213.77.5 to 10.213.77.11
+pureftpd < 200 PORT command successful
+      gl1 > STOR x3891898.bin
+      pureftpd > RETR x3891898.bin
+      pureftpd < 150-Connecting to port 50131
+pureftpd < 150 293.0 kbytes to download
+      gl1 < 150 Opening BINARY mode data connection for x3891898.bin using SSL/TLS.
+      pureftpd ! EOFError('control connection closed')
+      gl1 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl1 > SIZE x3891898.bin
+      gl1 < 550 x3891898.bin: No such file or directory.
+      pureftpd > DELE x3891898.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+ pureftpd -> gl1       none      passive=src: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      pureftpd > PASV
+      pureftpd < 227 Entering Passive Mode (10,213,77,22,196,233)
+      gl1 > PORT 10,213,77,22,196,233
+      gl1 < 200 PORT command successful.
+      pureftpd > RETR x9288711.bin
+      gl1 > STOR x9288711.bin
+      gl1 < 150 Opening BINARY mode data connection for x9288711.bin using SSL/TLS.
+      pureftpd < 150-Accepted data connection
+pureftpd < 150 293.0 kbytes to download
+      gl1 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      pureftpd ! EOFError('control connection closed')
+      gl1 > SIZE x9288711.bin
+      gl1 < 550 x9288711.bin: No such file or directory.
+      pureftpd > DELE x9288711.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+ pureftpd -> gl1       sscn-act  passive=dst: FAIL: active side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      gl1 > TYPE I
+      gl1 < 200 Type set to I.
+      gl1 > PBSZ 0
+      gl1 < 200 PBSZ 0 successful
+      gl1 > PROT P
+      gl1 < 200 Protection set to Private
+      # seed x4430409.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> gl1, mode=sscn-act, passive side=gl1, active side=pureftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> gl1       sscn-act  passive=src: OK
+ pureftpd -> gl1       sscn-pasv passive=dst: OK
+ pureftpd -> gl1       sscn-pasv passive=src: FAIL: passive side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      gl1 > TYPE I
+      gl1 < 200 Type set to I.
+      gl1 > PBSZ 0
+      gl1 < 200 PBSZ 0 successful
+      gl1 > PROT P
+      gl1 < 200 Protection set to Private
+      # seed x2139344.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> gl1, mode=sscn-pasv, passive side=pureftpd, active side=gl1
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> gl1       cpsv      passive=dst: OK
+ pureftpd -> gl1       cpsv      passive=src: FAIL: passive side refused CPSV (500 Unknown command)
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      gl1 > TYPE I
+      gl1 < 200 Type set to I.
+      gl1 > PBSZ 0
+      gl1 < 200 PBSZ 0 successful
+      gl1 > PROT P
+      gl1 < 200 Protection set to Private
+      # seed x3636929.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> gl1, mode=cpsv, passive side=pureftpd, active side=gl1
+      pureftpd > CPSV
+      pureftpd < 500 Unknown command
+ pureftpd -> gl2       plain     passive=dst: OK
+ pureftpd -> gl2       plain     passive=src: OK
+ pureftpd -> gl2       none      passive=dst: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      gl2 > PASV
+      gl2 < 227 Entering Passive Mode (10,213,77,12,195,252)
+      pureftpd > PORT 10,213,77,12,195,252
+      pureftpd < 200-FXP transfer: from 10.213.77.5 to 10.213.77.12
+pureftpd < 200 PORT command successful
+      gl2 > STOR x1642959.bin
+      pureftpd > RETR x1642959.bin
+      pureftpd < 150-Connecting to port 50172
+pureftpd < 150 293.0 kbytes to download
+      gl2 < 150 Opening BINARY mode data connection for x1642959.bin using SSL/TLS.
+      pureftpd ! EOFError('control connection closed')
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl2 > SIZE x1642959.bin
+      gl2 < 550 x1642959.bin: No such file or directory.
+      pureftpd > DELE x1642959.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+ pureftpd -> gl2       none      passive=src: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      pureftpd > PASV
+      pureftpd < 227 Entering Passive Mode (10,213,77,22,196,228)
+      gl2 > PORT 10,213,77,22,196,228
+      gl2 < 200 PORT command successful.
+      pureftpd > RETR x0353434.bin
+      gl2 > STOR x0353434.bin
+      gl2 < 150 Opening BINARY mode data connection for x0353434.bin using SSL/TLS.
+      pureftpd < 150-Accepted data connection
+pureftpd < 150 293.0 kbytes to download
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      pureftpd ! EOFError('control connection closed')
+      gl2 > SIZE x0353434.bin
+      gl2 < 550 x0353434.bin: No such file or directory.
+      pureftpd > DELE x0353434.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+ pureftpd -> gl2       sscn-act  passive=dst: FAIL: active side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      gl2 > TYPE I
+      gl2 < 200 Type set to I.
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      # seed x6555207.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> gl2, mode=sscn-act, passive side=gl2, active side=pureftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> gl2       sscn-act  passive=src: OK
+ pureftpd -> gl2       sscn-pasv passive=dst: OK
+ pureftpd -> gl2       sscn-pasv passive=src: FAIL: passive side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      gl2 > TYPE I
+      gl2 < 200 Type set to I.
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      # seed x5264550.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> gl2, mode=sscn-pasv, passive side=pureftpd, active side=gl2
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> gl2       cpsv      passive=dst: OK
+ pureftpd -> gl2       cpsv      passive=src: FAIL: passive side refused CPSV (500 Unknown command)
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      gl2 > TYPE I
+      gl2 < 200 Type set to I.
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      # seed x7993989.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> gl2, mode=cpsv, passive side=pureftpd, active side=gl2
+      pureftpd > CPSV
+      pureftpd < 500 Unknown command
+ pureftpd -> proftpd   plain     passive=dst: OK
+ pureftpd -> proftpd   plain     passive=src: OK
+ pureftpd -> proftpd   none      passive=dst: FAIL: TimeoutError('The read operation timed out')
+      pureftpd > PORT 10,213,77,21,196,137
+      pureftpd < 200-FXP transfer: from 10.213.77.5 to 10.213.77.21
+pureftpd < 200 PORT command successful
+      proftpd > STOR x7020528.bin
+      pureftpd > RETR x7020528.bin
+      pureftpd < 150-Connecting to port 50313
+pureftpd < 150 293.0 kbytes to download
+      proftpd < 150 Opening BINARY mode data connection for x7020528.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+      proftpd ! TimeoutError('The read operation timed out')
+      proftpd > SIZE x7020528.bin
+      proftpd ! TimeoutError('The read operation timed out')
+      pureftpd > DELE x7020528.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+      proftpd > DELE x7020528.bin
+      proftpd ! TimeoutError('The read operation timed out')
+ pureftpd -> proftpd   none      passive=src: FAIL: TimeoutError('The read operation timed out')
+      proftpd > PORT 10,213,77,22,196,241
+      proftpd < 200 PORT command successful
+      pureftpd > RETR x4870720.bin
+      proftpd > STOR x4870720.bin
+      proftpd < 150 Opening BINARY mode data connection for x4870720.bin
+      pureftpd < 150-Accepted data connection
+pureftpd < 150 293.0 kbytes to download
+      proftpd ! TimeoutError('The read operation timed out')
+      pureftpd ! TimeoutError('The read operation timed out')
+      proftpd > SIZE x4870720.bin
+      proftpd ! TimeoutError('The read operation timed out')
+      pureftpd > DELE x4870720.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+      proftpd > DELE x4870720.bin
+      proftpd ! TimeoutError('The read operation timed out')
+ pureftpd -> proftpd   sscn-act  passive=dst: FAIL: active side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      proftpd > TYPE I
+      proftpd < 200 Type set to I
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      # seed x3270412.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> proftpd, mode=sscn-act, passive side=proftpd, active side=pureftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> proftpd   sscn-act  passive=src: OK
+ pureftpd -> proftpd   sscn-pasv passive=dst: OK
+ pureftpd -> proftpd   sscn-pasv passive=src: FAIL: passive side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      proftpd > TYPE I
+      proftpd < 200 Type set to I
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      # seed x3811454.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> proftpd, mode=sscn-pasv, passive side=pureftpd, active side=proftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> proftpd   cpsv      passive=dst: FAIL: passive side refused CPSV (500 CPSV not understood)
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      proftpd > TYPE I
+      proftpd < 200 Type set to I
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      # seed x0068936.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> proftpd, mode=cpsv, passive side=proftpd, active side=pureftpd
+      proftpd > CPSV
+      proftpd < 500 CPSV not understood
+ pureftpd -> proftpd   cpsv      passive=src: FAIL: passive side refused CPSV (500 Unknown command)
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      proftpd > TYPE I
+      proftpd < 200 Type set to I
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      # seed x8987549.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> proftpd, mode=cpsv, passive side=pureftpd, active side=proftpd
+      pureftpd > CPSV
+      pureftpd < 500 Unknown command
+ pureftpd -> vsftpd    plain     passive=dst: OK
+ pureftpd -> vsftpd    plain     passive=src: OK
+ pureftpd -> vsftpd    none      passive=dst: FAIL: TimeoutError('The read operation timed out')
+      pureftpd > PORT 10,213,77,23,197,91
+      pureftpd < 200-FXP transfer: from 10.213.77.5 to 10.213.77.23
+pureftpd < 200 PORT command successful
+      vsftpd > STOR x2041173.bin
+      pureftpd > RETR x2041173.bin
+      pureftpd < 150-Connecting to port 50523
+pureftpd < 150 293.0 kbytes to download
+      vsftpd < 150 Ok to send data.
+      pureftpd ! TimeoutError('The read operation timed out')
+      vsftpd ! TimeoutError('The read operation timed out')
+      vsftpd > SIZE x2041173.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+      pureftpd > DELE x2041173.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+      vsftpd > DELE x2041173.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+ pureftpd -> vsftpd    none      passive=src: FAIL: TimeoutError('The read operation timed out')
+      vsftpd > PORT 10,213,77,22,196,233
+      vsftpd < 200 PORT command successful. Consider using PASV.
+      pureftpd > RETR x0960921.bin
+      vsftpd > STOR x0960921.bin
+      vsftpd < 150 Ok to send data.
+      pureftpd < 150-Accepted data connection
+pureftpd < 150 293.0 kbytes to download
+      vsftpd ! TimeoutError('The read operation timed out')
+      pureftpd ! TimeoutError('The read operation timed out')
+      vsftpd > SIZE x0960921.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+      pureftpd > DELE x0960921.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+      vsftpd > DELE x0960921.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+ pureftpd -> vsftpd    sscn-act  passive=dst: FAIL: active side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x8056977.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> vsftpd, mode=sscn-act, passive side=vsftpd, active side=pureftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> vsftpd    sscn-act  passive=src: FAIL: active side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x4640457.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> vsftpd, mode=sscn-act, passive side=pureftpd, active side=vsftpd
+      vsftpd > SSCN ON
+      vsftpd < 500 Unknown command.
+ pureftpd -> vsftpd    sscn-pasv passive=dst: FAIL: passive side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x7541500.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> vsftpd, mode=sscn-pasv, passive side=vsftpd, active side=pureftpd
+      vsftpd > SSCN ON
+      vsftpd < 500 Unknown command.
+ pureftpd -> vsftpd    sscn-pasv passive=src: FAIL: passive side refused SSCN ON
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x9619855.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> vsftpd, mode=sscn-pasv, passive side=pureftpd, active side=vsftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+ pureftpd -> vsftpd    cpsv      passive=dst: FAIL: passive side refused CPSV (500 Unknown command.)
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x0791152.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> vsftpd, mode=cpsv, passive side=vsftpd, active side=pureftpd
+      vsftpd > CPSV
+      vsftpd < 500 Unknown command.
+ pureftpd -> vsftpd    cpsv      passive=src: FAIL: passive side refused CPSV (500 Unknown command)
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x6486827.bin (300000 bytes) on pureftpd from the client
+      # FXP pureftpd -> vsftpd, mode=cpsv, passive side=pureftpd, active side=vsftpd
+      pureftpd > CPSV
+      pureftpd < 500 Unknown command

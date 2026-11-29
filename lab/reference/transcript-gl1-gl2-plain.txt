@@ -1,0 +1,53 @@
+ Container lfxplab-client-run-48d1ad5db902 Creating 
+ Container lfxplab-client-run-48d1ad5db902 Created 
+gl1 < 220 MY SITE NAME (glFTPd 2.17 [2.17] (39d7523) (Oct 20 2026) 64BiT Linux +TLS(OpenSSL 4.0.3 29 Sep 2026) +SSP +zlib-ng(2.3.3)) ready.
+gl1 > USER tester
+gl1 < 331 Password required for tester.
+gl1 > PASS ****
+gl1 < 230-                                _____
+gl1 < 230- ______________________________|__   |____ ________________________________
+gl1 < 230- \     _      /   _     /  _     /   |    |    _     /  _     /    _      /
+gl1 < 230-  \    \     /    /    /   /____/.   |    |    /    /   /____/.    /_____/
+gl1 < 230-   \________/____/    /______    |___|____|___/    /______    |____|
+gl1 < 230- .-=----------- /____/ ---- |____| --------- /____/ ---- |____| -------=-. 
+gl1 < 230- `-=-------------------------------------------------------------------=-'
+gl1 < 230-       `-----( Type 'site onel MESSAGE' to enter your message )-----'
+gl1 < 230 User tester logged in.
+gl2 < 220 MY SITE NAME (glFTPd 2.17 [2.17] (39d7523) (Oct 20 2026) 64BiT Linux +TLS(OpenSSL 4.0.3 29 Sep 2026) +SSP +zlib-ng(2.3.3)) ready.
+gl2 > USER tester
+gl2 < 331 Password required for tester.
+gl2 > PASS ****
+gl2 < 230-                                _____
+gl2 < 230- ______________________________|__   |____ ________________________________
+gl2 < 230- \     _      /   _     /  _     /   |    |    _     /  _     /    _      /
+gl2 < 230-  \    \     /    /    /   /____/.   |    |    /    /   /____/.    /_____/
+gl2 < 230-   \________/____/    /______    |___|____|___/    /______    |____|
+gl2 < 230- .-=----------- /____/ ---- |____| --------- /____/ ---- |____| -------=-. 
+gl2 < 230- `-=-------------------------------------------------------------------=-'
+gl2 < 230-       `-----( Type 'site onel MESSAGE' to enter your message )-----'
+gl2 < 230 User tester logged in.
+gl1 > TYPE I
+gl1 < 200 Type set to I.
+gl2 > TYPE I
+gl2 < 200 Type set to I.
+# seed x3350265.bin (300000 bytes) on gl1 from the client
+# FXP gl1 -> gl2, mode=plain, passive side=gl2, active side=gl1
+gl2 > PASV
+gl2 < 227 Entering Passive Mode (10,213,77,12,196,1)
+gl1 > PORT 10,213,77,12,196,1
+gl1 < 200 PORT command successful.
+gl2 > STOR x3350265.bin
+gl1 > RETR x3350265.bin
+gl1 < 150 Opening BINARY mode data connection for x3350265.bin (300000 bytes).
+gl2 < 150 Opening BINARY mode data connection for x3350265.bin.
+gl1 < 226- [Ul: 0.3MiB] [Dl: 3.1MiB] [Speed: 829373.00KiB/s] [Free: 123721MB]
+gl1 < 226  [Section: DEFAULT] [Credits: 14.6MiB] [Ratio: UL&DL: Unlimited]
+gl2 < 226- [Ul: 0.3MiB] [Dl: 2.9MiB] [Speed: 271570.00KiB/s] [Free: 123721MB]
+gl2 < 226  [Section: DEFAULT] [Credits: 14.6MiB] [Ratio: UL&DL: Unlimited]
+gl2 > SIZE x3350265.bin
+gl2 < 213 300000
+gl1 > DELE x3350265.bin
+gl1 < 250 DELE command successful.
+gl2 > DELE x3350265.bin
+gl2 < 250 DELE command successful.
+RESULT: OK

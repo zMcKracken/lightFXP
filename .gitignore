@@ -2,8 +2,8 @@
 **/*.rs.bk
 
 # Lab: generated certificates, downloaded server binaries and runtime data are never committed.
-/lab/.generated/
-/lab/.downloads/
+/lab/certs/
+/lab/results/
 
 # Local user data created when running from the source tree.
 /.lightfxp/

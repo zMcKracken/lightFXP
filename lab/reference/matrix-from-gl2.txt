@@ -1,0 +1,251 @@
+      gl2 -> gl1       plain     passive=dst: OK
+      gl2 -> gl1       plain     passive=src: OK
+      gl2 -> gl1       none      passive=dst: FAIL: 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl2 > PORT 10,213,77,11,195,185
+      gl2 < 200 PORT command successful.
+      gl1 > STOR x3747612.bin
+      gl2 > RETR x3747612.bin
+      gl2 < 150 Opening BINARY mode data connection for x3747612.bin (300000 bytes) using SSL/TLS.
+      gl1 < 150 Opening BINARY mode data connection for x3747612.bin using SSL/TLS.
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl1 < 435 Failed TLS negotiation on data channel (SSL_accept(data): (SSL_ERROR_SSL) error:0A000126:SSL routines::unexpected eof while reading), disconnected
+      gl1 > SIZE x3747612.bin
+      gl1 < 550 x3747612.bin: No such file or directory.
+      gl2 > DELE x3747612.bin
+      gl2 < 250 DELE command successful.
+      gl1 > DELE x3747612.bin
+      gl1 < 550 x3747612.bin: No such file or directory.
+      gl2 -> gl1       none      passive=src: FAIL: 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl1 > PORT 10,213,77,12,195,242
+      gl1 < 200 PORT command successful.
+      gl2 > RETR x3763993.bin
+      gl1 > STOR x3763993.bin
+      gl1 < 150 Opening BINARY mode data connection for x3763993.bin using SSL/TLS.
+      gl2 < 150 Opening BINARY mode data connection for x3763993.bin (300000 bytes) using SSL/TLS.
+      gl1 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl1 > SIZE x3763993.bin
+      gl1 < 550 x3763993.bin: No such file or directory.
+      gl2 > DELE x3763993.bin
+      gl2 < 250 DELE command successful.
+      gl1 > DELE x3763993.bin
+      gl1 < 550 x3763993.bin: No such file or directory.
+      gl2 -> gl1       sscn-act  passive=dst: OK
+      gl2 -> gl1       sscn-act  passive=src: OK
+      gl2 -> gl1       sscn-pasv passive=dst: OK
+      gl2 -> gl1       sscn-pasv passive=src: OK
+      gl2 -> gl1       cpsv      passive=dst: OK
+      gl2 -> gl1       cpsv      passive=src: OK
+      gl2 -> proftpd   plain     passive=dst: OK
+      gl2 -> proftpd   plain     passive=src: OK
+      gl2 -> proftpd   none      passive=dst: FAIL: 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl2 > PORT 10,213,77,21,196,147
+      gl2 < 200 PORT command successful.
+      proftpd > STOR x9408299.bin
+      gl2 > RETR x9408299.bin
+      gl2 < 150 Opening BINARY mode data connection for x9408299.bin (300000 bytes) using SSL/TLS.
+      proftpd < 150 Opening BINARY mode data connection for x9408299.bin
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      proftpd < 425 Unable to build data connection: Operation not permitted
+      proftpd > SIZE x9408299.bin
+      proftpd < 213 0
+      gl2 > DELE x9408299.bin
+      gl2 < 250 DELE command successful.
+      proftpd > DELE x9408299.bin
+      proftpd < 250 DELE command successful
+      gl2 -> proftpd   none      passive=src: FAIL: 425 Unable to build data connection: Operation not permitted
+      proftpd > PORT 10,213,77,12,196,14
+      proftpd < 200 PORT command successful
+      gl2 > RETR x7717023.bin
+      proftpd > STOR x7717023.bin
+      proftpd < 150 Opening BINARY mode data connection for x7717023.bin
+      gl2 < 150 Opening BINARY mode data connection for x7717023.bin (300000 bytes) using SSL/TLS.
+      proftpd < 425 Unable to build data connection: Operation not permitted
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      proftpd > SIZE x7717023.bin
+      proftpd < 213 0
+      gl2 > DELE x7717023.bin
+      gl2 < 250 DELE command successful.
+      proftpd > DELE x7717023.bin
+      proftpd < 250 DELE command successful
+      gl2 -> proftpd   sscn-act  passive=dst: OK
+      gl2 -> proftpd   sscn-act  passive=src: OK
+      gl2 -> proftpd   sscn-pasv passive=dst: OK
+      gl2 -> proftpd   sscn-pasv passive=src: OK
+      gl2 -> proftpd   cpsv      passive=dst: FAIL: passive side refused CPSV (500 CPSV not understood)
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      proftpd > TYPE I
+      proftpd < 200 Type set to I
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      # seed x4367679.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> proftpd, mode=cpsv, passive side=proftpd, active side=gl2
+      proftpd > CPSV
+      proftpd < 500 CPSV not understood
+      gl2 -> proftpd   cpsv      passive=src: OK
+      gl2 -> pureftpd  plain     passive=dst: OK
+      gl2 -> pureftpd  plain     passive=src: OK
+      gl2 -> pureftpd  none      passive=dst: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      # seed x7396985.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> pureftpd, mode=none, passive side=pureftpd, active side=gl2
+      pureftpd > PASV
+      pureftpd < 227 Entering Passive Mode (10,213,77,22,197,13)
+      gl2 > PORT 10,213,77,22,197,13
+      gl2 < 200 PORT command successful.
+      pureftpd > STOR x7396985.bin
+      gl2 > RETR x7396985.bin
+      gl2 < 150 Opening BINARY mode data connection for x7396985.bin (300000 bytes) using SSL/TLS.
+      pureftpd < 150 Accepted data connection
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      pureftpd ! EOFError('control connection closed')
+      pureftpd > SIZE x7396985.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+      gl2 -> pureftpd  none      passive=src: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      # seed x9709629.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> pureftpd, mode=none, passive side=gl2, active side=pureftpd
+      gl2 > PASV
+      gl2 < 227 Entering Passive Mode (10,213,77,12,196,10)
+      pureftpd > PORT 10,213,77,12,196,10
+      pureftpd < 200-FXP transfer: from 10.213.77.5 to 10.213.77.12
+pureftpd < 200 PORT command successful
+      gl2 > RETR x9709629.bin
+      pureftpd > STOR x9709629.bin
+      pureftpd < 150 Connecting to port 50186
+      gl2 < 150 Opening BINARY mode data connection for x9709629.bin (300000 bytes) using SSL/TLS.
+      pureftpd ! EOFError('control connection closed')
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      pureftpd > SIZE x9709629.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+      gl2 -> pureftpd  sscn-act  passive=dst: OK
+      gl2 -> pureftpd  sscn-act  passive=src: FAIL: active side refused SSCN ON
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      pureftpd > TYPE I
+      pureftpd < 200 TYPE is now 8-bit binary
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      # seed x7377536.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> pureftpd, mode=sscn-act, passive side=gl2, active side=pureftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+      gl2 -> pureftpd  sscn-pasv passive=dst: FAIL: passive side refused SSCN ON
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      pureftpd > TYPE I
+      pureftpd < 200 TYPE is now 8-bit binary
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      # seed x4826338.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> pureftpd, mode=sscn-pasv, passive side=pureftpd, active side=gl2
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+      gl2 -> pureftpd  sscn-pasv passive=src: OK
+      gl2 -> pureftpd  cpsv      passive=dst: FAIL: passive side refused CPSV (500 Unknown command)
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      pureftpd > TYPE I
+      pureftpd < 200 TYPE is now 8-bit binary
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      # seed x6416297.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> pureftpd, mode=cpsv, passive side=pureftpd, active side=gl2
+      pureftpd > CPSV
+      pureftpd < 500 Unknown command
+      gl2 -> pureftpd  cpsv      passive=src: OK
+      gl2 -> vsftpd    plain     passive=dst: OK
+      gl2 -> vsftpd    plain     passive=src: OK
+      gl2 -> vsftpd    none      passive=dst: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      # seed x1624169.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> vsftpd, mode=none, passive side=vsftpd, active side=gl2
+      vsftpd > PASV
+      vsftpd < 227 Entering Passive Mode (10,213,77,23,197,106).
+      gl2 > PORT 10,213,77,23,197,106
+      gl2 < 200 PORT command successful.
+      vsftpd > STOR x1624169.bin
+      gl2 > RETR x1624169.bin
+      gl2 < 150 Opening BINARY mode data connection for x1624169.bin (300000 bytes) using SSL/TLS.
+      vsftpd < 150 Ok to send data.
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      vsftpd ! SSLError(1, '[SSL: RECORD_LAYER_FAILURE] record layer failure (_ssl.c:2650)')
+      vsftpd > SIZE x1624169.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+      gl2 -> vsftpd    none      passive=src: FAIL: EOF occurred in violation of protocol (_ssl.c:2495)
+      # seed x3153489.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> vsftpd, mode=none, passive side=gl2, active side=vsftpd
+      gl2 > PASV
+      gl2 < 227 Entering Passive Mode (10,213,77,12,196,18)
+      vsftpd > PORT 10,213,77,12,196,18
+      vsftpd < 200 PORT command successful. Consider using PASV.
+      gl2 > RETR x3153489.bin
+      vsftpd > STOR x3153489.bin
+      vsftpd < 150 Ok to send data.
+      gl2 < 150 Opening BINARY mode data connection for x3153489.bin (300000 bytes) using SSL/TLS.
+      vsftpd ! SSLError(1, '[SSL: RECORD_LAYER_FAILURE] record layer failure (_ssl.c:2650)')
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      vsftpd > SIZE x3153489.bin
+      # exception SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:2495)')
+      gl2 -> vsftpd    sscn-act  passive=dst: OK
+      gl2 -> vsftpd    sscn-act  passive=src: FAIL: active side refused SSCN ON
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x2151286.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> vsftpd, mode=sscn-act, passive side=gl2, active side=vsftpd
+      vsftpd > SSCN ON
+      vsftpd < 500 Unknown command.
+      gl2 -> vsftpd    sscn-pasv passive=dst: FAIL: passive side refused SSCN ON
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x6518697.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> vsftpd, mode=sscn-pasv, passive side=vsftpd, active side=gl2
+      vsftpd > SSCN ON
+      vsftpd < 500 Unknown command.
+      gl2 -> vsftpd    sscn-pasv passive=src: OK
+      gl2 -> vsftpd    cpsv      passive=dst: FAIL: passive side refused CPSV (500 Unknown command.)
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x7058430.bin (300000 bytes) on gl2 from the client
+      # FXP gl2 -> vsftpd, mode=cpsv, passive side=vsftpd, active side=gl2
+      vsftpd > CPSV
+      vsftpd < 500 Unknown command.
+      gl2 -> vsftpd    cpsv      passive=src: OK

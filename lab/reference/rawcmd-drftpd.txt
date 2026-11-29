@@ -1,0 +1,79 @@
+drftpd > SYST
+drftpd < 215 UNIX system type.
+drftpd > PASV
+drftpd < 500 You need to use a client supporting PRET (PRE Transfer) to use PASV
+drftpd > PRET LIST
+drftpd < 200 OK, planning to use master for upcoming LIST transfer
+drftpd > PASV
+drftpd < 227- Using master for upcoming transfer
+drftpd < 227 Entering Passive Mode (10,213,77,31,197,178).
+drftpd > SSCN
+drftpd < 500 You are not on a secure channel
+drftpd > SSCN ON
+drftpd < 500 You are not on a secure channel
+drftpd > SSCN OFF
+drftpd < 500 You are not on a secure channel
+drftpd > CPSV
+drftpd < 227- Using master for upcoming transfer
+drftpd < 227 Entering Passive Mode (10,213,77,31,197,188).
+drftpd > PRET STOR a.bin
+drftpd < 200 OK, planning for upcoming upload
+drftpd > CPSV
+drftpd < 227- Using slave1 for upcoming transfer
+drftpd < 227 Entering Passive Mode (10,213,77,32,198,1).
+drftpd > PRET STOR b.bin
+drftpd < 200 OK, planning for upcoming upload
+drftpd > PASV
+drftpd < 227- Using slave1 for upcoming transfer
+drftpd < 227 Entering Passive Mode (10,213,77,32,198,6).
+drftpd > STAT -l
+drftpd < 213-STAT
+drftpd < total 0
+drftpd < drwxrwxrwx 3   drftpd   drftpd 0 Nov 29 19:01 REQUESTS
+drftpd < 213 End of STAT
+drftpd > SITE XDUPE 3
+drftpd < 200 Activated extended dupe mode 3.
+drftpd > MLST /
+drftpd < 250- Listing /
+drftpd < 250 End
+drftpd > MLSD
+drftpd < 503 Bad sequence of commands.
+drftpd > MODE Z
+drftpd < 504 Command not implemented for that parameter.
+drftpd > EPSV
+drftpd < 502 Command not implemented.
+drftpd > EPRT |1|10.213.77.5|5000|
+drftpd < 502 Command not implemented.
+drftpd > CCC
+drftpd < 502 Command not implemented.
+drftpd > XCRC x
+drftpd < 550 Requested action not taken. File unavailable (e.g., file not found, no access)
+drftpd > MDTM x
+drftpd < 550 Requested action not taken. File unavailable (e.g., file not found, no access)
+drftpd > MFMT 20200101000000 x
+drftpd < 502 Command not implemented.
+drftpd > SIZE x
+drftpd < 550 Requested action not taken. File unavailable (e.g., file not found, no access)
+drftpd > REST 5
+drftpd < 350 Requested file action pending further information.
+drftpd > CLNT lab
+drftpd < 200 Command okay
+drftpd > OPTS UTF8 ON
+drftpd < 200 UTF8 set to on
+drftpd > SITE WHO
+drftpd < 200- drftpd      -> SITE WHO.
+drftpd < 200- 
+drftpd < 200- Total upload speed:      0B/s Total download speed:      0B/s.
+drftpd < 200- 1 of 100 user(s) currently online.
+drftpd < 200 Command okay
+drftpd > SITE NEW
+drftpd < 200- No directories found in current section directory for any section!
+drftpd < 200 Command okay
+drftpd > SITE INVITE x
+drftpd < 540 Command execution failed
+drftpd > SITE CHMOD 644 x
+drftpd < 502 Command not implemented.
+drftpd > PROT P
+drftpd < 500 You are not on a secure channel
+drftpd > ABOR
+drftpd < 226 ABOR command successful

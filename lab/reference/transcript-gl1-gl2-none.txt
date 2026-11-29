@@ -1,0 +1,14 @@
+gl2 > STOR x6939180.bin
+gl1 > RETR x6939180.bin
+gl1 < 150 Opening BINARY mode data connection for x6939180.bin (300000 bytes) using SSL/TLS.
+gl2 < 150 Opening BINARY mode data connection for x6939180.bin using SSL/TLS.
+gl1 < 435 Failed TLS negotiation on data channel (SSL_accept(data): (SSL_ERROR_SSL) error:0A000126:SSL routines::unexpected eof while reading), disconnected
+gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+gl2 > SIZE x6939180.bin
+gl2 < 550 x6939180.bin: No such file or directory.
+gl1 > DELE x6939180.bin
+gl1 < 250 DELE command successful.
+gl2 > DELE x6939180.bin
+gl2 < 550 x6939180.bin: No such file or directory.
+RESULT: FAIL: 435 Failed TLS negotiation on data channel (SSL_accept(data): (SSL_ERROR_SSL) error:0A0001
+

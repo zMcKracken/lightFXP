@@ -1,0 +1,134 @@
+
+=== PROBE vsftpd tls=False
+  login ok in 0.09s; banner: 220 (vsFTPd 3.0.5)
+  FEAT: 211-Features: |  EPRT |  EPSV |  MDTM |  PASV |  PBSZ |  PROT |  REST STREAM |  SIZE |  TVFS | 211 End
+  SYST: 215 UNIX Type: L8
+  upload(PASV) ok p699567.bin
+  'PRET LIST'                                -> ERR 500 Unknown command.
+  'PRET RETR p699567.bin'                    -> ERR 500 Unknown command.
+  'SSCN'                                     -> ERR 500 Unknown command.
+  'SSCN ON'                                  -> ERR 500 Unknown command.
+  'SSCN OFF'                                 -> ERR 500 Unknown command.
+  'CPSV'                                     -> ERR 500 Unknown command.
+  'ABOR'                                     -> 225 No transfer to ABOR.
+  'SITE XDUPE 3'                             -> ERR 500 Unknown SITE command.
+  'XDUPE 3'                                  -> ERR 500 Unknown command.
+  'STAT -l'                                  -> 213-Status follows: | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 . | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 .. | -rw-r--…
+  'STAT -la /'                               -> 213-Status follows: | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 . | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 .. | -rw-r--…
+  'MLST p699567.bin'                         -> ERR 500 Unknown command.
+  'MDTM p699567.bin'                         -> 213 20261129185349
+  'MFMT 20200102030405 p699567.bin'          -> ERR 500 Unknown command.
+  'MDTM 20200102030405 p699567.bin'          -> 213 File modification time set.
+  'SITE UTIME p699567.bin 20200102030405 20200102030405 20200102030405 UTC' -> ERR 500 Unknown SITE command.
+  'SIZE p699567.bin'                         -> 213 4096
+  'XCRC p699567.bin'                         -> ERR 500 Unknown command.
+  'XMD5 p699567.bin'                         -> ERR 500 Unknown command.
+  'XSHA1 p699567.bin'                        -> ERR 500 Unknown command.
+  'HASH p699567.bin'                         -> ERR 500 Unknown command.
+  'MODE Z'                                   -> ERR 504 Bad MODE command.
+  'MODE S'                                   -> 200 Mode set to S.
+  'EPSV'                                     -> 229 Entering Extended Passive Mode (|||50500|)
+  'ABOR'                                     -> 225 No transfer to ABOR.
+  'CEPR ON'                                  -> ERR 500 Unknown command.
+  'CLNT labprobe'                            -> ERR 500 Unknown command.
+  'OPTS UTF8 ON'                             -> 200 Always in UTF8 mode.
+  'OPTS MLST type;size;modify;'              -> ERR 501 Option not understood.
+  'REST 100'                                 -> 350 Restart position accepted (100).
+  'REST 0'                                   -> 350 Restart position accepted (0).
+  'ALLO 100'                                 -> 202 ALLO command ignored.
+  'NOOP'                                     -> 200 NOOP ok.
+  'LANG'                                     -> ERR 500 Unknown command.
+  'HOST lab.test'                            -> ERR 500 Unknown command.
+  'PWD'                                      -> 257 "/" is the current directory
+  'XPWD'                                     -> 257 "/" is the current directory
+  'SITE HELP'                                -> 214 CHMOD UMASK HELP
+  'SITE WHO'                                 -> ERR 500 Unknown SITE command.
+  'SITE NEW'                                 -> ERR 500 Unknown SITE command.
+  'SITE DUPE test'                           -> ERR 500 Unknown SITE command.
+  'SITE CHMOD 644 p699567.bin'               -> 200 SITE CHMOD command ok.
+  'SITE INVITE nick'                         -> ERR 500 Unknown SITE command.
+  'SITE IDLE 100'                            -> ERR 500 Unknown SITE command.
+  'SITE STAT'                                -> ERR 500 Unknown SITE command.
+  'SITE SYMLINK a b'                         -> ERR 500 Unknown SITE command.
+  'SITE CPFR p699567.bin'                    -> ERR 500 Unknown SITE command.
+  'AVBL'                                     -> ERR 500 Unknown command.
+  'THMB'                                     -> ERR 500 Unknown command.
+  'COMB'                                     -> ERR 500 Unknown command.
+  'RMDA x'                                   -> ERR 500 Unknown command.
+  'DSIZ /'                                   -> ERR 500 Unknown command.
+  'SPSV'                                     -> ERR 500 Unknown command.
+  'LPSV'                                     -> ERR 500 Unknown command.
+  'HELP'                                     -> 214-The following commands are recognized. |  ABOR ACCT ALLO APPE CDUP CWD  DELE EPRT EPSV FEAT HELP LIST MDTM MKD |  MODE NLST NOOP OPTS PASS PASV PO…
+  MLSD FAILED error_perm('500 Unknown command.')
+  LIST ok, 1 lines; first: -rw-r--r--    1 1000     1000         4096 Jan 02  2020 p699567.bin
+  LIST -al ok, 3 lines; first: drwxr-xr-x    1 1000     101            22 Nov 29 18:53 .
+  NLST ok, 1 lines; first: p699567.bin
+  LIST active(PORT) ok 1
+
+=== PROBE vsftpd tls=True
+  login ok in 0.08s; banner: 220 (vsFTPd 3.0.5)
+  ctrl TLS: TLSv1.3 TLS_AES_256_GCM_SHA384
+  FEAT: 211-Features: |  EPRT |  EPSV |  MDTM |  PASV |  PBSZ |  PROT |  REST STREAM |  SIZE |  TVFS | 211 End
+  SYST: 215 UNIX Type: L8
+  upload(PASV) ok p863021.bin
+  'PRET LIST'                                -> ERR 500 Unknown command.
+  'PRET RETR p863021.bin'                    -> ERR 500 Unknown command.
+  'SSCN'                                     -> ERR 500 Unknown command.
+  'SSCN ON'                                  -> ERR 500 Unknown command.
+  'SSCN OFF'                                 -> ERR 500 Unknown command.
+  'CPSV'                                     -> ERR 500 Unknown command.
+  'ABOR'                                     -> 225 No transfer to ABOR.
+  'SITE XDUPE 3'                             -> ERR 500 Unknown SITE command.
+  'XDUPE 3'                                  -> ERR 500 Unknown command.
+  'STAT -l'                                  -> 213-Status follows: | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 . | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 .. | -rw-r--…
+  'STAT -la /'                               -> 213-Status follows: | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 . | drwxr-xr-x    1 1000     101            22 Nov 29 18:53 .. | -rw-r--…
+  'MLST p863021.bin'                         -> ERR 500 Unknown command.
+  'MDTM p863021.bin'                         -> 213 20261129185349
+  'MFMT 20200102030405 p863021.bin'          -> ERR 500 Unknown command.
+  'MDTM 20200102030405 p863021.bin'          -> 213 File modification time set.
+  'SITE UTIME p863021.bin 20200102030405 20200102030405 20200102030405 UTC' -> ERR 500 Unknown SITE command.
+  'SIZE p863021.bin'                         -> 213 4096
+  'XCRC p863021.bin'                         -> ERR 500 Unknown command.
+  'XMD5 p863021.bin'                         -> ERR 500 Unknown command.
+  'XSHA1 p863021.bin'                        -> ERR 500 Unknown command.
+  'HASH p863021.bin'                         -> ERR 500 Unknown command.
+  'MODE Z'                                   -> ERR 504 Bad MODE command.
+  'MODE S'                                   -> 200 Mode set to S.
+  'EPSV'                                     -> 229 Entering Extended Passive Mode (|||50547|)
+  'ABOR'                                     -> 225 No transfer to ABOR.
+  'CEPR ON'                                  -> ERR 500 Unknown command.
+  'CLNT labprobe'                            -> ERR 500 Unknown command.
+  'OPTS UTF8 ON'                             -> 200 Always in UTF8 mode.
+  'OPTS MLST type;size;modify;'              -> ERR 501 Option not understood.
+  'REST 100'                                 -> 350 Restart position accepted (100).
+  'REST 0'                                   -> 350 Restart position accepted (0).
+  'ALLO 100'                                 -> 202 ALLO command ignored.
+  'NOOP'                                     -> 200 NOOP ok.
+  'LANG'                                     -> ERR 500 Unknown command.
+  'HOST lab.test'                            -> ERR 500 Unknown command.
+  'PWD'                                      -> 257 "/" is the current directory
+  'XPWD'                                     -> 257 "/" is the current directory
+  'SITE HELP'                                -> 214 CHMOD UMASK HELP
+  'SITE WHO'                                 -> ERR 500 Unknown SITE command.
+  'SITE NEW'                                 -> ERR 500 Unknown SITE command.
+  'SITE DUPE test'                           -> ERR 500 Unknown SITE command.
+  'SITE CHMOD 644 p863021.bin'               -> 200 SITE CHMOD command ok.
+  'SITE INVITE nick'                         -> ERR 500 Unknown SITE command.
+  'SITE IDLE 100'                            -> ERR 500 Unknown SITE command.
+  'SITE STAT'                                -> ERR 500 Unknown SITE command.
+  'SITE SYMLINK a b'                         -> ERR 500 Unknown SITE command.
+  'SITE CPFR p863021.bin'                    -> ERR 500 Unknown SITE command.
+  'AVBL'                                     -> ERR 500 Unknown command.
+  'THMB'                                     -> ERR 500 Unknown command.
+  'COMB'                                     -> ERR 500 Unknown command.
+  'RMDA x'                                   -> ERR 500 Unknown command.
+  'DSIZ /'                                   -> ERR 500 Unknown command.
+  'SPSV'                                     -> ERR 500 Unknown command.
+  'LPSV'                                     -> ERR 500 Unknown command.
+  'HELP'                                     -> 214-The following commands are recognized. |  ABOR ACCT ALLO APPE CDUP CWD  DELE EPRT EPSV FEAT HELP LIST MDTM MKD |  MODE NLST NOOP OPTS PASS PASV PO…
+  MLSD FAILED error_perm('500 Unknown command.')
+  LIST ok, 1 lines; first: -rw-r--r--    1 1000     1000         4096 Jan 02  2020 p863021.bin
+  LIST -al ok, 3 lines; first: drwxr-xr-x    1 1000     101            22 Nov 29 18:53 .
+  NLST ok, 1 lines; first: p863021.bin
+  LIST active(PORT) ok 1
+  CCC -> ERR 500 Unknown command.

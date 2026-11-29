@@ -1,0 +1,134 @@
+
+=== PROBE gl1 tls=False
+  login ok in 0.01s; banner: 220 MY SITE NAME (glFTPd 2.17 [2.17] (39d7523) (Oct 20 2026) 64BiT Linux +TLS(OpenSSL 4.0.3 29 Sep 2026) +SSP +zlib-ng(2…
+  FEAT: 211- Extensions supported: |  AUTH TLS |  AUTH SSL |  PBSZ |  PROT |  CPSV |  SSCN |  MDTM |  SIZE |  REST STREAM |  SYST |  EPRT |  EPSV |  CEPR | 211 End
+  SYST: 215 UNIX Type: L8
+  upload(PASV) ok p036550.bin
+  'PRET LIST'                                -> ERR 500 'PRET LIST': Command not understood.
+  'PRET RETR p036550.bin'                    -> ERR 500 'PRET RETR p036550.bin': Command not understood.
+  'SSCN'                                     -> 200 SSCN:CLIENT METHOD
+  'SSCN ON'                                  -> 200 SSCN:CLIENT METHOD
+  'SSCN OFF'                                 -> 200 SSCN:CLIENT METHOD
+  'CPSV'                                     -> 227 Entering Passive Mode (10,213,77,11,195,197)
+  'ABOR'                                     -> 225 ABOR command successful.
+  'SITE XDUPE 3'                             -> 200 Activated extended dupe mode 3.
+  'XDUPE 3'                                  -> ERR 500 'XDUPE 3': Command not understood.
+  'STAT -l'                                  -> 213- status of -l: | total 8 | -rw-r--r--   1 tester   NoGroup      4096 Nov 29 18:28 p036550.bin | 213 End of Status
+  'STAT -la /'                               -> 213- status of -la /: | total 10 | drwxrwxrwx   1 glftpd   glftpd         22 Nov 29 18:28 . | drwxr-xr-x   1 glftpd   glftpd         52 Nov 29 18:28 .…
+  'MLST p036550.bin'                         -> ERR 500 'MLST p036550.bin': Command not understood.
+  'MDTM p036550.bin'                         -> 213 20261129182824
+  'MFMT 20200102030405 p036550.bin'          -> ERR 500 'MFMT 20200102030405 p036550.bin': Command not understood.
+  'MDTM 20200102030405 p036550.bin'          -> ERR 550 20200102030405 p036550.bin: No such file or directory.
+  'SITE UTIME p036550.bin 20200102030405 20200102030405 20200102030405 UTC' -> ERR 500 'SITE UTIME p036550.bin 20200102030405 20200102030405 20200102030405 UTC': Command not understood.
+  'SIZE p036550.bin'                         -> 213 4096
+  'XCRC p036550.bin'                         -> ERR 500 'XCRC p036550.bin': Command not understood.
+  'XMD5 p036550.bin'                         -> ERR 500 'XMD5 p036550.bin': Command not understood.
+  'XSHA1 p036550.bin'                        -> ERR 500 'XSHA1 p036550.bin': Command not understood.
+  'HASH p036550.bin'                         -> ERR 500 'HASH p036550.bin': Command not understood.
+  'MODE Z'                                   -> ERR 500 'MODE Z': Command not understood.
+  'MODE S'                                   -> 200 MODE S ok.
+  'EPSV'                                     -> 229 Entering Extended Passive Mode (|||50135|)
+  'ABOR'                                     -> 225 ABOR command successful.
+  'CEPR ON'                                  -> 200 Custom Extended Passive Reply enabled
+  'CLNT labprobe'                            -> ERR 500 'CLNT labprobe': Command not understood.
+  'OPTS UTF8 ON'                             -> ERR 500 'OPTS UTF8 ON': Command not understood.
+  'OPTS MLST type;size;modify;'              -> ERR 500 'OPTS MLST type;size;modify;': Command not understood.
+  'REST 100'                                 -> 350 Restarting at 100. Send STORE or RETRIEVE to initiate transfer.
+  'REST 0'                                   -> 350 Restarting at 0. Send STORE or RETRIEVE to initiate transfer.
+  'ALLO 100'                                 -> 202 ALLO command ignored.
+  'NOOP'                                     -> 200 NOOP command successful.
+  'LANG'                                     -> ERR 500 'LANG': Command not understood.
+  'HOST lab.test'                            -> ERR 500 'HOST lab.test': Command not understood.
+  'PWD'                                      -> 257 "/" is current directory.
+  'XPWD'                                     -> 257 "/" is current directory.
+  'SITE HELP'                                -> 200- --=--------------------- Available SITE commands ---------------------=-- | 200-    TAGLINE: Change Your Tagline                                 …
+  'SITE WHO'                                 -> 200-  Users Logged Onto MSN                                                     | 200- .--------------------------------------------------------------…
+  'SITE NEW'                                 -> 200- --------------------------------------------------------------------------- | 200-  ## |  Age  | Owner   |Files  Size| Directory Name            …
+  'SITE DUPE test'                           -> 200-   | 200- 0 of 0 dupes listed. (0 total) | 200 Command Successful.
+  'SITE CHMOD 644 p036550.bin'               -> 200 CHMOD command successful.
+  'SITE INVITE nick'                         -> ERR 500 'SITE INVITE nick': Command not understood.
+  'SITE IDLE 100'                            -> 200 Maximum IDLE time set to 100 seconds
+  'SITE STAT'                                -> 226- [Ul: 0.0MiB] [Dl: 0.0MiB] [Speed: 0.00KiB/s] [Free: 124639MB] | 226  [Section: DEFAULT] [Credits: 14.6MiB] [Ratio: UL&DL: Unlimited]
+  'SITE SYMLINK a b'                         -> ERR 500 'SITE SYMLINK a b': Command not understood.
+  'SITE CPFR p036550.bin'                    -> ERR 500 'SITE CPFR p036550.bin': Command not understood.
+  'AVBL'                                     -> ERR 500 'AVBL': Command not understood.
+  'THMB'                                     -> ERR 500 'THMB': Command not understood.
+  'COMB'                                     -> ERR 500 'COMB': Command not understood.
+  'RMDA x'                                   -> ERR 500 'RMDA x': Command not understood.
+  'DSIZ /'                                   -> ERR 500 'DSIZ /': Command not understood.
+  'SPSV'                                     -> ERR 500 'SPSV': Command not understood.
+  'LPSV'                                     -> ERR 500 'LPSV': Command not understood.
+  'HELP'                                     -> 214- The following commands are recognized (* => unimplemented). |    USER    PORT    APPE    MRCP*   DELE    STAT    PWD     AUTH    CEPR  |    PASS …
+  MLSD FAILED error_perm("500 'MLSD': Command not understood.")
+  LIST ok, 2 lines; first: total 8
+  LIST -al ok, 4 lines; first: total 10
+  NLST ok, 1 lines; first: p036550.bin
+  LIST active(PORT) FAILED error_temp("425 Can't build data connection (timeout).")
+
+=== PROBE gl1 tls=True
+  login ok in 0.02s; banner: 220 MY SITE NAME (glFTPd 2.17 [2.17] (39d7523) (Oct 20 2026) 64BiT Linux +TLS(OpenSSL 4.0.3 29 Sep 2026) +SSP +zlib-ng(2…
+  ctrl TLS: TLSv1.3 TLS_AES_256_GCM_SHA384
+  FEAT: 211- Extensions supported: |  AUTH TLS |  AUTH SSL |  PBSZ |  PROT |  CPSV |  SSCN |  MDTM |  SIZE |  REST STREAM |  SYST |  EPRT |  EPSV |  CEPR | 211 End
+  SYST: 215 UNIX Type: L8
+  upload(PASV) ok p633970.bin
+  'PRET LIST'                                -> ERR 500 'PRET LIST': Command not understood.
+  'PRET RETR p633970.bin'                    -> ERR 500 'PRET RETR p633970.bin': Command not understood.
+  'SSCN'                                     -> 200 SSCN:CLIENT METHOD
+  'SSCN ON'                                  -> 200 SSCN:CLIENT METHOD
+  'SSCN OFF'                                 -> 200 SSCN:CLIENT METHOD
+  'CPSV'                                     -> 227 Entering Passive Mode (10,213,77,11,195,209)
+  'ABOR'                                     -> 225 ABOR command successful.
+  'SITE XDUPE 3'                             -> 200 Activated extended dupe mode 3.
+  'XDUPE 3'                                  -> ERR 500 'XDUPE 3': Command not understood.
+  'STAT -l'                                  -> 213- status of -l: | total 8 | -rw-r--r--   1 tester   NoGroup      4096 Nov 29 18:28 p633970.bin | 213 End of Status
+  'STAT -la /'                               -> 213- status of -la /: | total 10 | drwxrwxrwx   1 glftpd   glftpd         22 Nov 29 18:28 . | drwxr-xr-x   1 glftpd   glftpd         52 Nov 29 18:28 .…
+  'MLST p633970.bin'                         -> ERR 500 'MLST p633970.bin': Command not understood.
+  'MDTM p633970.bin'                         -> 213 20261129182839
+  'MFMT 20200102030405 p633970.bin'          -> ERR 500 'MFMT 20200102030405 p633970.bin': Command not understood.
+  'MDTM 20200102030405 p633970.bin'          -> ERR 550 20200102030405 p633970.bin: No such file or directory.
+  'SITE UTIME p633970.bin 20200102030405 20200102030405 20200102030405 UTC' -> ERR 500 'SITE UTIME p633970.bin 20200102030405 20200102030405 20200102030405 UTC': Command not understood.
+  'SIZE p633970.bin'                         -> 213 4096
+  'XCRC p633970.bin'                         -> ERR 500 'XCRC p633970.bin': Command not understood.
+  'XMD5 p633970.bin'                         -> ERR 500 'XMD5 p633970.bin': Command not understood.
+  'XSHA1 p633970.bin'                        -> ERR 500 'XSHA1 p633970.bin': Command not understood.
+  'HASH p633970.bin'                         -> ERR 500 'HASH p633970.bin': Command not understood.
+  'MODE Z'                                   -> ERR 500 'MODE Z': Command not understood.
+  'MODE S'                                   -> 200 MODE S ok.
+  'EPSV'                                     -> 229 Entering Extended Passive Mode (|||50132|)
+  'ABOR'                                     -> 225 ABOR command successful.
+  'CEPR ON'                                  -> 200 Custom Extended Passive Reply enabled
+  'CLNT labprobe'                            -> ERR 500 'CLNT labprobe': Command not understood.
+  'OPTS UTF8 ON'                             -> ERR 500 'OPTS UTF8 ON': Command not understood.
+  'OPTS MLST type;size;modify;'              -> ERR 500 'OPTS MLST type;size;modify;': Command not understood.
+  'REST 100'                                 -> 350 Restarting at 100. Send STORE or RETRIEVE to initiate transfer.
+  'REST 0'                                   -> 350 Restarting at 0. Send STORE or RETRIEVE to initiate transfer.
+  'ALLO 100'                                 -> 202 ALLO command ignored.
+  'NOOP'                                     -> 200 NOOP command successful.
+  'LANG'                                     -> ERR 500 'LANG': Command not understood.
+  'HOST lab.test'                            -> ERR 500 'HOST lab.test': Command not understood.
+  'PWD'                                      -> 257 "/" is current directory.
+  'XPWD'                                     -> 257 "/" is current directory.
+  'SITE HELP'                                -> 200- --=--------------------- Available SITE commands ---------------------=-- | 200-    TAGLINE: Change Your Tagline                                 …
+  'SITE WHO'                                 -> 200-  Users Logged Onto MSN                                                     | 200- .--------------------------------------------------------------…
+  'SITE NEW'                                 -> 200- --------------------------------------------------------------------------- | 200-  ## |  Age  | Owner   |Files  Size| Directory Name            …
+  'SITE DUPE test'                           -> 200-   | 200- 0 of 0 dupes listed. (0 total) | 200 Command Successful.
+  'SITE CHMOD 644 p633970.bin'               -> 200 CHMOD command successful.
+  'SITE INVITE nick'                         -> ERR 500 'SITE INVITE nick': Command not understood.
+  'SITE IDLE 100'                            -> 200 Maximum IDLE time set to 100 seconds
+  'SITE STAT'                                -> 226- [Ul: 0.0MiB] [Dl: 0.0MiB] [Speed: 0.00KiB/s] [Free: 124052MB] | 226  [Section: DEFAULT] [Credits: 14.6MiB] [Ratio: UL&DL: Unlimited]
+  'SITE SYMLINK a b'                         -> ERR 500 'SITE SYMLINK a b': Command not understood.
+  'SITE CPFR p633970.bin'                    -> ERR 500 'SITE CPFR p633970.bin': Command not understood.
+  'AVBL'                                     -> ERR 500 'AVBL': Command not understood.
+  'THMB'                                     -> ERR 500 'THMB': Command not understood.
+  'COMB'                                     -> ERR 500 'COMB': Command not understood.
+  'RMDA x'                                   -> ERR 500 'RMDA x': Command not understood.
+  'DSIZ /'                                   -> ERR 500 'DSIZ /': Command not understood.
+  'SPSV'                                     -> ERR 500 'SPSV': Command not understood.
+  'LPSV'                                     -> ERR 500 'LPSV': Command not understood.
+  'HELP'                                     -> 214- The following commands are recognized (* => unimplemented). |    USER    PORT    APPE    MRCP*   DELE    STAT    PWD     AUTH    CEPR  |    PASS …
+  MLSD FAILED error_perm("500 'MLSD': Command not understood.")
+  LIST ok, 2 lines; first: total 8
+  LIST -al ok, 4 lines; first: total 10
+  NLST ok, 1 lines; first: p633970.bin
+  LIST active(PORT) FAILED error_temp("425 Can't build data connection (timeout).")
+  CCC -> ERR 500 'CCC': Command not understood.

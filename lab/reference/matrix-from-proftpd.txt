@@ -1,0 +1,321 @@
+  proftpd -> gl1       plain     passive=dst: OK
+  proftpd -> gl1       plain     passive=src: OK
+  proftpd -> gl1       none      passive=dst: FAIL: 425 Unable to build data connection: Operation not permitted
+      proftpd > PORT 10,213,77,11,195,219
+      proftpd < 200 PORT command successful
+      gl1 > STOR x2292656.bin
+      proftpd > RETR x2292656.bin
+      proftpd < 150 Opening BINARY mode data connection for x2292656.bin (300000 bytes)
+      gl1 < 150 Opening BINARY mode data connection for x2292656.bin using SSL/TLS.
+      proftpd < 425 Unable to build data connection: Operation not permitted
+      gl1 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl1 > SIZE x2292656.bin
+      gl1 < 550 x2292656.bin: No such file or directory.
+      proftpd > DELE x2292656.bin
+      proftpd < 250 DELE command successful
+      gl1 > DELE x2292656.bin
+      gl1 < 550 x2292656.bin: No such file or directory.
+  proftpd -> gl1       none      passive=src: FAIL: 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl1 > PORT 10,213,77,21,196,169
+      gl1 < 200 PORT command successful.
+      proftpd > RETR x3358705.bin
+      gl1 > STOR x3358705.bin
+      gl1 < 150 Opening BINARY mode data connection for x3358705.bin using SSL/TLS.
+      proftpd < 150 Opening BINARY mode data connection for x3358705.bin (300000 bytes)
+      gl1 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      proftpd < 425 Unable to build data connection: Operation not permitted
+      gl1 > SIZE x3358705.bin
+      gl1 < 550 x3358705.bin: No such file or directory.
+      proftpd > DELE x3358705.bin
+      proftpd < 250 DELE command successful
+      gl1 > DELE x3358705.bin
+      gl1 < 550 x3358705.bin: No such file or directory.
+  proftpd -> gl1       sscn-act  passive=dst: OK
+  proftpd -> gl1       sscn-act  passive=src: OK
+  proftpd -> gl1       sscn-pasv passive=dst: OK
+  proftpd -> gl1       sscn-pasv passive=src: OK
+  proftpd -> gl1       cpsv      passive=dst: OK
+  proftpd -> gl1       cpsv      passive=src: FAIL: passive side refused CPSV (500 CPSV not understood)
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      gl1 > TYPE I
+      gl1 < 200 Type set to I.
+      gl1 > PBSZ 0
+      gl1 < 200 PBSZ 0 successful
+      gl1 > PROT P
+      gl1 < 200 Protection set to Private
+      # seed x6768767.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> gl1, mode=cpsv, passive side=proftpd, active side=gl1
+      proftpd > CPSV
+      proftpd < 500 CPSV not understood
+  proftpd -> gl2       plain     passive=dst: OK
+  proftpd -> gl2       plain     passive=src: OK
+  proftpd -> gl2       none      passive=dst: FAIL: 425 Unable to build data connection: Operation not permitted
+      proftpd > PORT 10,213,77,12,196,12
+      proftpd < 200 PORT command successful
+      gl2 > STOR x2583444.bin
+      proftpd > RETR x2583444.bin
+      proftpd < 150 Opening BINARY mode data connection for x2583444.bin (300000 bytes)
+      gl2 < 150 Opening BINARY mode data connection for x2583444.bin using SSL/TLS.
+      proftpd < 425 Unable to build data connection: Operation not permitted
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl2 > SIZE x2583444.bin
+      gl2 < 550 x2583444.bin: No such file or directory.
+      proftpd > DELE x2583444.bin
+      proftpd < 250 DELE command successful
+      gl2 > DELE x2583444.bin
+      gl2 < 550 x2583444.bin: No such file or directory.
+  proftpd -> gl2       none      passive=src: FAIL: 435 Failed TLS negotiation on data channel (timeout), disconnected
+      gl2 > PORT 10,213,77,21,196,157
+      gl2 < 200 PORT command successful.
+      proftpd > RETR x2946909.bin
+      gl2 > STOR x2946909.bin
+      gl2 < 150 Opening BINARY mode data connection for x2946909.bin using SSL/TLS.
+      proftpd < 150 Opening BINARY mode data connection for x2946909.bin (300000 bytes)
+      gl2 < 435 Failed TLS negotiation on data channel (timeout), disconnected
+      proftpd < 425 Unable to build data connection: Operation not permitted
+      gl2 > SIZE x2946909.bin
+      gl2 < 550 x2946909.bin: No such file or directory.
+      proftpd > DELE x2946909.bin
+      proftpd < 250 DELE command successful
+      gl2 > DELE x2946909.bin
+      gl2 < 550 x2946909.bin: No such file or directory.
+  proftpd -> gl2       sscn-act  passive=dst: OK
+  proftpd -> gl2       sscn-act  passive=src: OK
+  proftpd -> gl2       sscn-pasv passive=dst: OK
+  proftpd -> gl2       sscn-pasv passive=src: OK
+  proftpd -> gl2       cpsv      passive=dst: OK
+  proftpd -> gl2       cpsv      passive=src: FAIL: passive side refused CPSV (500 CPSV not understood)
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      gl2 > TYPE I
+      gl2 < 200 Type set to I.
+      gl2 > PBSZ 0
+      gl2 < 200 PBSZ 0 successful
+      gl2 > PROT P
+      gl2 < 200 Protection set to Private
+      # seed x1766853.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> gl2, mode=cpsv, passive side=proftpd, active side=gl2
+      proftpd > CPSV
+      proftpd < 500 CPSV not understood
+  proftpd -> pureftpd  plain     passive=dst: OK
+  proftpd -> pureftpd  plain     passive=src: OK
+  proftpd -> pureftpd  none      passive=dst: FAIL: TimeoutError('The read operation timed out')
+      proftpd > PORT 10,213,77,22,196,232
+      proftpd < 200 PORT command successful
+      pureftpd > STOR x1163851.bin
+      proftpd > RETR x1163851.bin
+      proftpd < 150 Opening BINARY mode data connection for x1163851.bin (300000 bytes)
+      pureftpd < 150 Accepted data connection
+      proftpd ! TimeoutError('The read operation timed out')
+      pureftpd ! TimeoutError('The read operation timed out')
+      pureftpd > SIZE x1163851.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+      proftpd > DELE x1163851.bin
+      proftpd ! TimeoutError('The read operation timed out')
+      pureftpd > DELE x1163851.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+  proftpd -> pureftpd  none      passive=src: FAIL: TimeoutError('The read operation timed out')
+      pureftpd > PORT 10,213,77,21,196,157
+      pureftpd < 200-FXP transfer: from 10.213.77.5 to 10.213.77.21
+pureftpd < 200 PORT command successful
+      proftpd > RETR x0708065.bin
+      pureftpd > STOR x0708065.bin
+      pureftpd < 150 Connecting to port 50333
+      proftpd < 150 Opening BINARY mode data connection for x0708065.bin (300000 bytes)
+      pureftpd ! TimeoutError('The read operation timed out')
+      proftpd ! TimeoutError('The read operation timed out')
+      pureftpd > SIZE x0708065.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+      proftpd > DELE x0708065.bin
+      proftpd ! TimeoutError('The read operation timed out')
+      pureftpd > DELE x0708065.bin
+      pureftpd ! TimeoutError('The read operation timed out')
+  proftpd -> pureftpd  sscn-act  passive=dst: OK
+  proftpd -> pureftpd  sscn-act  passive=src: FAIL: active side refused SSCN ON
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      pureftpd > TYPE I
+      pureftpd < 200 TYPE is now 8-bit binary
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      # seed x8738073.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> pureftpd, mode=sscn-act, passive side=proftpd, active side=pureftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+  proftpd -> pureftpd  sscn-pasv passive=dst: FAIL: passive side refused SSCN ON
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      pureftpd > TYPE I
+      pureftpd < 200 TYPE is now 8-bit binary
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      # seed x7102374.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> pureftpd, mode=sscn-pasv, passive side=pureftpd, active side=proftpd
+      pureftpd > SSCN ON
+      pureftpd < 500 Unknown command
+  proftpd -> pureftpd  sscn-pasv passive=src: OK
+  proftpd -> pureftpd  cpsv      passive=dst: FAIL: passive side refused CPSV (500 Unknown command)
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      pureftpd > TYPE I
+      pureftpd < 200 TYPE is now 8-bit binary
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      # seed x8201874.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> pureftpd, mode=cpsv, passive side=pureftpd, active side=proftpd
+      pureftpd > CPSV
+      pureftpd < 500 Unknown command
+  proftpd -> pureftpd  cpsv      passive=src: FAIL: passive side refused CPSV (500 CPSV not understood)
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      pureftpd > TYPE I
+      pureftpd < 200 TYPE is now 8-bit binary
+      pureftpd > PBSZ 0
+      pureftpd < 200 PBSZ=0
+      pureftpd > PROT P
+      pureftpd < 200 Data protection level set to "private"
+      # seed x5451213.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> pureftpd, mode=cpsv, passive side=proftpd, active side=pureftpd
+      proftpd > CPSV
+      proftpd < 500 CPSV not understood
+  proftpd -> vsftpd    plain     passive=dst: OK
+  proftpd -> vsftpd    plain     passive=src: OK
+  proftpd -> vsftpd    none      passive=dst: FAIL: TimeoutError('The read operation timed out')
+      proftpd > PORT 10,213,77,23,197,108
+      proftpd < 200 PORT command successful
+      vsftpd > STOR x6759591.bin
+      proftpd > RETR x6759591.bin
+      proftpd < 150 Opening BINARY mode data connection for x6759591.bin (300000 bytes)
+      vsftpd < 150 Ok to send data.
+      proftpd ! TimeoutError('The read operation timed out')
+      vsftpd ! TimeoutError('The read operation timed out')
+      vsftpd > SIZE x6759591.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+      proftpd > DELE x6759591.bin
+      proftpd ! TimeoutError('The read operation timed out')
+      vsftpd > DELE x6759591.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+  proftpd -> vsftpd    none      passive=src: FAIL: TimeoutError('The read operation timed out')
+      vsftpd > PORT 10,213,77,21,196,165
+      vsftpd < 200 PORT command successful. Consider using PASV.
+      proftpd > RETR x7518908.bin
+      vsftpd > STOR x7518908.bin
+      vsftpd < 150 Ok to send data.
+      proftpd < 150 Opening BINARY mode data connection for x7518908.bin (300000 bytes)
+      vsftpd ! TimeoutError('The read operation timed out')
+      proftpd ! TimeoutError('The read operation timed out')
+      vsftpd > SIZE x7518908.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+      proftpd > DELE x7518908.bin
+      proftpd ! TimeoutError('The read operation timed out')
+      vsftpd > DELE x7518908.bin
+      vsftpd ! TimeoutError('The read operation timed out')
+  proftpd -> vsftpd    sscn-act  passive=dst: FAIL: 426 Failure reading network stream.
+      proftpd > PORT 10,213,77,23,197,103
+      proftpd < 200 PORT command successful
+      vsftpd > STOR x8484620.bin
+      proftpd > RETR x8484620.bin
+      proftpd < 150 Opening BINARY mode data connection for x8484620.bin (300000 bytes)
+      vsftpd < 150 Ok to send data.
+      proftpd < 226 Transfer complete
+      vsftpd < 426 Failure reading network stream.
+      vsftpd > SIZE x8484620.bin
+      vsftpd < 213 114688
+      proftpd > DELE x8484620.bin
+      proftpd < 250 DELE command successful
+      vsftpd > DELE x8484620.bin
+      vsftpd < 250 Delete operation successful.
+  proftpd -> vsftpd    sscn-act  passive=src: FAIL: active side refused SSCN ON
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x4455269.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> vsftpd, mode=sscn-act, passive side=proftpd, active side=vsftpd
+      vsftpd > SSCN ON
+      vsftpd < 500 Unknown command.
+  proftpd -> vsftpd    sscn-pasv passive=dst: FAIL: passive side refused SSCN ON
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x5391011.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> vsftpd, mode=sscn-pasv, passive side=vsftpd, active side=proftpd
+      vsftpd > SSCN ON
+      vsftpd < 500 Unknown command.
+  proftpd -> vsftpd    sscn-pasv passive=src: FAIL: 426 Failure reading network stream.
+      vsftpd > PORT 10,213,77,21,196,137
+      vsftpd < 200 PORT command successful. Consider using PASV.
+      proftpd > RETR x6072449.bin
+      vsftpd > STOR x6072449.bin
+      vsftpd < 150 Ok to send data.
+      proftpd < 150 Opening BINARY mode data connection for x6072449.bin (300000 bytes)
+      vsftpd < 426 Failure reading network stream.
+      proftpd < 226 Transfer complete
+      vsftpd > SIZE x6072449.bin
+      vsftpd < 213 114688
+      proftpd > DELE x6072449.bin
+      proftpd < 250 DELE command successful
+      vsftpd > DELE x6072449.bin
+      vsftpd < 250 Delete operation successful.
+  proftpd -> vsftpd    cpsv      passive=dst: FAIL: passive side refused CPSV (500 Unknown command.)
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x6196537.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> vsftpd, mode=cpsv, passive side=vsftpd, active side=proftpd
+      vsftpd > CPSV
+      vsftpd < 500 Unknown command.
+  proftpd -> vsftpd    cpsv      passive=src: FAIL: passive side refused CPSV (500 CPSV not understood)
+      proftpd > PBSZ 0
+      proftpd < 200 PBSZ 0 successful
+      proftpd > PROT P
+      proftpd < 200 Protection set to Private
+      vsftpd > TYPE I
+      vsftpd < 200 Switching to Binary mode.
+      vsftpd > PBSZ 0
+      vsftpd < 200 PBSZ set to 0.
+      vsftpd > PROT P
+      vsftpd < 200 PROT now Private.
+      # seed x3522605.bin (300000 bytes) on proftpd from the client
+      # FXP proftpd -> vsftpd, mode=cpsv, passive side=proftpd, active side=vsftpd
+      proftpd > CPSV
+      proftpd < 500 CPSV not understood

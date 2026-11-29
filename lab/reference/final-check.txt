@@ -1,0 +1,56 @@
+      gl1 plain                        OK   
+      gl1 explicit TLS1.2              OK   control TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384; data TLS: TLSv1.2 reused=False
+      gl1 explicit TLS1.3              OK   control TLS: TLSv1.3 TLS_AES_256_GCM_SHA384; data TLS: TLSv1.3 reused=False
+      gl1 implicit TLS                 OK   data TLS: TLSv1.3 reused=False
+      gl2 plain                        OK   
+      gl2 explicit TLS1.2              OK   control TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384; data TLS: TLSv1.2 reused=False
+      gl2 explicit TLS1.3              OK   control TLS: TLSv1.3 TLS_AES_256_GCM_SHA384; data TLS: TLSv1.3 reused=False
+      gl2 implicit TLS                 OK   data TLS: TLSv1.3 reused=False
+  proftpd plain                        OK   
+  proftpd explicit TLS1.2              OK   control TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384; data TLS: TLSv1.2 reused=True
+  proftpd explicit TLS1.3              OK   control TLS: TLSv1.3 TLS_AES_256_GCM_SHA384; data TLS: TLSv1.3 reused=True
+  proftpd implicit TLS                 OK   data TLS: TLSv1.3 reused=True
+ pureftpd plain                        OK   
+ pureftpd explicit TLS1.2              OK   control TLS: TLSv1.2 ECDHE-RSA-CHACHA20-POLY1305; data TLS: TLSv1.2 reused=True
+ pureftpd explicit TLS1.3              OK   control TLS: TLSv1.3 TLS_AES_256_GCM_SHA384; data TLS: TLSv1.3 reused=False
+   vsftpd plain                        OK   
+   vsftpd explicit TLS1.2              OK   control TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384; data TLS: TLSv1.2 reused=True
+   vsftpd explicit TLS1.3              OK   control TLS: TLSv1.3 TLS_AES_256_GCM_SHA384; data TLS: TLSv1.3 reused=True
+   vsftpd implicit TLS                 OK   data TLS: TLSv1.3 reused=True
+   drftpd plain                        OK   
+   drftpd explicit TLS1.2              OK   control TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384; data TLS: TLSv1.2 reused=False; data TLS: TLSv1.2 reused=True
+   drftpd explicit TLS1.3              OK   control TLS: TLSv1.3 TLS_AES_256_GCM_SHA384; data TLS: TLSv1.3 reused=False; data TLS: TLSv1.3 reused=True
+   legacy explicit TLS1.0              OK   control TLS: TLSv1 ECDHE-RSA-AES256-SHA; data TLS: TLSv1 reused=True
+   legacy explicit TLS1.1              OK   control TLS: TLSv1.1 ECDHE-RSA-AES256-SHA; data TLS: TLSv1.1 reused=True
+   legacy explicit TLS1.2 (must fail)  FAIL [SSL: TLSV1_ALERT_PROTOCOL_VERSION] tlsv1 alert protocol version (_ssl.c:1029)   (expected failure)
+   legacy implicit TLS1.0              OK   data TLS: TLSv1 reused=True
+smoke rc=0
+legacy > FEAT
+legacy < 550 FEAT: Operation not permitted
+legacy > SYST
+legacy < 215 UNIX Type: L8
+legacy banner: b'220 Legacy FTP server ready\r\n'
+fxp gl1 drftpd plain dst => RESULT: OK
+fxp drftpd gl1 plain dst => RESULT: OK
+fxp gl1 drftpd sscn-act dst => RESULT: FAIL: 426 Connection closed; transfer aborted.
+drftpd < 426 Connection closed; transfer aborted.
+drftpd < 550 Requested action not taken. File unavailable (e.g., file not found, no access)
+drftpd < 550 FileNotFound: x8109800.bin does not exist
+fxp drftpd gl2 cpsv src => RESULT: OK
+fxp drftpd gl2 sscn-act dst => RESULT: FAIL: active side refused SSCN ON
+drftpd > SSCN
+drftpd < 500 SSCN only works for encrypted transfers
+drftpd > SSCN ON
+drftpd < 500 SSCN only works for encrypted transfers
+drftpd > SSCN
+drftpd < 500 SSCN only works for encrypted transfers
+drftpd > SSCN OFF
+drftpd < 500 SSCN only works for encrypted transfers
+drftpd > PROT P
+drftpd < 200 Command okay
+drftpd > FEAT
+drftpd < 211-Extensions supported:
+drftpd < 211 End
+RESULT: OK
+RESULT: OK
+RESULT: OK

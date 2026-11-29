@@ -1,0 +1,18 @@
+# OpenSSH SFTP-only server for the lab (test credentials only)
+Port 22
+HostKey /etc/ssh/lab/ssh_host_ed25519_key
+HostKey /etc/ssh/lab/ssh_host_rsa_key
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile /etc/ssh/lab/authorized_keys_%u
+PermitRootLogin no
+UsePAM no
+UseDNS no
+LogLevel VERBOSE
+Subsystem sftp internal-sftp
+AllowUsers tester
+ChrootDirectory /srv/sftp
+ForceCommand internal-sftp
+AllowTcpForwarding no
+X11Forwarding no

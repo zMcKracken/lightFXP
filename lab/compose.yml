@@ -1,0 +1,140 @@
+# LightFXP FTP/FXP test lab. Test credentials only (see README.md). Nothing is published to the host:
+# reach the servers by their static IPs (Linux) or from the "client" service inside the network.
+name: lfxplab
+
+networks:
+  lab:
+    driver: bridge
+    ipam: { config: [ { subnet: 10.213.77.0/24, gateway: 10.213.77.1 } ] }
+
+x-mounts: &mounts [ "./conf:/lab/conf:ro", "./certs:/lab/certs:ro" ]
+x-hc: &hc { interval: 5s, timeout: 3s, retries: 12, start_period: 3s }
+
+x-gl: &gl
+  build: { context: ./glftpd }
+  image: lfxplab-glftpd:2.17
+  volumes: *mounts
+  stop_grace_period: 2s
+  healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/1337"] }
+
+services:
+  # glftpd 2.17, stock behaviour. FTP+AUTH TLS on 1337, implicit FTPS on 990, PASV 50100-50149.
+  # users: tester/tester (siteop, flag 1), glftpd/glftpd (stock account, 2 logins max)
+  gl1:
+    <<: *gl
+    hostname: gl1
+    environment:
+      GL_CERT: gl1
+      GL_IDENT_ARGS: "${GL_IDENT_ARGS--I 0 -n 0}"       # ident off, DNS off: without these the banner takes ~19 s
+      GL_PASV_PORTS: "50100-50149"
+      GL_TESTER_HASH: "$$0a0b0c0d$$934f9072c78085ba6ab2b1876aba6bc9bd22a822"   # PBKDF2-SHA1 of "tester"
+      GL_TESTER_FLAGS: "1"
+      GL_EXTRA_CONF: "${GL1_EXTRA-deny_fxp_private no *\\ndeny_fxp_loopback no *}"
+    networks: { lab: { ipv4_address: 10.213.77.11 } }
+
+  # glftpd 2.17 with SSL_CLEAN_SHUTDOWN 1 (does not truncate TLS FXP uploads to ProFTPD/vsftpd). PASV 50150-50199.
+  # users: tester/tester (ordinary user, flag 3), glftpd/glftpd
+  gl2:
+    <<: *gl
+    hostname: gl2
+    environment:
+      GL_CERT: gl2
+      GL_IDENT_ARGS: "${GL_IDENT_ARGS--I 0 -n 0}"
+      GL_PASV_PORTS: "50150-50199"
+      GL_TESTER_HASH: "$$0a0b0c0d$$934f9072c78085ba6ab2b1876aba6bc9bd22a822"
+      GL_TESTER_FLAGS: "3"
+      GL_EXTRA_CONF: "${GL2_EXTRA-deny_fxp_private no *\\ndeny_fxp_loopback no *\\nSSL_CLEAN_SHUTDOWN 1}"
+    networks: { lab: { ipv4_address: 10.213.77.12 } }
+
+  # ProFTPD 1.3.8c (Debian 13). FTP+AUTH TLS on 21, implicit FTPS on 990, PASV 50300-50349. FXP on, SSCN, MLSD, MFMT, XCRC, MODE Z.
+  proftpd:
+    build: { context: ./deb, args: { PKGS: "proftpd-core proftpd-mod-crypto" } }
+    image: lfxplab-proftpd:deb13
+    hostname: proftpd
+    volumes: *mounts
+    command: ["/lab/conf/proftpd-start.sh"]
+    stop_grace_period: 2s
+    healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/21"] }
+    networks: { lab: { ipv4_address: 10.213.77.21 } }
+
+  # Pure-FTPd 1.0.50 (Debian 13). FTP+AUTH TLS on 21, PASV 50400-50449. FXP on (-w). No SSCN/CPSV.
+  pureftpd:
+    build: { context: ./deb, args: { PKGS: "pure-ftpd" } }
+    image: lfxplab-pureftpd:deb13
+    hostname: pureftpd
+    volumes: *mounts
+    command: ["/lab/conf/pureftpd-start.sh"]
+    cap_add: [SYS_NICE, DAC_READ_SEARCH]   # the Debian binary exits 252 at start without both
+    stop_grace_period: 2s
+    healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/21"] }
+    networks: { lab: { ipv4_address: 10.213.77.22 } }
+
+  # vsftpd 3.0.5 (Debian 13). FTP+AUTH TLS on 21, implicit FTPS on 990, PASV 50500-50549. FXP on. LIST only (no MLSD).
+  vsftpd:
+    build: { context: ./deb, args: { PKGS: "vsftpd" } }
+    image: lfxplab-vsftpd:deb13
+    hostname: vsftpd
+    volumes: *mounts
+    command: ["/lab/conf/vsftpd-start.sh"]
+    init: true   # vsftpd must not be PID 1: as PID 1 the container died with exit 139 on the first AUTH TLS session
+    stop_grace_period: 2s
+    healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/21"] }
+    networks: { lab: { ipv4_address: 10.213.77.23 } }
+
+  # DrFTPD 4 master: control 2121, listings PASV 50600-50624. Login drftpd/drftpd. PRET required.
+  drftpd:
+    build: { context: ./drftpd, target: drftpd-master }
+    image: lfxplab-drftpd-master:4.0.12-beta2
+    hostname: drftpd
+    volumes: *mounts
+    entrypoint: ["/lab/conf/drftpd-master-start.sh"]
+    stop_grace_period: 3s
+    healthcheck: { <<: *hc, retries: 30, test: ["CMD", "nc", "-z", "127.0.0.1", "2121"] }
+    networks: { lab: { ipv4_address: 10.213.77.31 } }
+
+  # DrFTPD slave "slave1": file data connections, PASV 50650-50699 (PASV replies for files carry THIS address).
+  drftpd-slave:
+    build: { context: ./drftpd, target: drftpd-slave }
+    image: lfxplab-drftpd-slave:4.0.12-beta2
+    hostname: drftpd-slave
+    volumes: *mounts
+    entrypoint: ["/lab/conf/drftpd-slave-start.sh"]
+    stop_grace_period: 3s
+    depends_on: [drftpd]
+    networks: { lab: { ipv4_address: 10.213.77.32 } }
+
+  # Deliberately legacy FTPS (ProFTPD + @SECLEVEL=0): 21 = TLS 1.0/1.1 only, no FEAT; 990 = implicit TLS 1.0;
+  # 2121 = TLS 1.2 with RSA key exchange + CBC only. SHA-1 signed certificate. PASV 50700-50749. FXP refused.
+  legacy:
+    image: lfxplab-proftpd:deb13
+    hostname: legacy
+    volumes: *mounts
+    command: ["/lab/conf/proftpd-start.sh", "proftpd-legacy.conf", "legacy"]
+    stop_grace_period: 2s
+    depends_on: [proftpd]   # reuses the image built by the proftpd service
+    healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/21"] }
+    networks: { lab: { ipv4_address: 10.213.77.51 } }
+
+  # OpenSSH 10 (Debian 13), SFTP only on 22 (internal-sftp, chroot /srv/sftp, writable dir /upload).
+  # tester/tester or key certs/ssh/client_ed25519; host keys are the fixed ones in certs/ssh.
+  sftp:
+    build: { context: ./deb, args: { PKGS: "openssh-server" } }
+    image: lfxplab-sftp:deb13
+    hostname: sftp
+    volumes: *mounts
+    command: ["/lab/conf/sftp-start.sh"]
+    stop_grace_period: 2s
+    healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/22"] }
+    networks: { lab: { ipv4_address: 10.213.77.61 } }
+
+  # One-off test client inside the lab network (python3, openssh-client, curl):
+  #   docker compose run --rm client python3 /lab/tools/smoke.py
+  #   docker compose run --rm client python3 /lab/tools/fxp.py gl1 gl2 sscn-act
+  client:
+    profiles: [tools]
+    build: { context: ./deb, args: { PKGS: "python3 openssh-client curl" } }
+    image: lfxplab-client:deb13
+    volumes: [ "./tools:/lab/tools:ro", "./certs:/lab/certs:ro", "./results:/lab/results" ]
+    environment: { LAB_CA: /lab/certs/ca.crt, VFAIL: "${VFAIL-}", SELF: "${SELF-}", FTP_TIMEOUT: "${FTP_TIMEOUT-12}" }
+    working_dir: /lab/tools
+    networks: { lab: { ipv4_address: 10.213.77.5 } }
