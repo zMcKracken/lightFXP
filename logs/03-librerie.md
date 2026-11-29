@@ -2,7 +2,7 @@
 
 Versioni lette da crates.io il 2026-11-29 con `cargo search` e con l'API di crates.io. Toolchain presente sulla macchina: Rust 1.100.0, Docker 29.9.2, Compose 5.6.1.
 
-Regola: al momento dello scaffold le versioni si fissano con `cargo add` (ultima stabile), `Cargo.lock` va nel repository, e gli aggiornamenti passano da Renovate/Dependabot con CI verde. Le versioni qui sotto servono a sapere a che punto è l'ecosistema, non sono vincoli.
+Regola: al momento dello scaffold le versioni si fissano con `cargo add` (ultima stabile), `Cargo.lock` va nel repository, e ogni aggiornamento deve superare `cargo xtask check`. Le versioni qui sotto servono a sapere a che punto è l'ecosistema, non sono vincoli.
 
 ## Runtime e rete
 
@@ -62,7 +62,7 @@ Font: i font predefiniti di egui coprono latino e cirillico. I nomi di file in a
 | `fluent-templates` | 0.15.1 | Caricamento dei file `.ftl` incorporati nel binario, con fallback all'inglese |
 | `unic-langid` | 0.9.6 | Identificatori di lingua |
 
-Un controllo in CI fallisce se una chiave esiste in inglese ma manca in una delle altre cinque lingue.
+`cargo xtask i18n-check` fallisce se una chiave esiste in inglese ma manca in una delle altre cinque lingue, o viceversa.
 
 ## Configurazione, segreti, dati
 
@@ -121,7 +121,7 @@ Le password di `Sites.dat` sono offuscate con uno XOR a chiave fissa: per legger
 | `cargo-auditable` | 0.7.8 | Elenco delle dipendenze incorporato nel binario |
 | `cargo-vet` | 0.10.3 | Revisione delle dipendenze (facoltativo, da valutare a progetto avviato) |
 | `cargo-about` | 0.9.3 | File delle licenze di terze parti da allegare ai binari |
-| `cargo-dist` | 0.34.0 | Build di rilascio e installer in CI |
+| `cargo-dist` | 0.34.0 | Build di rilascio e installer |
 | `axoupdater` | 0.10.3 | Aggiornamento automatico abbinato a cargo-dist |
 
 ## Licenze verificate

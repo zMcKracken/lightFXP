@@ -49,7 +49,7 @@ Senza rete e senza async, quindi testabile con snapshot e fuzzing.
 - **Risposte**: parser delle risposte a riga singola e multilinea (`226-` … `226 `), comprese le varianti non conformi (righe di continuazione senza codice, tipiche dei messaggi di glftpd e degli zipscript).
 - **Comandi**: costruttore tipizzato per i comandi standard e passaggio diretto per i comandi raw.
 - **`FEAT`**: analisi delle estensioni annunciate (`AUTH TLS`, `PBSZ`, `PROT`, `SSCN`, `CPSV`, `PRET`, `XDUPE`, `MLSD`/`MLST` con i fatti, `MFMT`, `MDTM`, `SIZE`, `REST STREAM`, `UTF8`, `CLNT`, `EPSV`/`EPRT`, `MODE Z`, `XCRC`/`XMD5`/`XSHA1`/`HASH`, `CCC`).
-- **Indirizzi dati**: `227` (in tutte le forme sciatte che i server producono), `229`, costruzione di `PORT`/`EPRT`.
+- **Indirizzi dati**: `227` (in tutte le forme sciatte che i server producono, comprese le risposte su più righe di DrFTPD), `229`, costruzione di `PORT`/`EPRT`.
 - **Listati**: `ls -l` Unix (con le varianti di data, link simbolici, nomi con spazi), `MLSD`, DOS/IIS, `STAT -l` sul canale di controllo. Ogni formato ha il suo parser e un rilevatore automatico; il formato si può forzare per sito.
 - **XDUPE**: analisi delle risposte `553- X-DUPE:` nelle varie modalità.
 - **Profili server**: rilevamento da banner/`SYST`/`FEAT` e tabella delle eccezioni.
@@ -113,14 +113,18 @@ Il cuore del progetto. Per ogni trasferimento sito-a-sito:
 
 1. **Preparazione** su entrambe le sessioni: `TYPE I`; `MODE` coerente; `REST` sui due lati se si riprende (offset = dimensione sulla destinazione); `PRET RETR`/`PRET STOR` se richiesto.
 2. **Scelta del lato passivo**: come in FlashFXP, di default la sorgente (`RETR`) riceve `PASV` e l'indirizzo della sua risposta `227` va alla destinazione (`STOR`) come `PORT`. Due opzioni per sito invertono i ruoli: "Transfer From (RETR) Active Mode (PORT)" sulla sorgente e "Transfer To (STOR) Passive Mode (PASV)" sulla destinazione. L'opzione a tre stati "Use site IP for passive mode connections" decide se l'IP della `227` viene sostituito con l'indirizzo a cui il client è collegato.
-3. **Protezione del canale dati** (FXP sicuro), in ordine di preferenza:
-   - `PROT P` su entrambi e `SSCN ON` su uno dei due: quel server fa da client TLS verso l'altro;
-   - `PROT P` su entrambi e `CPSV` al posto di `PASV` su uno dei due (estensione: FlashFXP documenta solo `SSCN`);
-   - se nessuno dei due supporta `SSCN` o `CPSV`: secondo l'opzione, dati in chiaro (`PROT C`) con avviso, oppure relay, oppure errore.
+3. **Protezione del canale dati** (FXP sicuro). Con `PROT P` su entrambi, uno solo dei due server deve passare al ruolo di client TLS, altrimenti la connessione dati fallisce. Le prove nel laboratorio (05) hanno mostrato che l'orientamento conta: se a fare da client TLS è il server che invia, alcuni destinatari ricevono il file troncato mentre il mittente dichiara successo. Quindi, in ordine di preferenza:
+   - `SSCN ON` al server che **riceve**, se lo supporta;
+   - `CPSV` al posto di `PASV` sul server che riceve, se è il lato passivo e lo supporta (estensione: FlashFXP documenta solo `SSCN`);
+   - solo se il destinatario non ha né l'uno né l'altro, `SSCN ON` o `CPSV` sul mittente, con verifica della dimensione obbligatoria;
+   - se nessuno dei due server ha `SSCN` o `CPSV`: secondo l'opzione, dati in chiaro (`PROT C`) con avviso, oppure relay, oppure errore.
+
+   Lo stato di `SSCN` è tenuto dal client, perché la risposta del server non lo riflette in modo affidabile, e viene riportato a `OFF` quando la sessione torna a trasferimenti normali. Su DrFTPD `SSCN ON` va inviato dopo `PROT P`. `PRET` si invia solo ai server che lo annunciano o per cui è forzato.
 4. **Avvio**: `STOR` sulla destinazione, `RETR` sulla sorgente; attesa di `150` su entrambi, poi di `226` su entrambi. I due canali di controllo si leggono in parallelo.
 5. **Durante**: nessun dato passa dal client, quindi l'avanzamento è solo tempo trascorso, più un sondaggio opzionale della dimensione sulla destinazione attraverso una seconda sessione. Anti-idle attivo.
 6. **Fallimenti e ripieghi**: se un lato rifiuta (`500`/`501`/`425`/`426`, "FXP not allowed", indirizzo estraneo rifiutato) si scambia il lato passivo e si riprova una volta; poi si passa al ripiego configurato. `ABOR` su entrambi in caso di annullamento o timeout.
-7. **Dopo**: verifica della dimensione; messaggi dello zipscript di glftpd riportati nel log; risposte XDUPE usate per togliere dalla coda i file già presenti.
+7. **Dopo**: il trasferimento è riuscito solo se il **destinatario** ha risposto `226` e `SIZE` sul destinatario dà la dimensione attesa; il `226` del mittente da solo non basta. Un file corto viene ritrasferito. Messaggi dello zipscript di glftpd riportati nel log; risposte XDUPE usate per togliere dalla coda i file già presenti.
+8. **Attese**: il timeout della risposta finale supera quello del server (glftpd segnala un FXP fallito dopo 15 secondi). Le risposte `435`, i rifiuti di glftpd per indirizzi privati e gli altri errori riconoscibili vengono tradotti in un messaggio che dice all'utente cosa fare.
 
 La matrice delle combinazioni server × server × protezione da provare è nel documento 05.
 
@@ -162,7 +166,7 @@ Interfaccia ripensata, stesse funzioni:
 | Interfaccia | Flussi principali e snapshot dei dialoghi | `egui_kittest` |
 | Manuale | Trascinamento, font, firma degli installer sui tre OS | Lista di controllo per rilascio |
 
-In CI: formattazione, clippy senza avvisi, test su Linux, Windows e macOS; laboratorio Docker su Linux; `cargo-deny` e `cargo-audit` a ogni push e ogni notte.
+Non c'è una pipeline ospitata (decisione D12). Il controllo è locale: `cargo xtask check` esegue formattazione, clippy senza avvisi, tutti i test, coerenza delle traduzioni e `cargo-deny`, e va eseguito prima di ogni commit. I test contro il laboratorio Docker si lanciano a parte perché richiedono i container. La verifica su Windows e macOS non ha ancora una sede (vedi 08).
 
 ## Rilascio
 

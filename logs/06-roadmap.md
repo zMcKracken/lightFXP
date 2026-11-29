@@ -4,6 +4,18 @@ Le fasi sono in ordine di dipendenza. Ogni fase ha un criterio "fatto quando" ve
 
 La prima versione utilizzabile da riga di comando arriva alla fine della fase 5 (FXP tra due glftpd). La prima versione utilizzabile con interfaccia arriva alla fine della fase 10.
 
+## Stato al 2026-11-29
+
+| Fase | Stato |
+|------|-------|
+| 0 Fondamenta | Fatta |
+| 1 Laboratorio Docker | Fatta: nove servizi, verificati dalla copia nel repository |
+| 2 Protocollo puro | Parser di risposte, righe, indirizzi dati, `FEAT`, listati (Unix, DOS, MLSD) e XDUPE fatti, con test a proprietà. Mancano il rilevamento del tipo di server, gli adattamenti emersi dal laboratorio e il fuzzing |
+| 3 Sessione FTP | Appena iniziata |
+| 10 GUI | Anticipato un prototipo con dati finti (finestra principale e Site Manager, sei lingue, tema chiaro e scuro). Immagini in `logs/screenshots/` |
+
+Fuori sequenza, su richiesta: logo e icona (`assets/`).
+
 ## Riepilogo
 
 | Fase | Titolo | Taglia | Dipende da |
@@ -32,11 +44,11 @@ Le fasi 6, 8 e 9 possono procedere in parallelo alla linea principale 3 → 4 �
 - Workspace Cargo con i crate vuoti elencati in 02, edition 2024, lint comuni, `forbid(unsafe_code)`.
 - `LICENSE` (GPL-3.0-or-later), intestazioni SPDX, `README`, `CONTRIBUTING`, `SECURITY.md`.
 - `deny.toml` con l'elenco delle licenze ammesse; `rustfmt.toml`; `clippy` senza avvisi.
-- CI: formattazione, clippy, test su Linux, Windows, macOS; `cargo-deny` e `cargo-audit`.
+- Controllo locale `cargo xtask check`: formattazione, clippy, test, traduzioni, `cargo-deny`. Nessuna pipeline su GitLab (decisione D12).
 - `xtask` con i primi comandi.
 - Struttura `locales/` con le sei lingue e il controllo delle chiavi mancanti.
 
-**Fatto quando:** un commit vuoto passa la CI su tre sistemi operativi e `cargo deny check` è verde.
+**Fatto quando:** `cargo xtask check` passa su Linux. La verifica su Windows e macOS è rinviata finché non c'è una macchina o un servizio su cui eseguirla (vedi 08).
 
 ## Fase 1 — Laboratorio Docker
 

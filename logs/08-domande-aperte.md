@@ -1,0 +1,40 @@
+# 08 — Domande aperte e rischi
+
+Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase serve una risposta. Quando una voce si chiude, la decisione va in 01 e la riga si toglie da qui.
+
+## Decisioni che spettano all'utente
+
+| # | Domanda | Serve entro | Note |
+|---|---------|-------------|------|
+| A1 | Dove si compila e si prova su Windows e macOS? | Fase 10 (prima GUI usabile) | GitLab è escluso (D12) e la macchina di sviluppo è Linux. Possibilità: macchine o macchine virtuali tue; un repository pubblico con un servizio di build gratuito per l'open source; solo compilazione incrociata da Linux, che però non prova nulla. Finché non si decide, il codice viene verificato solo su Linux. |
+| A2 | Dove vive il repository pubblico, e quando lo diventa? | Fase 13 | Oggi il codice è su un GitLab interno. "Open source pubblico" (D7) richiede prima o poi una sede pubblica. |
+| A3 | Chi procura i file campione di FlashFXP per l'import? | Fase 12 | Servono un Windows o Wine e l'installer di FlashFXP 5.4 (commerciale, con periodo di prova). La procedura è in 07. La stessa sessione chiude molte lacune dell'inventario 04. |
+| A4 | Firma del codice: si acquistano i certificati? | Fase 13 | Su Windows senza firma compare l'avviso di SmartScreen; su macOS senza notarizzazione l'app non si apre con un doppio clic. Costi indicativi: iscrizione annuale al programma sviluppatori Apple; per Windows un certificato o un servizio di firma, alcuni gratuiti per progetti open source. |
+| A5 | Aggiornamento automatico: attivo, facoltativo o assente? | Fase 13 | FlashFXP ha il "Live Update". Per un client che gestisce credenziali, un aggiornamento automatico è anche una superficie d'attacco: va firmato e deve potersi disattivare. |
+| A6 | Le estensioni rispetto a FlashFXP vanno tutte bene? | Fase 5 | Elencate in 04: `CPSV`, trasferimenti simultanei, relay senza file temporaneo, login `!utente`, `PRET` forzato, TLS 1.3, CLI. Sono spente di default dove cambiano il comportamento. |
+| A7 | L'interfaccia del prototipo va nella direzione giusta? | Prima di proseguire la fase 10 | Immagini in `logs/screenshots/`. È il momento più economico per cambiare disposizione, colori o densità. |
+
+## Scelte tecniche ancora da fare
+
+| # | Questione | Serve entro | Stato |
+|---|-----------|-------------|-------|
+| T1 | OpenSSL 4 compila ancora TLS 1.0/1.1? | Fase 8 | Il crate `openssl-src` è alla serie 400 (OpenSSL 4.0.3). Il laboratorio ha mostrato che OpenSSL 3.5 li negozia ancora con `@SECLEVEL=0`. Se la 4 li ha tolti, il backend legacy si fissa alla serie 3.x. |
+| T2 | `egui_tiles` o `egui_dock` per i pannelli agganciabili? | Fase 10 | Il prototipo usa i pannelli semplici di egui, sufficienti per la disposizione fissa. La scelta serve solo se si vogliono pannelli spostabili. |
+| T3 | Database embedded: `redb` o SQLite? | Fase 6 | Proposto `redb` (puro Rust). SQLite è più ispezionabile con strumenti esterni. |
+| T4 | Trascinamento di file dall'app al file manager di sistema | Fase 11 | Non supportato dalla libreria di finestre usata da egui. Alternative: "Scarica in…" e copia negli appunti. Il trascinamento *verso* l'app e tra i pannelli funziona. |
+| T5 | Fuzzing dei parser | Fase 2 | Richiede la toolchain nightly di Rust e `cargo-fuzz`, non ancora installati su questa macchina. I test a proprietà (2000 casi per parser) coprono intanto l'assenza di panic. |
+| T6 | Font per nomi di file in cinese, giapponese, arabo | Fase 10 | I font inclusi coprono latino e cirillico. Per gli altri alfabeti si caricano i font di sistema come riserva. |
+
+## Rischi tecnici
+
+| # | Rischio | Perché conta | Come si riduce |
+|---|---------|--------------|----------------|
+| R1 | Ripresa della sessione TLS sul canale dati con rustls | ProFTPD e vsftpd, nella configurazione predefinita, rifiutano i dati se la connessione non riprende la sessione di controllo. Con TLS 1.3 la ripresa passa dai ticket e il comportamento di rustls non è ancora stato provato | Primo esperimento della fase 4, contro un'istanza del laboratorio con il controllo attivo. Se rustls non basta, per quei siti si ripiega su TLS 1.2 o sul backend OpenSSL |
+| R2 | File troncati negli FXP protetti | Il mittente dichiara successo e il file è corto (05) | Ruolo di client TLS al destinatario; successo deciso da risposta del destinatario e `SIZE` |
+| R3 | glftpd è chiuso e ha un solo sito di distribuzione | Una versione nuova può cambiare comportamento, come la 2.17 con l'FXP verso reti private | Impronta fissata nell'immagine; prove del laboratorio rieseguite a ogni aggiornamento |
+| R4 | DrFTPD provato solo in parte, su una beta | `PRET`, risposta `227` su più righe e dati su un altro host sono proprio i casi più delicati | Estendere la matrice in fase 5; un rifiuto di `SSCN ON` è ancora da spiegare |
+| R5 | Voci incerte nell'inventario (33 su 535) e nomi delle chiavi di `Sites.dat` | Rischio di implementare un'opzione in modo diverso dall'originale | Una sessione con FlashFXP 5.4 (A3) |
+| R6 | Verifica solo su Linux | Percorsi, permessi, portachiavi e finestre differiscono su Windows e macOS | Dipende da A1 |
+| R7 | Macchina di sviluppo molto carica | Compilazioni interrotte e lente; il laboratorio compete con gli altri servizi | Compilazioni con parallelismo ridotto e staccate dalla sessione; container accesi solo per il tempo dei test (D13) |
+| R8 | API di egui in rapido cambiamento | La 0.37 ha rinominato pannelli, menu e tipi rispetto alle versioni precedenti | Versione fissata in `Cargo.lock`; aggiornamenti fatti apposta, uno alla volta, con le immagini di confronto |
+| R9 | Dipendenze indirette segnalate come non più mantenute | Sotto egui ci sono crate per i font (`ttf-parser`) e per D-Bus (`zvariant`, `zbus_names`) con un avviso di "non mantenuto"; sotto il server FTP dei test c'è `chrono`. Non sono vulnerabilità, ma nessuno le correggerebbe | La policy di `cargo-deny` blocca sempre le vulnerabilità e blocca il "non mantenuto" solo sulle dipendenze dirette. Le indirette si ricontrollano a ogni aggiornamento di egui. I font inclusi hanno licenze OFL e Ubuntu Font Licence, ammesse solo per quel crate |
