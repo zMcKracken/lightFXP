@@ -124,3 +124,4 @@ vault-empty = La contraseña maestra no puede estar vacía.
 vault-wrong = Contraseña maestra incorrecta.
 password-title = Se necesita la contraseña
 password-question = Contraseña para { $site }
+vault-remember = Recordarla en el almacén de credenciales del sistema

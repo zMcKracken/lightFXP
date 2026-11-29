@@ -124,3 +124,4 @@ vault-empty = Мастер-пароль не может быть пустым.
 vault-wrong = Неверный мастер-пароль.
 password-title = Требуется пароль
 password-question = Пароль для { $site }
+vault-remember = Запомнить в системном хранилище учётных данных

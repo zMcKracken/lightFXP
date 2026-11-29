@@ -40,6 +40,9 @@ section! {
         autosave_queue_on_exit: bool = true,
         /// The interface language, as a code such as `it`. Empty follows the system.
         language: String = String::new(),
+        /// Keep the master password in the system's credential store, so the
+        /// vault unlocks without asking. LightFXP setting.
+        unlock_from_keyring: bool = false,
     }
 }
 

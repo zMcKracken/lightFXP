@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_kittest::Harness;
 use lightfxp_config::choices::{ConnectionType, DataMode, ListCommand, LoginType};
+use lightfxp_config::keeper::{KeeperError, MasterPasswordKeeper, MemoryKeeper};
 use lightfxp_config::vault::KdfParameters;
 use lightfxp_config::{SiteOverrides, Store};
 use lightfxp_engine::service::PaneId;
@@ -718,4 +719,86 @@ fn every_part_of_the_window_draws_in_every_language() {
         harness.state_mut().answer_password(None);
         harness.run_steps(2);
     }
+}
+
+/// A keeper the test can look into after handing it to the application.
+struct Shared(std::sync::Arc<MemoryKeeper>);
+
+impl MasterPasswordKeeper for Shared {
+    fn fetch(&self) -> Result<Option<String>, KeeperError> {
+        self.0.fetch()
+    }
+    fn keep(&self, password: &str) -> Result<(), KeeperError> {
+        self.0.keep(password)
+    }
+    fn forget(&self) -> Result<(), KeeperError> {
+        self.0.forget()
+    }
+}
+
+#[test]
+fn ticking_remember_makes_the_next_run_unlock_by_itself() {
+    let data = tempfile::tempdir().unwrap();
+    let keeper = std::sync::Arc::new(MemoryKeeper::default());
+    let run = |keeper: &std::sync::Arc<MemoryKeeper>| {
+        let mut profile = profile_at(data.path()).with_keeper(Box::new(Shared(keeper.clone())));
+        // What the application does when it starts.
+        profile.unlock_from_keeper();
+        let mut app = App::demo(Language::English);
+        app.profile = profile;
+        app
+    };
+
+    // First run: the vault is created without the box ticked. Nothing is kept.
+    let mut app = run(&keeper);
+    app.open_vault_prompt();
+    app.answer_master_password(Some("master"));
+    assert!(app.profile.vault_is_open());
+    assert_eq!(keeper.fetch().unwrap(), None);
+
+    // Second run: it asks; this time the box is ticked.
+    let mut app = run(&keeper);
+    assert!(!app.profile.vault_is_open());
+    app.open_vault_prompt();
+    app.set_remember_master_password(true);
+    app.answer_master_password(Some("wrong"));
+    assert_eq!(
+        keeper.fetch().unwrap(),
+        None,
+        "a wrong password is never kept"
+    );
+    app.set_remember_master_password(true);
+    app.answer_master_password(Some("master"));
+    assert!(app.profile.vault_is_open());
+    assert_eq!(keeper.fetch().unwrap().as_deref(), Some("master"));
+
+    // Third run: no question.
+    let mut app = run(&keeper);
+    assert!(app.profile.vault_is_open());
+    // Unticking the box takes the password back.
+    app.open_vault_prompt();
+    app.set_remember_master_password(false);
+    app.answer_master_password(Some("master"));
+    assert_eq!(keeper.fetch().unwrap(), None);
+
+    // Fourth run: it asks again.
+    assert!(!run(&keeper).profile.vault_is_open());
+}
+
+#[test]
+fn a_system_that_cannot_remember_still_unlocks_and_says_why() {
+    let data = tempfile::tempdir().unwrap();
+    let mut app = App::demo(Language::English);
+    app.profile =
+        profile_at(data.path()).with_keeper(Box::new(MemoryKeeper::broken("no session bus")));
+    app.open_vault_prompt();
+    app.set_remember_master_password(true);
+    app.answer_master_password(Some("master"));
+    assert!(
+        app.profile.vault_is_open(),
+        "the vault was created all the same"
+    );
+    assert!(!app.profile.settings.general.unlock_from_keyring);
+    let mut harness = harness_for(app);
+    harness.run_steps(2);
 }

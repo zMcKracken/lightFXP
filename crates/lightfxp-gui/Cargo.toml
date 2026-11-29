@@ -18,7 +18,7 @@ workspace = true
 eframe = "0.37.0"
 egui_extras = "0.37.0"
 fluent-bundle = "0.16.0"
-lightfxp-config = { version = "0.1.0", path = "../lightfxp-config" }
+lightfxp-config = { version = "0.1.0", path = "../lightfxp-config", features = ["system-keyring"] }
 lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }

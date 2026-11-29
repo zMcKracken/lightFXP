@@ -4,6 +4,7 @@
 
 use eframe::egui;
 use lightfxp_config::Store;
+use lightfxp_config::keeper::SystemKeeper;
 use lightfxp_gui::profile::Profile;
 use lightfxp_gui::{App, Language};
 
@@ -38,7 +39,9 @@ fn main() -> eframe::Result {
                 App::demo(language)
             } else {
                 let store = Store::discover(data_folder.as_deref())?;
-                let profile = Profile::load(store)?;
+                let keeper = SystemKeeper::for_folder(store.folder());
+                let mut profile = Profile::load(store)?.with_keeper(Box::new(keeper));
+                profile.unlock_from_keeper();
                 // A language chosen in the preferences wins over the system's.
                 let language = Language::from_code(&profile.settings.general.language)
                     .filter(|_| language_from_args().is_none())

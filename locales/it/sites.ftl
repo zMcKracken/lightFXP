@@ -124,3 +124,4 @@ vault-empty = La master password non può essere vuota.
 vault-wrong = Master password errata.
 password-title = Password richiesta
 password-question = Password per { $site }
+vault-remember = Ricordala nel portachiavi di sistema

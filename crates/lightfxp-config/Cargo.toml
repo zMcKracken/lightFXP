@@ -15,6 +15,7 @@ argon2 = "0.6.0"
 chacha20poly1305 = "0.11.0"
 directories = "6.0.0"
 getrandom = "0.4.3"
+keyring = { version = "4.2", optional = true }
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2"
@@ -23,3 +24,7 @@ zeroize = "1.9.2"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[features]
+# Keeping the master password in the operating system's credential store.
+system-keyring = ["dep:keyring"]

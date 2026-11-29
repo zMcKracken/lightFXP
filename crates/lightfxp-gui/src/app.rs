@@ -45,6 +45,8 @@ struct VaultPrompt {
     password: String,
     repeat: String,
     error: Option<String>,
+    /// Leave the master password with the system's credential store.
+    remember: bool,
     /// A connection waiting for the vault.
     then: Option<(PaneId, String)>,
 }
@@ -379,10 +381,7 @@ impl App {
         if needs_password && password.is_none() {
             let locked = matches!(self.profile.vault, VaultState::Locked);
             if locked && entry.stores_password() {
-                self.vault_prompt = Some(VaultPrompt {
-                    then: Some((pane, id.to_owned())),
-                    ..VaultPrompt::default()
-                });
+                self.ask_master_password(Some((pane, id.to_owned())));
             } else {
                 self.ask_password(pane, &entry);
             }
@@ -472,6 +471,28 @@ impl App {
         self.vault_prompt.is_some()
     }
 
+    /// Asks for the master password: to unlock the vault, to create it when
+    /// there is none, or to change whether the system remembers it.
+    pub fn open_vault_prompt(&mut self) {
+        self.ask_master_password(None);
+    }
+
+    fn ask_master_password(&mut self, then: Option<(PaneId, String)>) {
+        self.vault_prompt = Some(VaultPrompt {
+            remember: self.profile.settings.general.unlock_from_keyring,
+            then,
+            ..VaultPrompt::default()
+        });
+    }
+
+    /// Ticks or clears "remember in the system's credential store" in the
+    /// question about the master password.
+    pub fn set_remember_master_password(&mut self, remember: bool) {
+        if let Some(prompt) = &mut self.vault_prompt {
+            prompt.remember = remember;
+        }
+    }
+
     /// Answers the question about the master password: unlocks the vault,
     /// or creates it when there is none, then carries on with whatever was
     /// waiting for it. `None` gives up.
@@ -502,6 +523,15 @@ impl App {
         };
         match outcome {
             Ok(()) => {
+                // Leaving the password with the system is a convenience: if
+                // the system refuses, the vault is open all the same.
+                let wanted = prompt.remember.then_some(password);
+                let changed = prompt.remember != self.profile.settings.general.unlock_from_keyring;
+                if (changed || prompt.remember)
+                    && let Err(error) = self.profile.remember_master_password(wanted)
+                {
+                    self.notice = Some(error.to_string());
+                }
                 // The site being edited can now show its stored password.
                 let selection = self.site_manager.selection.clone();
                 if self
@@ -672,7 +702,7 @@ impl App {
         for outcome in outcomes {
             match outcome {
                 Outcome::Connect(id) => self.connect_site(self.active, &id),
-                Outcome::OpenVault => self.vault_prompt = Some(VaultPrompt::default()),
+                Outcome::OpenVault => self.ask_master_password(None),
             }
         }
         self.certificate_window(&ctx);
@@ -686,6 +716,7 @@ impl App {
             return;
         };
         let creating = matches!(self.profile.vault, VaultState::Absent);
+        let has_keeper = self.profile.has_keeper();
         let palette = self.theme.palette();
         let i18n = &self.i18n;
         let mut decision = None;
@@ -717,6 +748,9 @@ impl App {
                             ui.end_row();
                         }
                     });
+                if has_keeper {
+                    ui.checkbox(&mut prompt.remember, i18n.t("vault-remember"));
+                }
                 if let Some(error) = &prompt.error {
                     ui.label(RichText::new(error).color(palette.error));
                 }

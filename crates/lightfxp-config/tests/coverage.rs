@@ -50,6 +50,10 @@ const EXTENSIONS: &[(&str, &str)] = &[
         "entry.id",
         "what the vault and the statistics file a site under",
     ),
+    (
+        "general.unlock_from_keyring",
+        "the vault and its master password replace FlashFXP's application password (D10)",
+    ),
 ];
 
 /// The sections of the inventory whose tables list one option per row.

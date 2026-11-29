@@ -5,6 +5,7 @@
 //! The interface edits these in memory and asks for them to be saved; with
 //! no data folder (the demonstration, most tests) nothing touches the disk.
 
+use lightfxp_config::keeper::{KeeperError, MasterPasswordKeeper};
 use lightfxp_config::vault::KdfParameters;
 use lightfxp_config::{Settings, SiteBook, SiteEntry, StorageError, Store, Vault, VaultError};
 
@@ -29,6 +30,8 @@ pub struct Profile {
     pub vault: VaultState,
     /// How hard new vaults are to unlock; lowered by tests to stay quick.
     pub kdf: KdfParameters,
+    /// Where the master password can be left so the vault unlocks by itself.
+    keeper: Option<Box<dyn MasterPasswordKeeper>>,
 }
 
 impl Profile {
@@ -41,7 +44,62 @@ impl Profile {
             book: SiteBook::new(),
             vault: VaultState::Absent,
             kdf: KdfParameters::STANDARD,
+            keeper: None,
         }
+    }
+
+    /// Gives the profile a place to leave the master password.
+    #[must_use]
+    pub fn with_keeper(mut self, keeper: Box<dyn MasterPasswordKeeper>) -> Self {
+        self.keeper = Some(keeper);
+        self
+    }
+
+    /// Whether the master password can be left with the system at all.
+    #[must_use]
+    pub fn has_keeper(&self) -> bool {
+        self.keeper.is_some()
+    }
+
+    /// Unlocks the vault with the master password left with the system, when
+    /// the preferences say to and there is one. A password that no longer
+    /// opens the vault is removed. Returns whether the vault is now open.
+    pub fn unlock_from_keeper(&mut self) -> bool {
+        if !matches!(self.vault, VaultState::Locked) || !self.settings.general.unlock_from_keyring {
+            return self.vault_is_open();
+        }
+        let Some(Ok(Some(password))) = self.keeper.as_ref().map(|keeper| keeper.fetch()) else {
+            return false;
+        };
+        if self.unlock(&password).is_ok() {
+            return true;
+        }
+        if let Some(keeper) = &self.keeper {
+            // Best effort: a stale password is useless either way.
+            let _ = keeper.forget();
+        }
+        false
+    }
+
+    /// Leaves the master password with the system, or takes it back, and
+    /// records the choice in the preferences. With no keeper, or one that
+    /// fails, the preference ends up off and the reason is returned.
+    pub fn remember_master_password(&mut self, password: Option<&str>) -> Result<(), KeeperError> {
+        let outcome = match (&self.keeper, password) {
+            (Some(keeper), Some(password)) => keeper.keep(password),
+            (Some(keeper), None) => keeper.forget(),
+            (None, Some(_)) => Err(KeeperError::Unavailable(
+                "this build has no access to it".to_owned(),
+            )),
+            (None, None) => Ok(()),
+        };
+        let wanted = password.is_some() && outcome.is_ok();
+        if self.settings.general.unlock_from_keyring != wanted {
+            self.settings.general.unlock_from_keyring = wanted;
+            // The preference is a convenience; failing to save it loses nothing.
+            let _ = self.save_settings();
+        }
+        outcome
     }
 
     /// Reads the profile kept in a data folder. Missing files give a fresh
@@ -57,6 +115,7 @@ impl Profile {
             },
             store: Some(store),
             kdf: KdfParameters::STANDARD,
+            keeper: None,
         })
     }
 
@@ -118,12 +177,18 @@ impl Profile {
         }
     }
 
-    /// Protects the open vault with another master password.
+    /// Protects the open vault with another master password. A copy left
+    /// with the system follows.
     pub fn change_master_password(&mut self, password: &str) -> Result<(), StorageError> {
         if let VaultState::Open(vault) = &mut self.vault {
             vault.change_password(password)?;
         }
-        self.save_vault()
+        self.save_vault()?;
+        if self.settings.general.unlock_from_keyring {
+            // If the system refuses, the next start simply asks again.
+            let _ = self.remember_master_password(Some(password));
+        }
+        Ok(())
     }
 
     /// The stored password of a site, when the vault is open and has one.
@@ -176,6 +241,7 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lightfxp_config::keeper::MemoryKeeper;
 
     const QUICK: KdfParameters = KdfParameters {
         memory_kib: 8192,
@@ -282,5 +348,125 @@ mod tests {
             "with nothing on disk there is nothing to unlock from"
         );
         assert!(profile.store().is_none());
+    }
+
+    fn kept() -> (std::sync::Arc<MemoryKeeper>, Box<dyn MasterPasswordKeeper>) {
+        let keeper = std::sync::Arc::new(MemoryKeeper::default());
+        (keeper.clone(), Box::new(Shared(keeper)))
+    }
+
+    /// Lets a test look into the keeper it handed to a profile.
+    struct Shared(std::sync::Arc<MemoryKeeper>);
+
+    impl MasterPasswordKeeper for Shared {
+        fn fetch(&self) -> Result<Option<String>, KeeperError> {
+            self.0.fetch()
+        }
+        fn keep(&self, password: &str) -> Result<(), KeeperError> {
+            self.0.keep(password)
+        }
+        fn forget(&self) -> Result<(), KeeperError> {
+            self.0.forget()
+        }
+    }
+
+    #[test]
+    fn the_vault_unlocks_by_itself_only_when_asked_to() {
+        let (folder, mut profile) = on_disk();
+        let (keeper, boxed) = kept();
+        profile = profile.with_keeper(boxed);
+        let site = SiteEntry::named("site");
+        profile.create_vault("master").unwrap();
+        profile.set_password(&site, "hunter2").unwrap();
+        assert_eq!(
+            keeper.fetch().unwrap(),
+            None,
+            "nothing is left anywhere unasked"
+        );
+        assert!(!profile.settings.general.unlock_from_keyring);
+
+        profile.remember_master_password(Some("master")).unwrap();
+        assert!(profile.settings.general.unlock_from_keyring);
+        assert_eq!(keeper.fetch().unwrap().as_deref(), Some("master"));
+
+        // A new run, with the same keeper: no question asked.
+        let reopen = |keeper: &std::sync::Arc<MemoryKeeper>| {
+            Profile::load(Store::at(folder.path()))
+                .unwrap()
+                .with_keeper(Box::new(Shared(keeper.clone())))
+        };
+        let mut again = reopen(&keeper);
+        assert!(
+            again.settings.general.unlock_from_keyring,
+            "the choice was saved"
+        );
+        assert!(again.unlock_from_keeper());
+        assert_eq!(again.password_of(&site).as_deref(), Some("hunter2"));
+
+        // Changing the master password updates the copy.
+        again.change_master_password("newer").unwrap();
+        assert_eq!(keeper.fetch().unwrap().as_deref(), Some("newer"));
+        assert!(reopen(&keeper).unlock_from_keeper());
+
+        // Taking it back: the copy goes, and the next run asks.
+        again.remember_master_password(None).unwrap();
+        assert_eq!(keeper.fetch().unwrap(), None);
+        let mut asked = reopen(&keeper);
+        assert!(!asked.settings.general.unlock_from_keyring);
+        assert!(!asked.unlock_from_keeper());
+        assert!(matches!(asked.vault, VaultState::Locked));
+    }
+
+    #[test]
+    fn a_kept_password_is_not_used_when_the_preference_is_off() {
+        let (folder, mut profile) = on_disk();
+        profile.create_vault("master").unwrap();
+        let (keeper, boxed) = kept();
+        keeper.keep("master").unwrap();
+        let mut again = Profile::load(Store::at(folder.path()))
+            .unwrap()
+            .with_keeper(boxed);
+        assert!(!again.unlock_from_keeper());
+        assert!(matches!(again.vault, VaultState::Locked));
+    }
+
+    #[test]
+    fn a_kept_password_that_no_longer_works_is_removed() {
+        let (folder, mut profile) = on_disk();
+        let (keeper, boxed) = kept();
+        profile = profile.with_keeper(boxed);
+        profile.create_vault("master").unwrap();
+        profile.remember_master_password(Some("master")).unwrap();
+        keeper.keep("stale").unwrap();
+
+        let mut again = Profile::load(Store::at(folder.path()))
+            .unwrap()
+            .with_keeper(Box::new(Shared(keeper.clone())));
+        assert!(!again.unlock_from_keeper());
+        assert!(matches!(again.vault, VaultState::Locked));
+        assert_eq!(keeper.fetch().unwrap(), None);
+    }
+
+    #[test]
+    fn a_system_without_a_credential_store_is_reported_and_changes_nothing() {
+        let (_folder, mut profile) = on_disk();
+        profile.create_vault("master").unwrap();
+        assert!(!profile.has_keeper());
+        assert!(profile.remember_master_password(Some("master")).is_err());
+        assert!(!profile.settings.general.unlock_from_keyring);
+        profile.remember_master_password(None).unwrap();
+
+        let broken = MemoryKeeper::broken("no session bus");
+        let mut profile = profile.with_keeper(Box::new(broken));
+        assert!(profile.has_keeper());
+        let error = profile
+            .remember_master_password(Some("master"))
+            .unwrap_err();
+        assert!(error.to_string().contains("no session bus"));
+        assert!(
+            !profile.settings.general.unlock_from_keyring,
+            "the preference stays off"
+        );
+        assert!(!profile.unlock_from_keeper() || profile.vault_is_open());
     }
 }

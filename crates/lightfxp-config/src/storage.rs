@@ -6,6 +6,7 @@
 //! |-----------------|--------------------------------------------|
 //! | `settings.toml` | the preferences                            |
 //! | `sites.toml`    | the Site Manager: sites, groups, bookmarks |
+//! | `commands.toml` | the custom commands                        |
 //! | `vault.bin`     | passwords and keys, encrypted              |
 //!
 //! Three places are tried in order, the way FlashFXP has its `-datafolder`
@@ -26,6 +27,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use crate::commands::{COMMANDS_SCHEMA_VERSION, CommandBook};
 use crate::settings::{SCHEMA_VERSION, Settings};
 use crate::sites::{SITES_SCHEMA_VERSION, SiteBook};
 use crate::vault::{Vault, VaultError};
@@ -37,6 +39,7 @@ pub const PORTABLE_MARKER: &str = "portable.txt";
 
 const SETTINGS_FILE: &str = "settings.toml";
 const SITES_FILE: &str = "sites.toml";
+const COMMANDS_FILE: &str = "commands.toml";
 const VAULT_FILE: &str = "vault.bin";
 
 /// Why a file could not be read or written.
@@ -221,6 +224,28 @@ impl Store {
         write_atomically(&path, text.as_bytes(), false)
     }
 
+    // ---- Commands --------------------------------------------------------
+
+    /// Reads the custom commands. A missing file gives none.
+    pub fn load_commands(&self) -> Result<CommandBook, StorageError> {
+        let path = self.path(COMMANDS_FILE);
+        let Some(text) = read_text(&path)? else {
+            return Ok(CommandBook::new());
+        };
+        check_schema(&path, &text, COMMANDS_SCHEMA_VERSION)?;
+        let mut book: CommandBook =
+            toml::from_str(&text).map_err(|error| malformed(&path, &error))?;
+        book.schema = COMMANDS_SCHEMA_VERSION;
+        Ok(book)
+    }
+
+    /// Writes the custom commands.
+    pub fn save_commands(&self, book: &CommandBook) -> Result<(), StorageError> {
+        let path = self.path(COMMANDS_FILE);
+        let text = toml::to_string(book).map_err(|error| malformed(&path, &error))?;
+        write_atomically(&path, text.as_bytes(), false)
+    }
+
     // ---- Vault -----------------------------------------------------------
 
     /// Whether a vault has been created.
@@ -388,6 +413,27 @@ mod tests {
         book.add_site(site).unwrap();
         store.save_sites(&book).unwrap();
         assert_eq!(store.load_sites().unwrap(), book);
+    }
+
+    #[test]
+    fn commands_round_trip() {
+        let (_folder, store) = store();
+        assert_eq!(store.load_commands().unwrap(), CommandBook::new());
+        let mut book = CommandBook::new();
+        book.commands = CommandBook::glftpd();
+        store.save_commands(&book).unwrap();
+        assert_eq!(store.load_commands().unwrap(), book);
+
+        fs::write(store.path(COMMANDS_FILE), "schema = 999\n").unwrap();
+        assert!(matches!(
+            store.load_commands().unwrap_err(),
+            StorageError::Newer { .. }
+        ));
+        fs::write(store.path(COMMANDS_FILE), "commands = 3\n").unwrap();
+        assert!(matches!(
+            store.load_commands().unwrap_err(),
+            StorageError::Malformed { .. }
+        ));
     }
 
     #[test]

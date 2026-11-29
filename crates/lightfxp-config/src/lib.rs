@@ -11,6 +11,8 @@ mod macros;
 
 pub mod address;
 pub mod choices;
+pub mod commands;
+pub mod keeper;
 pub mod rules;
 pub mod settings;
 pub mod site_options;
@@ -19,6 +21,7 @@ pub mod storage;
 pub mod vault;
 
 pub use address::{Scheme, Site, SiteError};
+pub use commands::{CommandBook, CustomCommand};
 pub use settings::{SCHEMA_VERSION, Settings};
 pub use site_options::{SiteOptions, SiteOverrides, resolve};
 pub use sites::{Bookmark, Group, SiteBook, SiteBookError, SiteEntry};

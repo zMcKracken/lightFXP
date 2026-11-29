@@ -124,3 +124,4 @@ vault-empty = Das Master-Passwort darf nicht leer sein.
 vault-wrong = Falsches Master-Passwort.
 password-title = Passwort erforderlich
 password-question = Passwort für { $site }
+vault-remember = Im Anmeldeinformationsspeicher des Systems merken

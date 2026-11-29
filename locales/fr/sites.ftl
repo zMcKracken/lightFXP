@@ -124,3 +124,4 @@ vault-empty = Le mot de passe maître ne peut pas être vide.
 vault-wrong = Mot de passe maître incorrect.
 password-title = Mot de passe requis
 password-question = Mot de passe pour { $site }
+vault-remember = La mémoriser dans le trousseau du système
