@@ -54,7 +54,7 @@ Dettagli in 05.
 ## Fase 2 — Protocollo puro e parser
 
 - Parser delle risposte, costruttore dei comandi, `FEAT`, `227`/`229`, `PORT`/`EPRT`.
-- Parser dei listati: Unix, `MLSD`, DOS/IIS, EPLF, `STAT -l`, con rilevamento automatico.
+- Parser dei listati: Unix, `MLSD`, DOS/IIS, `STAT -l`, con rilevamento automatico. EPLF è escluso: lo usa un solo server ormai scomparso e FlashFXP non lo cita.
 - XDUPE.
 - Rilevamento del profilo server e tabella delle eccezioni.
 - Raccolta di campioni reali catturati dal laboratorio come snapshot.

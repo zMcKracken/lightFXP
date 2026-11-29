@@ -50,7 +50,7 @@ Senza rete e senza async, quindi testabile con snapshot e fuzzing.
 - **Comandi**: costruttore tipizzato per i comandi standard e passaggio diretto per i comandi raw.
 - **`FEAT`**: analisi delle estensioni annunciate (`AUTH TLS`, `PBSZ`, `PROT`, `SSCN`, `CPSV`, `PRET`, `XDUPE`, `MLSD`/`MLST` con i fatti, `MFMT`, `MDTM`, `SIZE`, `REST STREAM`, `UTF8`, `CLNT`, `EPSV`/`EPRT`, `MODE Z`, `XCRC`/`XMD5`/`XSHA1`/`HASH`, `CCC`).
 - **Indirizzi dati**: `227` (in tutte le forme sciatte che i server producono), `229`, costruzione di `PORT`/`EPRT`.
-- **Listati**: `ls -l` Unix (con le varianti di data, link simbolici, nomi con spazi), `MLSD`, DOS/IIS, EPLF, `STAT -l` sul canale di controllo. Ogni formato ha il suo parser e un rilevatore automatico; il formato si può forzare per sito.
+- **Listati**: `ls -l` Unix (con le varianti di data, link simbolici, nomi con spazi), `MLSD`, DOS/IIS, `STAT -l` sul canale di controllo. Ogni formato ha il suo parser e un rilevatore automatico; il formato si può forzare per sito.
 - **XDUPE**: analisi delle risposte `553- X-DUPE:` nelle varie modalità.
 - **Profili server**: rilevamento da banner/`SYST`/`FEAT` e tabella delle eccezioni.
 
