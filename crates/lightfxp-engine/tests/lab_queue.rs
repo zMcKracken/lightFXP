@@ -827,3 +827,141 @@ async fn a_compressed_transfer_that_fails_is_sent_again_without_compression() {
         });
     }
 }
+
+/// The lab's deliberately old server, reached through the engine: only a
+/// site marked as legacy gets to it, and a site that is not is told why.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_legacy_site_is_reached_only_when_marked_as_one() {
+    use lightfxp_config::choices::{ConnectionType, TlsFloor};
+    use lightfxp_config::{SiteEntry, SiteOptions};
+    use lightfxp_engine::{Credentials, LEGACY_TLS_AVAILABLE, SpecError};
+
+    let settings = settings();
+    let entry = |port: u16, connection| SiteEntry {
+        connection,
+        addresses: vec![format!("10.213.77.51:{port}")],
+        user: "tester".to_owned(),
+        ..SiteEntry::named("Old site")
+    };
+    let build = |entry: &SiteEntry, options: SiteOptions| {
+        let credentials = Credentials {
+            password: Some("tester".to_owned()),
+            ..Credentials::default()
+        };
+        ConnectionSpec::from_site(entry, options, &settings, credentials, &[]).map(|mut spec| {
+            let ca = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/certs/ca.crt");
+            spec.trust.system_roots = false;
+            spec.trust.extra_roots = certificates_from_pem(&std::fs::read(ca).unwrap()).unwrap();
+            spec
+        })
+    };
+    let old = SiteOptions {
+        tls_minimum_version: TlsFloor::Tls10,
+        ..SiteOptions::default()
+    };
+
+    if !LEGACY_TLS_AVAILABLE {
+        // Built without the backend: the site is refused before anything is sent.
+        assert_eq!(
+            build(&entry(21, ConnectionType::FtpExplicitTls), old).unwrap_err(),
+            SpecError::LegacyTls
+        );
+        eprintln!("built without legacy-tls: the rest of this test needs it");
+        return;
+    }
+
+    // Not marked: the default backend, which the server turns away.
+    let mut lab = Lab::new(settings.clone());
+    let mut spec = build(
+        &entry(21, ConnectionType::FtpExplicitTls),
+        SiteOptions::default(),
+    )
+    .unwrap();
+    spec.retries = 0;
+    lab.send(Request::Connect {
+        pane: PaneId::Right,
+        spec: Box::new(spec),
+    });
+    let refused = lab
+        .wait("the refusal", |event| match event {
+            Event::Failed { message, .. } => Some(message.clone()),
+            Event::Listing { .. } => panic!("the default backend must not get through"),
+            _ => None,
+        })
+        .await;
+    assert!(refused.contains("TLS handshake failed"), "{refused}");
+
+    // Marked: each of the three old listeners, with a release up and back.
+    for (port, connection, protocol) in [
+        (21, ConnectionType::FtpExplicitTls, "TLS 1."),
+        (990, ConnectionType::FtpImplicit, "TLS 1.0"),
+        (2121, ConnectionType::FtpExplicitTls, "TLS 1.2"),
+    ] {
+        let source = tempfile::tempdir().unwrap();
+        let back = tempfile::tempdir().unwrap();
+        let release = unique("Legacy");
+        make_release(source.path(), &release);
+        let mut lab = Lab::new(settings.clone());
+        lab.local(PaneId::Left, source.path()).await;
+        // A stored site is known in the queue by its identifier.
+        let site = entry(port, connection);
+        let key = site.id.clone();
+        let spec = build(&site, old.clone()).unwrap();
+        assert!(spec.legacy.is_some());
+        lab.send(Request::Connect {
+            pane: PaneId::Right,
+            spec: Box::new(spec),
+        });
+        let security = lab
+            .wait("the old site", |event| match event {
+                Event::PaneOpened { security, .. } => Some(security.clone()),
+                Event::Failed { message, .. } => panic!("port {port}: {message}"),
+                _ => None,
+            })
+            .await;
+        assert!(
+            matches!(&security, lightfxp_engine::PaneSecurity::Encrypted(name) if name.starts_with(protocol)),
+            "port {port}: {security:?}"
+        );
+        assert!(
+            lab.log
+                .iter()
+                .any(|(_, text)| text.contains("marked as legacy")),
+            "the log says what is being used"
+        );
+        lab.listing(PaneId::Right).await;
+        assert_eq!(
+            lab.transfer(PaneId::Left, &release).await,
+            (6, 0, 0),
+            "port {port}: {:?}",
+            lab.errors()
+        );
+        lab.local(PaneId::Left, back.path()).await;
+        assert_eq!(
+            lab.transfer(PaneId::Right, &release).await,
+            (6, 0, 0),
+            "port {port}: {:?}",
+            lab.errors()
+        );
+        assert_eq!(tree(back.path()), tree(source.path()), "port {port}");
+
+        lab.send(Request::AddItems {
+            items: vec![Item::new(Work::Delete {
+                at: Location {
+                    place: Place::Site {
+                        key,
+                        name: "Old site".to_owned(),
+                    },
+                    path: Name::from(format!("/{release}").as_str()),
+                },
+                folder: true,
+                include_subfolders: true,
+                mask: String::new(),
+            })],
+            position: Position::Bottom,
+        });
+        lab.send(Request::Start);
+        assert_eq!(lab.finished().await.1, 0, "port {port}: {:?}", lab.errors());
+    }
+}

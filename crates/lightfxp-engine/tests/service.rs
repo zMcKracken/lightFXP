@@ -668,3 +668,147 @@ async fn disconnecting_stops_the_attempts_and_other_requests_wait_their_turn() {
         "nobody waited for the 30 s pause"
     );
 }
+
+async fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Asks an ident service who owns a connection; `None` if nothing listens.
+async fn ask_ident(port: u16) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .ok()?;
+    stream.write_all(b"40000, 21\r\n").await.ok()?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.ok()?;
+    Some(reply)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ident_service_follows_the_preferences() {
+    let port = free_port().await;
+    let mut engine = service::start(Arc::new(|| {}));
+    let configure = |engine: &Engine, enabled: bool, only_while_connecting: bool| {
+        let mut settings = settings();
+        settings.ident.enabled = enabled;
+        settings.ident.only_while_connecting = only_while_connecting;
+        settings.ident.port = port;
+        settings.ident.user = "global-user".to_owned();
+        settings.ident.system = "UNIX".to_owned();
+        engine
+            .requests
+            .send(Request::Configure {
+                settings: Box::new(settings),
+                autosave: None,
+            })
+            .unwrap();
+    };
+    let note = |wanted: &'static str| {
+        move |event: &Event| match event {
+            Event::Log { text, .. } if text.contains(wanted) => Some(()),
+            _ => None,
+        }
+    };
+
+    // Always on.
+    configure(&engine, true, false);
+    wait_for(&mut engine, note("Ident service listening")).await;
+    assert_eq!(
+        ask_ident(port).await.as_deref(),
+        Some("40000, 21 : USERID : UNIX : global-user\r\n")
+    );
+
+    // Off.
+    configure(&engine, false, false);
+    engine
+        .requests
+        .send(Request::Refresh { pane: PaneId::Left })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ask_ident(port).await, None);
+
+    // Only while connecting: not before.
+    configure(&engine, true, true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ask_ident(port).await, None, "nothing is being connected to");
+
+    // During: a dead site that is tried again after a long pause.
+    let site = Site::parse("ftp://127.0.0.1:1/").unwrap();
+    let mut spec = ConnectionSpec::from_address(&site, &settings(), &[]);
+    spec.retries = 5;
+    spec.retry_delay = Duration::from_secs(30);
+    spec.options.ident_user = "site-user".to_owned();
+    engine
+        .requests
+        .send(Request::Connect {
+            pane: PaneId::Left,
+            spec: Box::new(spec),
+        })
+        .unwrap();
+    wait_for(&mut engine, note("Trying again")).await;
+    assert_eq!(
+        ask_ident(port).await.as_deref(),
+        Some("40000, 21 : USERID : UNIX : site-user\r\n"),
+        "the site's own ident user is the one given"
+    );
+
+    // And not after.
+    engine
+        .requests
+        .send(Request::Disconnect { pane: PaneId::Left })
+        .unwrap();
+    wait_for(&mut engine, note("Stopped trying")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ask_ident(port).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ident_port_that_cannot_be_used_is_reported_and_nothing_else_suffers() {
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("there.txt"), b"x").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    // A port that is taken.
+    let taken = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let mut settings = settings();
+    settings.ident.enabled = true;
+    settings.ident.port = taken.local_addr().unwrap().port();
+
+    let mut engine = service::start(Arc::new(|| {}));
+    engine
+        .requests
+        .send(Request::Configure {
+            settings: Box::new(settings),
+            autosave: None,
+        })
+        .unwrap();
+    engine
+        .requests
+        .send(Request::Connect {
+            pane: PaneId::Right,
+            spec: spec(address),
+        })
+        .unwrap();
+    let mut complained = false;
+    let listed = wait_for(&mut engine, |event| match event {
+        Event::Log { kind, text, .. } if text.contains("ident service cannot listen") => {
+            assert_eq!(*kind, LogKind::Error);
+            complained = true;
+            None
+        }
+        Event::Listing { entries, .. } => Some(names(entries)),
+        _ => None,
+    })
+    .await;
+    assert!(complained);
+    assert_eq!(
+        listed,
+        ["there.txt"],
+        "the connection went ahead all the same"
+    );
+}

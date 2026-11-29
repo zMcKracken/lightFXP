@@ -1,0 +1,47 @@
+[package]
+name = "lightfxp-legacy-tls"
+description = "OpenSSL-backed TLS for sites too old for the default backend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The workspace forbids `unsafe`. This crate cannot: resuming a TLS session
+# with OpenSSL goes through a function the bindings mark unsafe. It is the
+# one exception, it is one line, and the reason is written beside it; the
+# rest of the workspace's lints apply here unchanged.
+[lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+dbg_macro = "warn"
+todo = "warn"
+module_name_repetitions = "allow"
+assert_is_empty = "allow"
+similar_names = "allow"
+missing_errors_doc = "allow"
+struct_excessive_bools = "allow"
+
+[dependencies]
+lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
+openssl = "0.10.82"
+tokio = { version = "1.54.1", features = ["io-util", "sync"] }
+tokio-openssl = "0.6.5"
+
+[features]
+# Builds OpenSSL from source instead of using the system's: for systems
+# without its development files, and for release builds.
+vendored = ["openssl/vendored"]
+
+[dev-dependencies]
+lightfxp-ftp = { path = "../lightfxp-ftp" }
+tokio = { version = "1.54.1", features = ["full"] }

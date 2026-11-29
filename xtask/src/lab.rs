@@ -59,7 +59,7 @@ pub(crate) fn run(lab_dir: &Path, args: &[String]) -> Result<(), String> {
 }
 
 /// The services LightFXP's lab tests talk to.
-const TEST_SERVICES: [&str; 8] = [
+const TEST_SERVICES: [&str; 9] = [
     "gl1",
     "gl2",
     "proftpd",
@@ -68,13 +68,17 @@ const TEST_SERVICES: [&str; 8] = [
     "drftpd",
     "drftpd-slave",
     "proxy",
+    "legacy",
 ];
 
 /// The test binaries that need the lab: package and test name.
-const LAB_TESTS: [(&str, &str); 3] = [
-    ("lightfxp-ftp", "lab"),
-    ("lightfxp-engine", "lab_fxp"),
-    ("lightfxp-engine", "lab_queue"),
+/// Package, test binary, and the features it is built with.
+const LAB_TESTS: [(&str, &str, &str); 5] = [
+    ("lightfxp-ftp", "lab", ""),
+    ("lightfxp-engine", "lab_fxp", ""),
+    ("lightfxp-engine", "lab_queue", "legacy-tls"),
+    ("lightfxp-ftp", "lab_proxy", ""),
+    ("lightfxp-legacy-tls", "lab_legacy", ""),
 ];
 
 /// Brings the lab up, runs the ignored lab tests, and always brings it down.
@@ -86,9 +90,13 @@ fn test(lab_dir: &Path, filter: &[String]) -> Result<(), String> {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
         // Every binary runs even if an earlier one failed, so one run shows everything.
         let mut result = Ok(());
-        for (package, test) in LAB_TESTS {
+        for (package, test, features) in LAB_TESTS {
             let mut command = Command::new(&cargo);
-            command.args(["test", "--package", package, "--test", test, "--"]);
+            command.args(["test", "--package", package, "--test", test]);
+            if !features.is_empty() {
+                command.args(["--features", features]);
+            }
+            command.arg("--");
             command.args(filter).args(["--ignored", "--test-threads=1"]);
             result = result.and(execute(&mut command, "the lab tests"));
         }

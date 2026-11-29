@@ -34,6 +34,18 @@ pub enum Protection {
     Implicit,
 }
 
+/// What a site too old for the default TLS backend is spoken to with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyTls {
+    /// FlashFXP "Protocol version": the oldest version offered.
+    pub oldest: TlsFloor,
+    /// FlashFXP "Ciphers": an OpenSSL cipher string. Empty for all there are.
+    pub ciphers: String,
+}
+
+/// Whether this build can reach sites that need the legacy TLS backend.
+pub const LEGACY_TLS_AVAILABLE: bool = cfg!(feature = "legacy-tls");
+
 /// Why a site cannot be connected to as configured.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpecError {
@@ -51,7 +63,7 @@ pub enum SpecError {
     Sftp,
     /// The site asks for TLS below 1.2, TLS compression or a cipher list,
     /// which only the legacy backend provides.
-    #[error("this site needs the legacy TLS backend, which is not available in this version")]
+    #[error("this site needs the legacy TLS backend, which this build was made without")]
     LegacyTls,
     /// The site, or the preferences, name a proxy profile that does not exist.
     #[error("there is no proxy profile called `{0}`")]
@@ -93,6 +105,8 @@ pub struct ConnectionSpec {
     pub session: SessionOptions,
     /// An FTP proxy to connect to instead, and tell where to go.
     pub ftp_proxy: Option<FtpProxy>,
+    /// Set for a site that needs the legacy TLS backend: how old it may go.
+    pub legacy: Option<LegacyTls>,
     /// How far east of UTC the site's clock is, in minutes: what turns the
     /// dates of its listings into moments in time.
     pub zone_minutes: i32,
@@ -153,10 +167,16 @@ impl ConnectionSpec {
         if entry.connection == ConnectionType::Sftp {
             return Err(SpecError::Sftp);
         }
-        if entry.connection.is_encrypted() && options.needs_legacy_tls() {
+        let legacy =
+            (entry.connection.is_encrypted() && options.needs_legacy_tls()).then(|| LegacyTls {
+                oldest: options.tls_minimum_version,
+                ciphers: options.tls_ciphers.clone(),
+            });
+        if legacy.is_some() && !LEGACY_TLS_AVAILABLE {
             return Err(SpecError::LegacyTls);
         }
         let mut spec = Self::assemble(entry, options, settings, approved);
+        spec.legacy = legacy;
         if spec.endpoints.is_empty() {
             return Err(SpecError::NoAddress);
         }
@@ -315,6 +335,7 @@ impl ConnectionSpec {
                 TimeZone::OffsetMinutes(minutes) => i32::from(minutes),
             },
             ftp_proxy: None,
+            legacy: None,
             endpoints,
             options,
         }
@@ -581,14 +602,21 @@ mod tests {
                 ..SiteOptions::default()
             },
         ] {
-            assert_eq!(
-                spec(&entry, options.clone()).unwrap_err(),
-                SpecError::LegacyTls
-            );
+            let built = spec(&entry, options.clone());
+            if LEGACY_TLS_AVAILABLE {
+                let legacy = built
+                    .unwrap()
+                    .legacy
+                    .expect("marked for the legacy backend");
+                assert_eq!(legacy.oldest, options.tls_minimum_version);
+                assert_eq!(legacy.ciphers, options.tls_ciphers);
+            } else {
+                assert_eq!(built.unwrap_err(), SpecError::LegacyTls);
+            }
             // Without encryption those options mean nothing and block nothing.
             let mut plain = entry.clone();
             plain.connection = ConnectionType::Ftp;
-            assert!(spec(&plain, options).is_ok());
+            assert_eq!(spec(&plain, options).unwrap().legacy, None);
         }
     }
 

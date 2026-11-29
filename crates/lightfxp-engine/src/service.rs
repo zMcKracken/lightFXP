@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use lightfxp_config::Settings;
 use lightfxp_config::choices::{KeepAliveCommand, OnComplete, TransferMode};
 use lightfxp_ftp::{Destination, FtpError, Observer, Security, Session};
-use lightfxp_net::{Fingerprint, RustlsSession, TlsError};
+use lightfxp_net::{Fingerprint, IdentServer, Identity, RustlsSession, TlsError, TlsSession};
 use lightfxp_proto::{Entry, EntryKind, ListingTime, Reply};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -448,6 +448,7 @@ pub fn start(wake: Wake) -> Engine {
         retried_failed: false,
         tally: Tally::default(),
         job: None,
+        ident: None,
     };
     tokio::spawn(service.run(incoming));
     Engine { requests, events }
@@ -499,6 +500,42 @@ impl Observer for PaneObserver {
 
     fn note(&self, text: &str) {
         self.events.log(Some(self.pane), LogKind::Note, text);
+    }
+}
+
+/// The TLS backend for a connection: the default one, or for a site marked
+/// as legacy the one that still speaks old protocols.
+fn tls_for(
+    spec: &ConnectionSpec,
+    host: &str,
+    observer: &dyn Observer,
+) -> Result<Arc<dyn TlsSession>, FtpError> {
+    let Some(legacy) = &spec.legacy else {
+        return Ok(Arc::new(RustlsSession::new(host, &spec.trust)?));
+    };
+    observer.note(
+        "This site is marked as legacy: using encryption that is no longer considered secure.",
+    );
+    #[cfg(feature = "legacy-tls")]
+    {
+        use lightfxp_config::choices::TlsFloor;
+        use lightfxp_legacy_tls::{LegacyOptions, OldestVersion, OpenSslSession};
+        let options = LegacyOptions {
+            oldest: match legacy.oldest {
+                TlsFloor::Tls10 => OldestVersion::Tls10,
+                TlsFloor::Tls11 => OldestVersion::Tls11,
+                TlsFloor::Tls12 | TlsFloor::Tls13 => OldestVersion::Tls12,
+            },
+            ciphers: legacy.ciphers.clone(),
+        };
+        Ok(Arc::new(OpenSslSession::new(host, &spec.trust, &options)?))
+    }
+    #[cfg(not(feature = "legacy-tls"))]
+    {
+        let _ = legacy;
+        Err(FtpError::Tls(TlsError::Configuration(
+            "this build was made without the legacy TLS backend".to_owned(),
+        )))
     }
 }
 
@@ -594,6 +631,8 @@ struct Service {
     retried_failed: bool,
     tally: Tally,
     job: Option<Job>,
+    /// The ident service, while it runs.
+    ident: Option<IdentServer>,
 }
 
 /// The key a connection goes by in queue items.
@@ -794,6 +833,13 @@ impl Service {
             Request::Configure { settings, autosave } => {
                 self.settings = Arc::new(*settings);
                 self.autosave = autosave;
+                // The ident service follows the preferences: always on, or
+                // only while a connection is being made.
+                self.ident = None;
+                let ident = &self.settings.ident;
+                if ident.enabled && !ident.only_while_connecting {
+                    self.start_ident().await;
+                }
             }
             Request::SetTransferMode(mode) => self.mode = mode,
             Request::SetSpeedLimits { download, upload } => {
@@ -881,8 +927,70 @@ impl Service {
         }
     }
 
-    /// Goes through a site's addresses until a session is open and logged in.
+    /// Starts the ident service, if it is not running. Not being able to is
+    /// said in the log and no more: most sites never ask.
+    async fn start_ident(&mut self) {
+        if self.ident.is_some() {
+            return;
+        }
+        let ident = &self.settings.ident;
+        let address = std::net::SocketAddr::from(([0, 0, 0, 0], ident.port));
+        let identity = Identity {
+            user: ident.user.clone(),
+            system: ident.system.clone(),
+        };
+        match IdentServer::start(address, identity).await {
+            Ok(server) => {
+                self.events.log(
+                    None,
+                    LogKind::Note,
+                    format!(
+                        "Ident service listening on port {}",
+                        server.address().port()
+                    ),
+                );
+                self.ident = Some(server);
+            }
+            Err(error) => self.events.log(
+                None,
+                LogKind::Error,
+                format!(
+                    "The ident service cannot listen on port {}: {error}",
+                    ident.port
+                ),
+            ),
+        }
+    }
+
+    /// Goes through a site's addresses until a session is open and logged
+    /// in, with the ident service answering for this site meanwhile.
     async fn establish(
+        &mut self,
+        pane: PaneId,
+        spec: &ConnectionSpec,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> Result<(Session, Vec<u8>), Refusal> {
+        let ident = self.settings.ident.clone();
+        if ident.enabled {
+            self.start_ident().await;
+            if let Some(server) = &self.ident {
+                // FlashFXP "Ident User ID" of the site, or the global one.
+                let user = if spec.options.ident_user.is_empty() {
+                    &ident.user
+                } else {
+                    &spec.options.ident_user
+                };
+                server.set_user(user);
+            }
+        }
+        let outcome = self.attempt(pane, spec, requests).await;
+        if ident.enabled && ident.only_while_connecting {
+            self.ident = None;
+        }
+        outcome
+    }
+
+    async fn attempt(
         &mut self,
         pane: PaneId,
         spec: &ConnectionSpec,
@@ -993,11 +1101,11 @@ impl Service {
         let security = match spec.protection {
             Protection::None => Security::None,
             Protection::Explicit(mechanism) => Security::Explicit {
-                tls: Arc::new(RustlsSession::new(host, &spec.trust)?),
+                tls: tls_for(spec, host, observer.as_ref())?,
                 mechanism,
             },
             Protection::Implicit => Security::Implicit {
-                tls: Arc::new(RustlsSession::new(host, &spec.trust)?),
+                tls: tls_for(spec, host, observer.as_ref())?,
             },
         };
         // An FTP proxy is connected to in the site's place, and told where to

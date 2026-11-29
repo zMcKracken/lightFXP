@@ -32,3 +32,18 @@ Code, comments, commit messages and user documentation are in English. The plann
 ## Licence
 
 Contributions are accepted under GPL-3.0-or-later. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
+
+## Building needs OpenSSL
+
+Sites marked as legacy (TLS 1.0 and 1.1, old cipher suites) are reached through OpenSSL, in the
+crate `lightfxp-legacy-tls`. Building the workspace therefore needs OpenSSL's development files
+(`libssl-dev` on Debian and Ubuntu, `openssl-devel` on Fedora, `openssl` from Homebrew on macOS).
+Where they are not to be had:
+
+- `cargo build -p lightfxp-gui --features lightfxp-legacy-tls/vendored` builds OpenSSL from source
+  (needs Perl and a C compiler);
+- `cargo build -p lightfxp-gui --no-default-features` leaves the legacy backend out. Legacy sites
+  are then refused with an explanation; everything else works.
+
+That crate is also the only one allowed to contain `unsafe`: one call, resuming a TLS session,
+which OpenSSL's bindings mark unsafe. The reason it is sound is written beside it.

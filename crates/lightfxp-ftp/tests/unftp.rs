@@ -522,3 +522,84 @@ async fn the_type_command_is_not_repeated() {
         .collect();
     assert_eq!(types, ["> TYPE I", "> TYPE A", "> TYPE I"], "{log}");
 }
+
+/// A server on the IPv6 loopback address.
+async fn start_server_v6(root: PathBuf) -> Option<SocketAddr> {
+    // Some machines have no IPv6 at all: the test then has nothing to say.
+    let listener = TcpListener::bind("[::1]:0").await.ok()?;
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let root = root.clone();
+            let server = libunftp::ServerBuilder::new(Box::new(move || {
+                unftp_sbe_fs::Filesystem::new(root.clone()).unwrap()
+            }))
+            .active_passive_mode(libunftp::options::ActivePassiveMode::ActiveAndPassive)
+            .build()
+            .unwrap();
+            tokio::spawn(async move {
+                let _ = server.service(stream).await;
+            });
+        }
+    });
+    Some(address)
+}
+
+#[tokio::test]
+async fn over_ipv6_the_extended_commands_are_used() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("six.bin"), payload(70_000)).unwrap();
+    let Some(address) = start_server_v6(root.path().to_owned()).await else {
+        eprintln!("no IPv6 loopback on this machine: skipped");
+        return;
+    };
+
+    for data_mode in [DataMode::Passive, DataMode::Active] {
+        let transcript = Arc::new(Transcript::default());
+        let options = SessionOptions {
+            data_mode,
+            ..SessionOptions::default()
+        };
+        let mut session = Session::connect(
+            "::1",
+            address.port(),
+            Security::None,
+            options,
+            transcript.clone(),
+        )
+        .await
+        .unwrap();
+        session
+            .login("tester", "not-a-real-password", None)
+            .await
+            .unwrap();
+        session.negotiate().await.unwrap();
+        assert!(session.peer().is_ipv6());
+
+        let listing = session.list(None).await;
+        let log = transcript.text();
+        if data_mode == DataMode::Active {
+            // The test server has no EPRT. What matters here is that the
+            // right command was sent, and that a refusal leaves the session
+            // usable.
+            assert!(
+                matches!(&listing, Err(FtpError::Rejected { code: 500, .. })),
+                "{listing:?}\n{log}"
+            );
+            assert!(log.contains("> EPRT |2|::1|"), "{log}");
+            assert!(
+                !log.contains("> PORT"),
+                "PORT cannot carry an IPv6 address:\n{log}"
+            );
+            session.noop().await.unwrap();
+            continue;
+        }
+        let listing = listing.unwrap_or_else(|error| panic!("{data_mode:?}: {error}\n{log}"));
+        assert_eq!(names(&listing), ["six.bin"]);
+        let mut received = Vec::new();
+        session.retrieve("six.bin", 0, &mut received).await.unwrap();
+        assert_eq!(received, payload(70_000));
+        let log = transcript.text();
+        assert!(log.contains("> EPSV") && !log.contains("> PASV"), "{log}");
+    }
+}

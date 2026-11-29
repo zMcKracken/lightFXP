@@ -14,6 +14,13 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["legacy-tls"]
+# Sites marked as legacy (TLS 1.0 and 1.1, old cipher suites) are reached
+# with OpenSSL, which has to be there to build. Without this feature such
+# sites are refused with an explanation.
+legacy-tls = ["lightfxp-engine/legacy-tls"]
+
 [dependencies]
 eframe = "0.37.0"
 egui_extras = "0.37.0"

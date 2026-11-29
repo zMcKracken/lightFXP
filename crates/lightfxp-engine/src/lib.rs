@@ -17,4 +17,6 @@ pub use runner::Answer;
 pub use service::{
     Engine, Event, ItemState, ItemView, LogKind, PaneId, PaneSecurity, Request, TransferKind, Wake,
 };
-pub use spec::{ConnectionSpec, Credentials, Protection, SpecError};
+pub use spec::{
+    ConnectionSpec, Credentials, LEGACY_TLS_AVAILABLE, LegacyTls, Protection, SpecError,
+};
