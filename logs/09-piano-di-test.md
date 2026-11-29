@@ -105,6 +105,7 @@ Nessun test gira su GitLab (D12). I container si accendono solo per il tempo dei
 |------|--------------|
 | Parser del protocollo | 112 test unitari, 11 a proprietà (2000 casi ciascuno), 10 con risposte reali catturate dai cinque server |
 | Sessione FTP | 17 test unitari; 8 contro un server FTP reale interno ai test: login, negoziazione, listato con `LIST` e `MLSD`, upload, download, ripresa del download, cartelle, rinomina, cancellazione, rifiuti, comandi diretti, tentativo di iniezione di comandi |
+| Sessione FTP contro il laboratorio | 12 test (`cargo xtask lab test`) contro glftpd, ProFTPD, Pure-FTPd, vsftpd e DrFTPD veri, in chiaro: riconoscimento del server, scelta automatica del listato, i tre metodi di listato forzati (compreso il rifiuto di `MLSD` dove manca), upload, `SIZE`, download, ripresa, `MDTM`, rifiuti, `PRET` e dati su host diverso con DrFTPD, XDUPE e rifiuto dei duplicati su glftpd |
 | Laboratorio | Prove di riferimento con un client indipendente: 26 endpoint e 198 celle FXP |
 | Interfaccia | Traduzioni coerenti nelle sei lingue, controllo di accessibilità, cinque immagini |
 | Ancora nulla | TLS, modalità attiva, FXP, proxy, coda, regole, SFTP |

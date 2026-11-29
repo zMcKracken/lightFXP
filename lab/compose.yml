@@ -89,7 +89,10 @@ services:
     volumes: *mounts
     entrypoint: ["/lab/conf/drftpd-master-start.sh"]
     stop_grace_period: 3s
-    healthcheck: { <<: *hc, retries: 30, test: ["CMD", "nc", "-z", "127.0.0.1", "2121"] }
+    # Healthy only once the bootstrap in the start script has finished. DrFTPD 4.0.12-beta2 crashes
+    # (ConcurrentModificationException in HostMaskCollection) when a connection arrives while IP masks
+    # are being added, so nothing, this check included, may connect before that.
+    healthcheck: { <<: *hc, retries: 40, test: ["CMD-SHELL", "test -f logs/bootstrap.done && nc -z 127.0.0.1 2121"] }
     networks: { lab: { ipv4_address: 10.213.77.31 } }
 
   # DrFTPD slave "slave1": file data connections, PASV 50650-50699 (PASV replies for files carry THIS address).

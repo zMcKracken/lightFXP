@@ -11,7 +11,7 @@ La prima versione utilizzabile da riga di comando arriva alla fine della fase 5 
 | 0 Fondamenta | Fatta |
 | 1 Laboratorio Docker | Fatta: nove servizi, verificati dalla copia nel repository |
 | 2 Protocollo puro | Parser di risposte, righe, indirizzi dati, `FEAT`, listati (Unix, DOS, MLSD) e XDUPE fatti, con test a proprietà. Mancano il rilevamento del tipo di server, gli adattamenti emersi dal laboratorio e il fuzzing |
-| 3 Sessione FTP | Appena iniziata |
+| 3 Sessione FTP | In chiaro e in modalità passiva funziona contro i cinque server del laboratorio: login, negoziazione, listato nei tre modi, upload, download, ripresa del download, comandi di base e diretti. Mancano la modalità attiva, la ripresa dell'upload, ASCII, l'interruzione di un trasferimento, l'anti-idle e la CLI |
 | 10 GUI | Anticipato un prototipo con dati finti (finestra principale e Site Manager, sei lingue, tema chiaro e scuro). Immagini in `logs/screenshots/` |
 
 Fuori sequenza, su richiesta: logo e icona (`assets/`).

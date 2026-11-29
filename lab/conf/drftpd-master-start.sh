@@ -2,6 +2,7 @@
 # DrFTPD master: lab config on top of the shipped .dist defaults, lab TLS cert as PKCS12 keystore, one-time bootstrap of slave + IP masks.
 set -eu
 cd /home/drftpd/master
+rm -f logs/bootstrap.done
 [ -f config/master.conf ] || sed 's/^ident.lookup.timeout=.*/ident.lookup.timeout=200/' config/master.conf.dist > config/master.conf
 # DrFTPD's default is TLS-only (userrejectinsecure *, denydiruncrypted *, denydatauncrypted *); the lab allows plaintext too
 [ -f config/perms.conf ] || { sed -e 's/^userrejectinsecure .*/userrejectinsecure      !*/' -e 's/^denydiruncrypted .*/denydiruncrypted        !*/' \
@@ -19,5 +20,7 @@ openssl pkcs12 -export -name drftpd -inkey /lab/certs/drftpd.key -in /lab/certs/
     printf 'SITE SLAVE %s ADDMASK *@%s\r\n' "${DRFTPD_SLAVE:-slave1}" "${DRFTPD_NET_MASK:-10.213.77.*}"; sleep 1
     printf 'SITE ADDIP drftpd *@%s\r\n' "${DRFTPD_NET_MASK:-10.213.77.*}"; sleep 1
     printf 'QUIT\r\n'; sleep 1; } | nc 127.0.0.1 2121 > logs/bootstrap.log 2>&1 || true
+  # Only now may anything else connect: see the healthcheck in compose.yml.
+  touch logs/bootstrap.done
 ) &
 exec java -classpath "lib/*:build/*" org.drftpd.master.Master

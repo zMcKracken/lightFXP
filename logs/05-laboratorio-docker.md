@@ -132,7 +132,7 @@ Le tabelle complete, cella per cella, sono in `lab/NOTES.md` al paragrafo 4.4. Q
 
 1. **rustls non è ancora entrato in nessuna prova.** Tutto è stato guidato da Python con OpenSSL. Restano da verificare la ripresa della sessione con i ticket di TLS 1.3 sul canale dati, come la pretendono ProFTPD e vsftpd, e l'errore esatto che rustls restituisce contro la porta 2121 di `legacy`.
 2. **glftpd dipende da un solo sito e non ha sorgenti pubblici.** Una nuova versione può cambiare comportamento senza preavviso, come ha fatto la 2.17 con l'FXP verso indirizzi privati. L'impronta è fissata; a ogni aggiornamento si rieseguono le prove.
-3. **DrFTPD è una beta di una settimana fa**, compilata dai sorgenti perché l'immagine pubblica non è scaricabile. Un rifiuto di `SSCN ON` è rimasto senza spiegazione.
+3. **DrFTPD è una beta di una settimana fa**, compilata dai sorgenti perché l'immagine pubblica non è scaricabile. Un rifiuto di `SSCN ON` è rimasto senza spiegazione. Il master va in crash se riceve una connessione mentre il suo script di avvio sta ancora registrando le maschere IP: il laboratorio lo dichiara pronto solo a inizializzazione conclusa.
 4. **La causa del troncamento non è stata analizzata** oltre al fatto che lo spegnimento TLS bidirezionale lo evita. Non è stato provato se TLS 1.2 ne sia immune.
 5. **I server Debian sono una o due versioni indietro** rispetto ai rilasci originali di ProFTPD e Pure-FTPd.
 6. Non verificati: l'accesso SFTP con password (quello con chiave sì) e lo strumento `featprobe.py` dopo l'ultima modifica.

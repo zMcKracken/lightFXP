@@ -22,6 +22,8 @@ Commands:
                       One site-to-site transfer with the reference client, printing the transcript.
                       MODE: plain, ctrl, none, sscn-act, sscn-pasv, cpsv. PASSIVE: dst or src.
   matrix [servers]    Run the whole site-to-site matrix (slow); results go to lab/results/
+  test [filter]       Start the servers, run LightFXP's own lab tests (optionally only those whose
+                      name contains the filter), and shut the lab down again whatever happens
 
 Services: gl1 gl2 proftpd pureftpd vsftpd drftpd drftpd-slave legacy sftp
 ";
@@ -47,12 +49,40 @@ pub(crate) fn run(lab_dir: &Path, args: &[String]) -> Result<(), String> {
             "`lab fxp` needs a source and a destination server\n\n{USAGE}"
         )),
         "matrix" => client(lab_dir, &["/lab/tools/run-matrix.sh"], rest),
+        "test" => test(lab_dir, rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(())
         }
         other => Err(format!("unknown lab command `{other}`\n\n{USAGE}")),
     }
+}
+
+/// The services LightFXP's lab tests talk to.
+const TEST_SERVICES: [&str; 6] = [
+    "gl1",
+    "proftpd",
+    "pureftpd",
+    "vsftpd",
+    "drftpd",
+    "drftpd-slave",
+];
+
+/// Brings the lab up, runs the ignored lab tests, and always brings it down.
+fn test(lab_dir: &Path, filter: &[String]) -> Result<(), String> {
+    generate_certificates(lab_dir)?;
+    let mut up = vec!["up", "--detach", "--wait"];
+    up.extend(TEST_SERVICES);
+    let outcome = compose(lab_dir, &up, &[]).and_then(|()| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let mut command = Command::new(cargo);
+        command.args(["test", "--package", "lightfxp-ftp", "--test", "lab", "--"]);
+        command.args(filter).args(["--ignored", "--test-threads=1"]);
+        execute(&mut command, "the lab tests")
+    });
+    // The containers are stopped even when the tests fail.
+    let down = compose(lab_dir, &["down"], &[]);
+    outcome.and(down)
 }
 
 fn generate_certificates(lab_dir: &Path) -> Result<(), String> {
