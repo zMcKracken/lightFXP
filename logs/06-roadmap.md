@@ -95,7 +95,7 @@ Dettagli in 05.
 - CLI: `lightfxp fxp sorgente destinazione`.
 - Esecuzione dell'intera matrice FXP di 05.
 
-**Fatto quando:** la matrice FXP di 05 dà per ogni cella il risultato atteso; un FXP da 1 GB tra due glftpd protetto da TLS termina con dimensione e checksum corretti; un FXP interrotto riprende.
+**Fatto quando:** la matrice FXP di 05 dà per ogni cella il risultato atteso; un FXP da circa 90 MB tra due glftpd protetto da TLS termina con dimensione e checksum corretti; un FXP interrotto riprende.
 
 ## Fase 6 — Impostazioni, siti, vault
 

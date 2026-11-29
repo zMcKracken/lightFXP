@@ -22,6 +22,7 @@ LightFXP è una riscrittura in Rust del client FTP/FXP FlashFXP (riferimento: li
 | D8 | Licenza | GPL-3.0-or-later. | Tutte le dipendenze devono essere compatibili con GPLv3. Le licenze delle librerie chiave sono state verificate (vedi 03). `cargo-deny` lo impone in CI. |
 | D9 | Lingue UI | Inglese, italiano, spagnolo, russo, tedesco, francese. | Tutte le stringhe passano da file Fluent dal primo giorno. L'inglese è la lingua sorgente. Il russo richiede font con cirillico e regole di plurale (Fluent le gestisce). |
 | D10 | Segreti | Vault cifrato con master password, più sblocco opzionale dal portachiavi di sistema. | Modalità portabile possibile (vault su chiavetta). Il keyring conserva solo la chiave del vault, non le singole password. |
+| D11 | Dimensione dei file di test | Niente file enormi: per ora bastano file da 80–90 MB. | Il file più grande del laboratorio è di circa 90 MB e la maggior parte dei test usa file molto più piccoli. I file di prova si generano all'avvio del laboratorio, non entrano nel repository. La gestione di dimensioni oltre i 4 GB si verifica a livello di parser, senza trasferire dati. |
 
 ## Decisioni prese da Claude (modificabili)
 
