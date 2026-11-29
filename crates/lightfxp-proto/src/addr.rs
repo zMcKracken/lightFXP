@@ -9,6 +9,8 @@
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
+use crate::reply::Reply;
+
 /// Why a passive-mode reply could not be understood.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DataAddrError {
@@ -48,6 +50,37 @@ pub fn parse_pasv(text: &[u8]) -> Result<SocketAddrV4, DataAddrError> {
         previous_was_digit = is_digit;
     }
     Err(DataAddrError::NoAddress)
+}
+
+/// Finds the address in a whole `227` reply.
+///
+/// Some servers answer on several lines and put the address on the last one
+/// (DrFTPD: `227- Using slave1 for upcoming transfer` then `227 Entering
+/// Passive Mode (...)`), so the lines are searched from the last to the first.
+pub fn pasv_from_reply(reply: &Reply) -> Result<SocketAddrV4, DataAddrError> {
+    last_match(reply, parse_pasv, DataAddrError::NoAddress)
+}
+
+/// Finds the port in a whole `229` reply, searching from the last line.
+pub fn epsv_from_reply(reply: &Reply) -> Result<u16, DataAddrError> {
+    last_match(reply, parse_epsv, DataAddrError::MalformedEpsv)
+}
+
+fn last_match<T>(
+    reply: &Reply,
+    parse: impl Fn(&[u8]) -> Result<T, DataAddrError>,
+    not_found: DataAddrError,
+) -> Result<T, DataAddrError> {
+    let mut failure = not_found;
+    for line in reply.lines().iter().rev() {
+        match parse(line) {
+            Ok(value) => return Ok(value),
+            // A port of zero is a more specific complaint than "nothing found".
+            Err(DataAddrError::ZeroPort) => failure = DataAddrError::ZeroPort,
+            Err(_) => {}
+        }
+    }
+    Err(failure)
 }
 
 /// Reads six comma-separated numbers in 0..=255 from the start of `input`.
@@ -147,6 +180,52 @@ pub fn format_eprt(addr: SocketAddr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reply::ReplyParser;
+
+    fn reply(lines: &[&str]) -> Reply {
+        let mut parser = ReplyParser::new();
+        let mut result = None;
+        for line in lines {
+            result = parser.push_line(line.as_bytes()).unwrap();
+        }
+        result.expect("lines must form one complete reply")
+    }
+
+    #[test]
+    fn multiline_227_as_sent_by_drftpd() {
+        // Captured from DrFTPD 4.0.12 in the lab: the data address is the slave's.
+        let reply = reply(&[
+            "227- Using slave1 for upcoming transfer",
+            "227 Entering Passive Mode (10,213,77,32,198,6).",
+        ]);
+        assert_eq!(pasv_from_reply(&reply), Ok(v4(10, 213, 77, 32, 50694)));
+    }
+
+    #[test]
+    fn single_line_227_and_229_replies() {
+        let pasv = reply(&["227 Entering Passive Mode (10,213,77,11,195,197)"]);
+        assert_eq!(pasv_from_reply(&pasv), Ok(v4(10, 213, 77, 11, 50117)));
+        let epsv = reply(&["229 Entering Extended Passive Mode (|||50135|)"]);
+        assert_eq!(epsv_from_reply(&epsv), Ok(50135));
+    }
+
+    #[test]
+    fn replies_without_an_address() {
+        let none = reply(&["227-first", "227 second"]);
+        assert_eq!(pasv_from_reply(&none), Err(DataAddrError::NoAddress));
+        assert_eq!(epsv_from_reply(&none), Err(DataAddrError::MalformedEpsv));
+        let zero = reply(&["227-note", "227 Entering Passive Mode (10,0,0,1,0,0)"]);
+        assert_eq!(pasv_from_reply(&zero), Err(DataAddrError::ZeroPort));
+    }
+
+    #[test]
+    fn the_last_address_wins_when_several_lines_carry_one() {
+        let reply = reply(&[
+            "227-old (1,1,1,1,4,0)",
+            "227 Entering Passive Mode (2,2,2,2,8,0)",
+        ]);
+        assert_eq!(pasv_from_reply(&reply), Ok(v4(2, 2, 2, 2, 2048)));
+    }
 
     fn pasv(text: &str) -> Result<SocketAddrV4, DataAddrError> {
         parse_pasv(text.as_bytes())

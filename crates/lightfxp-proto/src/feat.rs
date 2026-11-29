@@ -149,8 +149,9 @@ impl Features {
         let Some(parameters) = self.parameters("MLST") else {
             return Vec::new();
         };
+        // RFC 3659 separates facts with semicolons; DrFTPD uses commas.
         parameters
-            .split(';')
+            .split([';', ','])
             .map(str::trim)
             .filter(|fact| !fact.is_empty())
             .map(|fact| match fact.strip_suffix('*') {
@@ -184,10 +185,13 @@ impl Features {
         self.has("CPSV")
     }
 
-    /// `SITE XDUPE` is available.
+    /// `SITE XDUPE` is announced.
+    ///
+    /// glftpd supports it without announcing it, so a negative answer here
+    /// does not settle the question for that server.
     #[must_use]
     pub fn xdupe(&self) -> bool {
-        self.has("XDUPE")
+        self.has("XDUPE") || self.has_parameter("SITE", "XDUPE")
     }
 
     /// `EPSV` is available.
