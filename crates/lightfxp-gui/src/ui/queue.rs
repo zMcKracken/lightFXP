@@ -70,6 +70,7 @@ fn route(ui: &mut egui::Ui, item: &QueueItem, i18n: &I18n, palette: &Palette) {
         QueueKind::Download => (Icon::Download, "queue-kind-download"),
         QueueKind::Upload => (Icon::Upload, "queue-kind-upload"),
         QueueKind::SiteToSite => (Icon::SiteToSite, "queue-kind-fxp"),
+        QueueKind::Copy => (Icon::Download, "queue-kind-copy"),
     };
     ui.label(&item.source);
     icons::show(ui, arrow, palette.accent).on_hover_text(i18n.t(kind_key));

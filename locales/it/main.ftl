@@ -92,3 +92,15 @@ queue-state-failed = Non riuscito
 
 status-idle = Inattivo
 status-transferring = Trasferimento di { $name } a { $speed }
+
+## Live session
+
+queue-kind-copy = Copia locale
+action-up = Cartella superiore
+toolbar-password-hint = Password
+certificate-title = Certificato sconosciuto
+certificate-question = Il server { $host } ha presentato un certificato non attendibile.
+certificate-reason = Motivo: { $reason }
+certificate-fingerprint = Impronta SHA-256
+certificate-trust = Considera attendibile e connetti
+status-address-invalid = Indirizzo del sito non valido: { $reason }

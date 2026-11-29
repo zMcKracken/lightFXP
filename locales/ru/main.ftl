@@ -93,3 +93,15 @@ queue-state-failed = Ошибка
 
 status-idle = Простой
 status-transferring = Передача { $name }, { $speed }
+
+## Live session
+
+queue-kind-copy = Локальная копия
+action-up = Родительская папка
+toolbar-password-hint = Пароль
+certificate-title = Неизвестный сертификат
+certificate-question = Сервер { $host } предъявил сертификат, которому нет доверия.
+certificate-reason = Причина: { $reason }
+certificate-fingerprint = Отпечаток SHA-256
+certificate-trust = Доверять и подключиться
+status-address-invalid = Неверный адрес сайта: { $reason }

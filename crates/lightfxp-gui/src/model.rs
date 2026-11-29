@@ -23,6 +23,8 @@ pub enum FileKind {
 pub struct FileRow {
     /// Display name.
     pub name: String,
+    /// The name as the server or the file system gave it, for requests.
+    pub raw_name: Vec<u8>,
     /// Folder, file or link.
     pub kind: FileKind,
     /// Size in bytes, absent for folders.
@@ -87,6 +89,8 @@ pub enum QueueKind {
     Upload,
     /// Remote to remote.
     SiteToSite,
+    /// Local to local.
+    Copy,
 }
 
 /// Where a queue item stands.
@@ -110,6 +114,8 @@ pub enum QueueState {
 /// One entry of the transfer queue.
 #[derive(Debug, Clone)]
 pub struct QueueItem {
+    /// The engine's identifier for the transfer.
+    pub id: u64,
     /// File or folder name.
     pub name: String,
     /// Direction of the transfer.

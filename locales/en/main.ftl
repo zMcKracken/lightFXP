@@ -93,3 +93,15 @@ queue-state-failed = Failed
 
 status-idle = Idle
 status-transferring = Transferring { $name } at { $speed }
+
+## Live session
+
+queue-kind-copy = Local copy
+action-up = Parent folder
+toolbar-password-hint = Password
+certificate-title = Unknown certificate
+certificate-question = The server { $host } presented a certificate that is not trusted.
+certificate-reason = Reason: { $reason }
+certificate-fingerprint = SHA-256 fingerprint
+certificate-trust = Trust and connect
+status-address-invalid = Not a site address: { $reason }

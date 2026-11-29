@@ -17,6 +17,7 @@ const MIB: u64 = 1024 * 1024;
 fn folder(name: &str, modified: &str) -> FileRow {
     FileRow {
         name: name.to_owned(),
+        raw_name: name.as_bytes().to_vec(),
         kind: FileKind::Folder,
         size: None,
         modified: modified.to_owned(),
@@ -28,6 +29,7 @@ fn folder(name: &str, modified: &str) -> FileRow {
 fn file(name: &str, size: u64, modified: &str) -> FileRow {
     FileRow {
         name: name.to_owned(),
+        raw_name: name.as_bytes().to_vec(),
         kind: FileKind::File,
         size: Some(size),
         modified: modified.to_owned(),
@@ -81,6 +83,7 @@ pub fn right_pane() -> Pane {
 #[must_use]
 pub fn queue() -> Vec<QueueItem> {
     let item = |part: u32, state: QueueState| QueueItem {
+        id: 0,
         name: format!("demo.project-lfxp.r{part:02}"),
         kind: QueueKind::SiteToSite,
         source: "glftpd-one".to_owned(),
@@ -107,6 +110,7 @@ pub fn queue() -> Vec<QueueItem> {
         item(8, QueueState::Pending),
     ];
     items.push(QueueItem {
+        id: 0,
         name: "Proof".to_owned(),
         kind: QueueKind::SiteToSite,
         source: "glftpd-one".to_owned(),
@@ -115,6 +119,7 @@ pub fn queue() -> Vec<QueueItem> {
         state: QueueState::Pending,
     });
     items.push(QueueItem {
+        id: 0,
         name: "demo.project-lfxp.nfo".to_owned(),
         kind: QueueKind::Download,
         source: "glftpd-one".to_owned(),

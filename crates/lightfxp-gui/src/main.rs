@@ -25,11 +25,22 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    // Until the engine is wired in, the window always shows the demo data.
+    let demo = std::env::args().any(|argument| argument == "--demo");
     eframe::run_native(
         "LightFXP",
         options,
-        Box::new(move |_creation| Ok(Box::new(App::demo(language)))),
+        Box::new(move |creation| {
+            // `--demo` shows canned data without touching the network.
+            let app = if demo {
+                App::demo(language)
+            } else {
+                App::live(
+                    language,
+                    lightfxp_gui::live::Live::start(creation.egui_ctx.clone())?,
+                )
+            };
+            Ok(Box::new(app))
+        }),
     )
 }
 

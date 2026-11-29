@@ -92,3 +92,15 @@ queue-state-failed = Fehlgeschlagen
 
 status-idle = Bereit
 status-transferring = Übertrage { $name } mit { $speed }
+
+## Live session
+
+queue-kind-copy = Lokale Kopie
+action-up = Übergeordneter Ordner
+toolbar-password-hint = Passwort
+certificate-title = Unbekanntes Zertifikat
+certificate-question = Der Server { $host } hat ein nicht vertrauenswürdiges Zertifikat vorgelegt.
+certificate-reason = Grund: { $reason }
+certificate-fingerprint = SHA-256-Fingerabdruck
+certificate-trust = Vertrauen und verbinden
+status-address-invalid = Ungültige Serveradresse: { $reason }

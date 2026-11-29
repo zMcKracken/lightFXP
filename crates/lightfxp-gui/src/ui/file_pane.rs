@@ -14,15 +14,46 @@ use crate::ui::icons::{self, Icon};
 const ROW_HEIGHT: f32 = 22.0;
 const HEADER_HEIGHT: f32 = 24.0;
 
-/// Draws a pane. `id` distinguishes the two panes' widget state.
-pub fn show(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: &Palette) {
-    header(ui, pane, i18n, palette);
-    ui.add(
+/// What the user did in a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneAction {
+    /// Clicked in the pane: it becomes the active one.
+    Activate,
+    /// Double-clicked the row with this index.
+    Open(usize),
+    /// Asked for the parent folder.
+    GoUp,
+    /// Typed a path and pressed Enter.
+    GoTo(String),
+    /// Asked for a fresh listing.
+    Refresh,
+}
+
+/// Draws a pane and returns what the user did in it. `id` distinguishes the
+/// two panes' widget state; `active` marks the pane commands apply to.
+pub fn show(
+    ui: &mut egui::Ui,
+    id: &str,
+    pane: &mut Pane,
+    active: bool,
+    i18n: &I18n,
+    palette: &Palette,
+) -> Vec<PaneAction> {
+    let mut actions = Vec::new();
+    header(ui, pane, active, i18n, palette, &mut actions);
+
+    let path = ui.add(
         egui::TextEdit::singleline(&mut pane.path)
             .hint_text(i18n.t("pane-path-hint"))
             .desired_width(f32::INFINITY)
             .font(egui::TextStyle::Monospace),
     );
+    if path.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        actions.push(PaneAction::GoTo(pane.path.clone()));
+    }
+    if path.gained_focus() {
+        actions.push(PaneAction::Activate);
+    }
     ui.add_space(2.0);
 
     // Reserve the last line for the summary before the table takes the rest.
@@ -31,7 +62,7 @@ pub fn show(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: 
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), table_height),
         Layout::top_down(Align::Min),
-        |ui| table(ui, id, pane, i18n, palette),
+        |ui| table(ui, id, pane, i18n, palette, &mut actions),
     );
 
     let (folders, files, bytes) = pane.totals();
@@ -43,9 +74,17 @@ pub fn show(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: 
             ("size", format::size(bytes).into()),
         ],
     ));
+    actions
 }
 
-fn header(ui: &mut egui::Ui, pane: &Pane, i18n: &I18n, palette: &Palette) {
+fn header(
+    ui: &mut egui::Ui,
+    pane: &Pane,
+    active: bool,
+    i18n: &I18n,
+    palette: &Palette,
+    actions: &mut Vec<PaneAction>,
+) {
     ui.horizontal(|ui| {
         let (title, badge, colour) = match &pane.security {
             Security::Local => (i18n.t("pane-local"), None, ui.visuals().text_color()),
@@ -71,20 +110,44 @@ fn header(ui: &mut egui::Ui, pane: &Pane, i18n: &I18n, palette: &Palette) {
         if let Some((icon, hint)) = badge {
             icons::show(ui, icon, colour).on_hover_text(hint);
         }
-        ui.label(RichText::new(title).strong().size(15.0));
+        // The active pane, the one toolbar commands apply to, carries the accent colour.
+        let title = RichText::new(title).strong().size(15.0);
+        ui.label(if active {
+            title.color(palette.accent)
+        } else {
+            title
+        });
         if let Security::Encrypted(protocol) = &pane.security {
             ui.label(RichText::new(protocol).small().color(colour));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let tint = ui.visuals().text_color();
-            let _ =
-                icons::button(ui, Icon::Refresh, "", tint).on_hover_text(i18n.t("action-refresh"));
+            if icons::button(ui, Icon::Refresh, "", tint)
+                .on_hover_text(i18n.t("action-refresh"))
+                .clicked()
+            {
+                actions.push(PaneAction::Refresh);
+            }
+            if icons::button(ui, Icon::Up, "", tint)
+                .on_hover_text(i18n.t("action-up"))
+                .clicked()
+            {
+                actions.push(PaneAction::GoUp);
+            }
         });
     });
 }
 
-fn table(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: &Palette) {
+fn table(
+    ui: &mut egui::Ui,
+    id: &str,
+    pane: &mut Pane,
+    i18n: &I18n,
+    palette: &Palette,
+    actions: &mut Vec<PaneAction>,
+) {
     let mut clicked = None;
+    let mut opened = None;
     let rows = &pane.rows;
     let selected = &pane.selected;
 
@@ -117,7 +180,9 @@ fn table(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: &Pa
         .body(|body| {
             body.rows(ROW_HEIGHT, rows.len(), |mut row| {
                 let index = row.index();
-                let Some(file) = rows.get(index) else { return };
+                let Some(file) = rows.get(index) else {
+                    return;
+                };
                 row.set_selected(selected.contains(&index));
 
                 row.col(|ui| {
@@ -159,13 +224,21 @@ fn table(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: &Pa
                     );
                 });
 
-                if row.response().clicked() {
+                let response = row.response();
+                if response.double_clicked() {
+                    opened = Some(index);
+                } else if response.clicked() {
                     clicked = Some(index);
                 }
             });
         });
 
+    if let Some(index) = opened {
+        actions.push(PaneAction::Activate);
+        actions.push(PaneAction::Open(index));
+    }
     if let Some(index) = clicked {
+        actions.push(PaneAction::Activate);
         let additive = ui.input(|input| input.modifiers.command || input.modifiers.shift);
         if !additive {
             pane.selected.clear();

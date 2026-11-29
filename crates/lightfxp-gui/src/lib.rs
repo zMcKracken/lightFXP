@@ -9,6 +9,7 @@ pub mod app;
 pub mod demo;
 pub mod format;
 pub mod i18n;
+pub mod live;
 pub mod model;
 pub mod theme;
 pub mod ui;

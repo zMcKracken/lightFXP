@@ -18,7 +18,16 @@ workspace = true
 eframe = "0.37.0"
 egui_extras = "0.37.0"
 fluent-bundle = "0.16.0"
+lightfxp-config = { version = "0.1.0", path = "../lightfxp-config" }
+lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
+lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
+lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
 unic-langid = "0.9.6"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["wgpu", "snapshot"] }
+libunftp = "0.25.1"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["full"] }
+unftp-sbe-fs = "0.4.1"

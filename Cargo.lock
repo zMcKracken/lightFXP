@@ -2590,6 +2590,14 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "fluent-bundle",
+ "libunftp",
+ "lightfxp-config",
+ "lightfxp-engine",
+ "lightfxp-net",
+ "lightfxp-proto",
+ "tempfile",
+ "tokio",
+ "unftp-sbe-fs",
  "unic-langid",
 ]
 

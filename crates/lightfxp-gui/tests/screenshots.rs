@@ -12,6 +12,12 @@
 
 #![allow(
     clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::items_after_statements,
     reason = "this whole file is test code; a failure should panic"
 )]
 
@@ -82,4 +88,141 @@ fn site_manager_option_search() {
     app.site_manager.section = Section::Tls;
     app.site_manager.option_search = "mode".to_owned();
     render("site-manager-search-en", app);
+}
+
+/// The interface driving two real glftpd servers of the Docker lab through an
+/// encrypted site-to-site transfer. Needs a GPU and `cargo xtask lab up gl1 gl2`.
+#[test]
+#[ignore = "needs a GPU and the Docker lab"]
+fn live_site_to_site_between_two_glftpd() {
+    use std::time::{Duration, Instant};
+
+    use lightfxp_engine::service::PaneId;
+    use lightfxp_gui::live::Live;
+    use lightfxp_gui::model::{QueueKind, QueueState, Security};
+
+    fn wait_until(harness: &mut Harness<'_, App>, what: &str, mut ready: impl FnMut(&App) -> bool) {
+        let started = Instant::now();
+        loop {
+            harness.step();
+            if ready(harness.state()) {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "timed out waiting for: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Connects a pane, approving the lab's certificate when asked.
+    fn connect(harness: &mut Harness<'_, App>, pane: PaneId, host: &str) {
+        {
+            let app = harness.state_mut();
+            app.active = pane;
+            app.quick_connect = format!("ftpes://tester:tester@{host}:1337/");
+            app.connect();
+        }
+        wait_until(harness, "the certificate question", |app| {
+            app.pending_certificate().is_some()
+        });
+        harness.state_mut().answer_certificate(true);
+        wait_until(harness, "the encrypted connection", |app| {
+            let view = if pane == PaneId::Left {
+                &app.left
+            } else {
+                &app.right
+            };
+            matches!(view.security, Security::Encrypted(_)) && view.path == "/"
+        });
+    }
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let release: Vec<String> = ["nfo", "sfv", "rar", "r00", "r01"]
+        .iter()
+        .map(|ext| format!("demo-{stamp}.{ext}"))
+        .collect();
+    let local = std::env::temp_dir().join(format!("lightfxp-shot-{stamp}"));
+    std::fs::create_dir_all(&local).unwrap();
+    for (index, name) in release.iter().enumerate() {
+        let size = if index < 2 { 4096 } else { 6 * 1024 * 1024 };
+        std::fs::write(local.join(name), vec![index as u8; size]).unwrap();
+    }
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = Harness::builder()
+        .with_size(SIZE)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+
+    // Seed the first server from a local directory.
+    harness.state_mut().open_local(PaneId::Left, local.clone());
+    wait_until(&mut harness, "the local listing", |app| {
+        app.left.rows.len() == release.len()
+    });
+    connect(&mut harness, PaneId::Right, "10.213.77.11");
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Left;
+        app.left.selected = (0..app.left.rows.len()).collect();
+        app.transfer_selection();
+    }
+    wait_until(&mut harness, "the uploads", |app| {
+        app.queue.len() == 5 && app.queue.iter().all(|item| item.state == QueueState::Done)
+    });
+
+    // Now the left pane becomes the second server, and the files go site to site.
+    connect(&mut harness, PaneId::Left, "10.213.77.12");
+    wait_until(&mut harness, "the first server's listing", |app| {
+        release
+            .iter()
+            .all(|name| app.right.rows.iter().any(|row| &row.name == name))
+    });
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.right.selected = app
+            .right
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| release.contains(&row.name))
+            .map(|(index, _)| index)
+            .collect();
+        app.transfer_selection();
+    }
+    wait_until(&mut harness, "the site-to-site transfers", |app| {
+        app.queue.len() == 10 && app.queue.iter().all(|item| item.state == QueueState::Done)
+    });
+    wait_until(&mut harness, "the second server's listing", |app| {
+        release
+            .iter()
+            .all(|name| app.left.rows.iter().any(|row| &row.name == name))
+    });
+
+    let app = harness.state();
+    assert!(
+        app.queue[5..]
+            .iter()
+            .all(|item| item.kind == QueueKind::SiteToSite)
+    );
+    assert!(
+        app.log.iter().any(|line| line.text.starts_with("SSCN ON")),
+        "the transfer was encrypted"
+    );
+
+    harness.run_steps(4);
+    let image = harness.render().expect("the interface renders");
+    image
+        .save(output_dir().join("live-fxp-glftpd.png"))
+        .expect("the screenshot can be written");
+    let _ = std::fs::remove_dir_all(&local);
 }

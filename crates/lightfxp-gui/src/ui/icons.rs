@@ -26,6 +26,8 @@ pub enum Icon {
     Unlock,
     /// A circular arrow.
     Refresh,
+    /// An arrow pointing up and left: the parent folder.
+    Up,
     /// An arrow pointing down.
     Download,
     /// An arrow pointing up.
@@ -183,6 +185,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
                 stroke,
             ));
             filled(&[(0.98, 0.06), (0.98, 0.46), (0.6, 0.38)]);
+        }
+        Icon::Up => {
+            line(&[(0.24, 0.94), (0.24, 0.3), (0.94, 0.3)]);
+            line(&[(0.02, 0.5), (0.24, 0.26), (0.46, 0.5)]);
         }
         Icon::Download => {
             line(&[(0.5, 0.04), (0.5, 0.8)]);

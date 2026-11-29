@@ -132,6 +132,31 @@ impl Site {
         })
     }
 
+    /// The address without its password, for display and for history.
+    #[must_use]
+    pub fn without_password(&self) -> String {
+        let scheme = match self.scheme {
+            Scheme::Plain => "ftp",
+            Scheme::ExplicitTls => "ftpes",
+            Scheme::ImplicitTls => "ftps",
+        };
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let port = if self.port == self.scheme.default_port() {
+            String::new()
+        } else {
+            format!(":{}", self.port)
+        };
+        format!(
+            "{scheme}://{}@{host}{port}{}",
+            encode(self.user.as_bytes()),
+            encode(&self.path)
+        )
+    }
+
     /// The directory part and the last component of the path.
     #[must_use]
     pub fn split_path(&self) -> (&[u8], &[u8]) {
@@ -160,6 +185,20 @@ fn split_host_port(endpoint: &str) -> Result<(&str, Option<&str>), SiteError> {
         Some((host, port)) => (host, Some(port)),
         None => (endpoint, None),
     })
+}
+
+/// Percent-encodes everything that is not plainly safe in an address.
+fn encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            text.push(char::from(byte));
+        } else {
+            let _ = write!(text, "%{byte:02X}");
+        }
+    }
+    text
 }
 
 fn decode_text(text: &str) -> Result<String, SiteError> {
@@ -273,6 +312,42 @@ mod tests {
         assert_eq!(Site::parse("ftp://host/%zz"), Err(SiteError::Encoding));
         assert_eq!(Site::parse("ftp://host/%4"), Err(SiteError::Encoding));
         assert_eq!(Site::parse("ftp://[::1/x"), Err(SiteError::Host));
+    }
+
+    #[test]
+    fn address_without_password_round_trips() {
+        for address in [
+            "ftpes://tester:secret@one.lab.example:2121/site/incoming/",
+            "ftp://us%40er:p%3Aa@host/dir/my%20file%FF.txt",
+            "ftps://user:pw@[2001:db8::1]/x",
+            "ftp://example.org",
+        ] {
+            let site = Site::parse(address).unwrap();
+            let shown = site.without_password();
+            assert!(
+                !shown.contains("secret") && !shown.contains("p%3Aa") && !shown.contains(":pw@"),
+                "{shown}"
+            );
+            let again = Site::parse(&shown).unwrap();
+            assert_eq!(again.password, None, "{shown}");
+            assert_eq!(
+                (
+                    again.scheme,
+                    &again.user,
+                    &again.host,
+                    again.port,
+                    &again.path
+                ),
+                (site.scheme, &site.user, &site.host, site.port, &site.path),
+                "{shown}"
+            );
+        }
+        assert_eq!(
+            Site::parse("ftps://u:p@host:990/a")
+                .unwrap()
+                .without_password(),
+            "ftps://u@host/a"
+        );
     }
 
     #[test]

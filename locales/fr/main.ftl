@@ -92,3 +92,15 @@ queue-state-failed = Échec
 
 status-idle = Inactif
 status-transferring = Transfert de { $name } à { $speed }
+
+## Live session
+
+queue-kind-copy = Copie locale
+action-up = Dossier parent
+toolbar-password-hint = Mot de passe
+certificate-title = Certificat inconnu
+certificate-question = Le serveur { $host } a présenté un certificat qui n'est pas approuvé.
+certificate-reason = Raison : { $reason }
+certificate-fingerprint = Empreinte SHA-256
+certificate-trust = Approuver et connecter
+status-address-invalid = Adresse de site invalide : { $reason }

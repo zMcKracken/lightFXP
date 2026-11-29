@@ -4,7 +4,9 @@
 
 A cross-platform FTP, FTPS and SFTP client with site-to-site (FXP) transfers, written in Rust. It aims to offer every option of the Windows client FlashFXP on Windows, macOS and Linux, with glftpd as the first compatibility target.
 
-**Status: early development.** The engine works from the command line; the graphical client is a prototype with canned data.
+**Status: early development.** The engine works from the command line, and the graphical client can connect, browse and transfer; much of its menu is still inert.
+
+<p align="center"><img src="logs/screenshots/live-fxp-glftpd.png" alt="LightFXP between two glftpd servers" width="820"></p>
 
 What works today, verified against real servers (glftpd, DrFTPD, ProFTPD, Pure-FTPd, vsftpd) in the Docker lab under `lab/`:
 
@@ -12,7 +14,9 @@ What works today, verified against real servers (glftpd, DrFTPD, ProFTPD, Pure-F
 - Listings by `STAT -l`, `MLSD` or `LIST`; upload, download, resumed download; raw commands.
 - Site-to-site (FXP) transfers, clear and TLS-protected with `SSCN` or `CPSV`, with the result verified on the receiving server.
 
-Not there yet: active mode, proxies, the transfer queue, SFTP, legacy TLS, and the graphical client's connection to the engine.
+Not there yet: proxies, folders in the transfer queue, saved sites, SFTP, legacy TLS.
+
+Run the graphical client with `cargo run -p lightfxp-gui` (add `--demo` for canned data, `--lang it` for another language).
 
 ## Command line
 
