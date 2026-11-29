@@ -4,18 +4,91 @@
 
 app-title = { -brand }
 
+## Menus
+
+menu-session = Sessione
+menu-session-quick-connect = Connessione rapida…
+menu-session-new = Nuova sessione
+menu-session-exit = Esci
+menu-sites = Siti
+menu-sites-manager = Gestione siti…
+menu-sites-key-manager = Gestione chiavi…
+menu-sites-import = Importa siti…
+menu-queue = Coda
+menu-queue-transfer = Trasferisci la coda
+menu-queue-load = Carica coda…
+menu-queue-save = Salva coda…
+menu-queue-clear = Svuota la coda
+menu-commands = Comandi
+menu-commands-raw = Comando diretto…
+menu-commands-edit = Modifica comandi…
+menu-tools = Strumenti
+menu-tools-compare = Confronta cartelle
+menu-tools-find = Cerca file sul server…
+menu-tools-sync-browsing = Navigazione sincronizzata
+menu-tools-schedule = Pianificazione…
+menu-tools-preferences = Preferenze…
+menu-view = Visualizza
+menu-view-theme-dark = Tema scuro
+menu-view-theme-light = Tema chiaro
+menu-view-language = Lingua
+menu-help = Aiuto
+menu-help-about = Informazioni su { -brand }
+
+## Actions
+
 action-ok = OK
 action-cancel = Annulla
 action-connect = Connetti
 action-disconnect = Disconnetti
 action-abort = Interrompi
+action-refresh = Aggiorna
+action-transfer = Trasferisci
+action-queue = Accoda
+action-save = Salva
+action-close = Chiudi
+
+## Toolbar
+
+toolbar-quick-connect-hint = host:porta oppure indirizzo ftp://, ftpes://, sftp://
+transfer-mode = Modalità di trasferimento
+transfer-mode-auto = Automatica
+transfer-mode-binary = Binaria
+transfer-mode-ascii = ASCII
+
+## File panes
 
 pane-local = Locale
 pane-queue = Coda
 pane-status = Stato
+pane-not-connected = Non connesso
+pane-secure = Connessione cifrata ({ $protocol })
+pane-insecure = Connessione non cifrata
+pane-path-hint = Percorso della cartella
+pane-summary = Cartelle: { $folders } · File: { $files } · { $size }
+column-name = Nome
+column-size = Dimensione
+column-modified = Modificato
+column-permissions = Permessi
+column-owner = Proprietario
+
+## Queue
 
 queue-items =
     { $count ->
         [one] { $count } elemento in coda
        *[other] { $count } elementi in coda
     }
+queue-column-route = Tragitto
+queue-column-progress = Avanzamento
+queue-kind-download = Download
+queue-kind-upload = Upload
+queue-kind-fxp = Da sito a sito
+queue-state-pending = In attesa
+queue-state-done = Completato
+queue-state-failed = Non riuscito
+
+## Status bar
+
+status-idle = Inattivo
+status-transferring = Trasferimento di { $name } a { $speed }

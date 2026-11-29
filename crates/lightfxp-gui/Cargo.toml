@@ -7,5 +7,18 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "lightfxp-gui"
+path = "src/main.rs"
+
 [lints]
 workspace = true
+
+[dependencies]
+eframe = "0.37.0"
+egui_extras = "0.37.0"
+fluent-bundle = "0.16.0"
+unic-langid = "0.9.6"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["wgpu", "snapshot"] }

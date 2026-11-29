@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The pieces of the main window. Each draws from the view models and
+//! reports what the user did; none of them talks to the network.
+
+pub mod file_pane;
+pub mod icons;
+pub mod log;
+pub mod queue;
+pub mod site_manager;

@@ -4,18 +4,91 @@
 
 app-title = { -brand }
 
+## Menus
+
+menu-session = Session
+menu-session-quick-connect = Connexion rapide…
+menu-session-new = Nouvelle session
+menu-session-exit = Quitter
+menu-sites = Sites
+menu-sites-manager = Gestionnaire de sites…
+menu-sites-key-manager = Gestionnaire de clés…
+menu-sites-import = Importer des sites…
+menu-queue = File d'attente
+menu-queue-transfer = Transférer la file
+menu-queue-load = Charger une file…
+menu-queue-save = Enregistrer la file…
+menu-queue-clear = Vider la file
+menu-commands = Commandes
+menu-commands-raw = Commande directe…
+menu-commands-edit = Modifier les commandes…
+menu-tools = Outils
+menu-tools-compare = Comparer les dossiers
+menu-tools-find = Rechercher des fichiers sur le serveur…
+menu-tools-sync-browsing = Navigation synchronisée
+menu-tools-schedule = Planification…
+menu-tools-preferences = Préférences…
+menu-view = Affichage
+menu-view-theme-dark = Thème sombre
+menu-view-theme-light = Thème clair
+menu-view-language = Langue
+menu-help = Aide
+menu-help-about = À propos de { -brand }
+
+## Actions
+
 action-ok = OK
 action-cancel = Annuler
 action-connect = Connecter
 action-disconnect = Déconnecter
 action-abort = Interrompre
+action-refresh = Actualiser
+action-transfer = Transférer
+action-queue = Mettre en file
+action-save = Enregistrer
+action-close = Fermer
+
+## Toolbar
+
+toolbar-quick-connect-hint = hôte:port ou adresse ftp://, ftpes://, sftp://
+transfer-mode = Mode de transfert
+transfer-mode-auto = Automatique
+transfer-mode-binary = Binaire
+transfer-mode-ascii = ASCII
+
+## File panes
 
 pane-local = Local
 pane-queue = File d'attente
 pane-status = État
+pane-not-connected = Non connecté
+pane-secure = Connexion chiffrée ({ $protocol })
+pane-insecure = Connexion non chiffrée
+pane-path-hint = Chemin du dossier
+pane-summary = Dossiers : { $folders } · Fichiers : { $files } · { $size }
+column-name = Nom
+column-size = Taille
+column-modified = Modifié
+column-permissions = Droits
+column-owner = Propriétaire
+
+## Queue
 
 queue-items =
     { $count ->
         [one] { $count } élément en file d'attente
        *[other] { $count } éléments en file d'attente
     }
+queue-column-route = Trajet
+queue-column-progress = Progression
+queue-kind-download = Téléchargement
+queue-kind-upload = Envoi
+queue-kind-fxp = De site à site
+queue-state-pending = En attente
+queue-state-done = Terminé
+queue-state-failed = Échec
+
+## Status bar
+
+status-idle = Inactif
+status-transferring = Transfert de { $name } à { $speed }

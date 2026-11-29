@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One file pane: connection header, path, and the file table.
+
+use eframe::egui::{self, Align, Layout, RichText, Sense};
+use egui_extras::{Column, TableBuilder};
+
+use crate::format;
+use crate::i18n::I18n;
+use crate::model::{FileKind, Pane, Security};
+use crate::theme::Palette;
+use crate::ui::icons::{self, Icon};
+
+const ROW_HEIGHT: f32 = 22.0;
+const HEADER_HEIGHT: f32 = 24.0;
+
+/// Draws a pane. `id` distinguishes the two panes' widget state.
+pub fn show(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: &Palette) {
+    header(ui, pane, i18n, palette);
+    ui.add(
+        egui::TextEdit::singleline(&mut pane.path)
+            .hint_text(i18n.t("pane-path-hint"))
+            .desired_width(f32::INFINITY)
+            .font(egui::TextStyle::Monospace),
+    );
+    ui.add_space(2.0);
+
+    // Reserve the last line for the summary before the table takes the rest.
+    let summary_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let table_height = (ui.available_height() - summary_height).max(ROW_HEIGHT * 2.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), table_height),
+        Layout::top_down(Align::Min),
+        |ui| table(ui, id, pane, i18n, palette),
+    );
+
+    let (folders, files, bytes) = pane.totals();
+    ui.weak(i18n.t_with(
+        "pane-summary",
+        &[
+            ("folders", folders.into()),
+            ("files", files.into()),
+            ("size", format::size(bytes).into()),
+        ],
+    ));
+}
+
+fn header(ui: &mut egui::Ui, pane: &Pane, i18n: &I18n, palette: &Palette) {
+    ui.horizontal(|ui| {
+        let (title, badge, colour) = match &pane.security {
+            Security::Local => (i18n.t("pane-local"), None, ui.visuals().text_color()),
+            Security::Offline => (
+                i18n.t("pane-not-connected"),
+                None,
+                ui.visuals().weak_text_color(),
+            ),
+            Security::Plain => (
+                pane.title.clone(),
+                Some((Icon::Unlock, i18n.t("pane-insecure"))),
+                palette.insecure,
+            ),
+            Security::Encrypted(protocol) => (
+                pane.title.clone(),
+                Some((
+                    Icon::Lock,
+                    i18n.t_with("pane-secure", &[("protocol", protocol.clone().into())]),
+                )),
+                palette.secure,
+            ),
+        };
+        if let Some((icon, hint)) = badge {
+            icons::show(ui, icon, colour).on_hover_text(hint);
+        }
+        ui.label(RichText::new(title).strong().size(15.0));
+        if let Security::Encrypted(protocol) = &pane.security {
+            ui.label(RichText::new(protocol).small().color(colour));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let tint = ui.visuals().text_color();
+            let _ =
+                icons::button(ui, Icon::Refresh, "", tint).on_hover_text(i18n.t("action-refresh"));
+        });
+    });
+}
+
+fn table(ui: &mut egui::Ui, id: &str, pane: &mut Pane, i18n: &I18n, palette: &Palette) {
+    let mut clicked = None;
+    let rows = &pane.rows;
+    let selected = &pane.selected;
+
+    TableBuilder::new(ui)
+        .id_salt(id)
+        .striped(true)
+        .resizable(true)
+        .sense(Sense::click())
+        .cell_layout(Layout::left_to_right(Align::Center))
+        .column(Column::remainder().at_least(160.0).clip(true))
+        .column(Column::auto().at_least(64.0))
+        .column(Column::auto().at_least(118.0))
+        .column(Column::auto().at_least(84.0))
+        .column(Column::auto().at_least(70.0))
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, false])
+        .header(HEADER_HEIGHT, |mut header| {
+            for key in [
+                "column-name",
+                "column-size",
+                "column-modified",
+                "column-permissions",
+                "column-owner",
+            ] {
+                header.col(|ui| {
+                    ui.strong(i18n.t(key));
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(ROW_HEIGHT, rows.len(), |mut row| {
+                let index = row.index();
+                let Some(file) = rows.get(index) else { return };
+                row.set_selected(selected.contains(&index));
+
+                row.col(|ui| {
+                    let (icon, colour) = match file.kind {
+                        FileKind::Folder => (Icon::Folder, palette.folder),
+                        FileKind::File => (Icon::File, ui.visuals().weak_text_color()),
+                        FileKind::Link => (Icon::Link, palette.accent),
+                    };
+                    icons::show(ui, icon, colour);
+                    let name = RichText::new(&file.name);
+                    let name = if file.kind == FileKind::Folder {
+                        name.strong()
+                    } else {
+                        name
+                    };
+                    ui.add(egui::Label::new(name).truncate().selectable(false));
+                });
+                row.col(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(size) = file.size {
+                            ui.add(egui::Label::new(format::size(size)).selectable(false));
+                        }
+                    });
+                });
+                row.col(|ui| {
+                    ui.add(egui::Label::new(&file.modified).selectable(false));
+                });
+                row.col(|ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&file.permissions).monospace().weak())
+                            .selectable(false),
+                    );
+                });
+                row.col(|ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&file.owner).weak())
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+
+                if row.response().clicked() {
+                    clicked = Some(index);
+                }
+            });
+        });
+
+    if let Some(index) = clicked {
+        let additive = ui.input(|input| input.modifiers.command || input.modifiers.shift);
+        if !additive {
+            pane.selected.clear();
+        }
+        if !pane.selected.remove(&index) {
+            pane.selected.insert(index);
+        }
+    }
+}

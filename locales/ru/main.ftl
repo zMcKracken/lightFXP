@@ -4,15 +4,75 @@
 
 app-title = { -brand }
 
+## Menus
+
+menu-session = Сеанс
+menu-session-quick-connect = Быстрое подключение…
+menu-session-new = Новый сеанс
+menu-session-exit = Выход
+menu-sites = Сайты
+menu-sites-manager = Менеджер сайтов…
+menu-sites-key-manager = Менеджер ключей…
+menu-sites-import = Импорт сайтов…
+menu-queue = Очередь
+menu-queue-transfer = Передать очередь
+menu-queue-load = Загрузить очередь…
+menu-queue-save = Сохранить очередь…
+menu-queue-clear = Очистить очередь
+menu-commands = Команды
+menu-commands-raw = Прямая команда…
+menu-commands-edit = Изменить команды…
+menu-tools = Инструменты
+menu-tools-compare = Сравнить папки
+menu-tools-find = Поиск файлов на сервере…
+menu-tools-sync-browsing = Синхронный просмотр
+menu-tools-schedule = Расписание…
+menu-tools-preferences = Настройки…
+menu-view = Вид
+menu-view-theme-dark = Тёмная тема
+menu-view-theme-light = Светлая тема
+menu-view-language = Язык
+menu-help = Справка
+menu-help-about = О программе { -brand }
+
+## Actions
+
 action-ok = ОК
 action-cancel = Отмена
 action-connect = Подключиться
 action-disconnect = Отключиться
 action-abort = Прервать
+action-refresh = Обновить
+action-transfer = Передать
+action-queue = В очередь
+action-save = Сохранить
+action-close = Закрыть
+
+## Toolbar
+
+toolbar-quick-connect-hint = хост:порт или адрес ftp://, ftpes://, sftp://
+transfer-mode = Режим передачи
+transfer-mode-auto = Авто
+transfer-mode-binary = Двоичный
+transfer-mode-ascii = ASCII
+
+## File panes
 
 pane-local = Локальный
 pane-queue = Очередь
 pane-status = Состояние
+pane-not-connected = Нет подключения
+pane-secure = Зашифрованное соединение ({ $protocol })
+pane-insecure = Незашифрованное соединение
+pane-path-hint = Путь к папке
+pane-summary = Папок: { $folders } · Файлов: { $files } · { $size }
+column-name = Имя
+column-size = Размер
+column-modified = Изменён
+column-permissions = Права
+column-owner = Владелец
+
+## Queue
 
 queue-items =
     { $count ->
@@ -20,3 +80,16 @@ queue-items =
         [few] { $count } элемента в очереди
        *[many] { $count } элементов в очереди
     }
+queue-column-route = Маршрут
+queue-column-progress = Ход
+queue-kind-download = Загрузка
+queue-kind-upload = Отправка
+queue-kind-fxp = С сайта на сайт
+queue-state-pending = Ожидание
+queue-state-done = Готово
+queue-state-failed = Ошибка
+
+## Status bar
+
+status-idle = Простой
+status-transferring = Передача { $name }, { $speed }

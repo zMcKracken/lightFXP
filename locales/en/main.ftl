@@ -5,18 +5,91 @@
 
 app-title = { -brand }
 
+## Menus
+
+menu-session = Session
+menu-session-quick-connect = Quick Connect…
+menu-session-new = New Session
+menu-session-exit = Exit
+menu-sites = Sites
+menu-sites-manager = Site Manager…
+menu-sites-key-manager = Key Manager…
+menu-sites-import = Import Sites…
+menu-queue = Queue
+menu-queue-transfer = Transfer Queue
+menu-queue-load = Load Queue…
+menu-queue-save = Save Queue…
+menu-queue-clear = Clear Queue
+menu-commands = Commands
+menu-commands-raw = Raw Command…
+menu-commands-edit = Edit Commands…
+menu-tools = Tools
+menu-tools-compare = Compare Folders
+menu-tools-find = Find Files on Server…
+menu-tools-sync-browsing = Synchronized Browsing
+menu-tools-schedule = Schedule…
+menu-tools-preferences = Preferences…
+menu-view = View
+menu-view-theme-dark = Dark Theme
+menu-view-theme-light = Light Theme
+menu-view-language = Language
+menu-help = Help
+menu-help-about = About { -brand }
+
+## Actions
+
 action-ok = OK
 action-cancel = Cancel
 action-connect = Connect
 action-disconnect = Disconnect
 action-abort = Abort
+action-refresh = Refresh
+action-transfer = Transfer
+action-queue = Queue
+action-save = Save
+action-close = Close
+
+## Toolbar
+
+toolbar-quick-connect-hint = host:port or ftp://, ftpes://, sftp:// address
+transfer-mode = Transfer mode
+transfer-mode-auto = Auto
+transfer-mode-binary = Binary
+transfer-mode-ascii = ASCII
+
+## File panes
 
 pane-local = Local
 pane-queue = Queue
 pane-status = Status
+pane-not-connected = Not connected
+pane-secure = Encrypted connection ({ $protocol })
+pane-insecure = Unencrypted connection
+pane-path-hint = Folder path
+pane-summary = Folders: { $folders } · Files: { $files } · { $size }
+column-name = Name
+column-size = Size
+column-modified = Modified
+column-permissions = Permissions
+column-owner = Owner
+
+## Queue
 
 queue-items =
     { $count ->
         [one] { $count } item in queue
        *[other] { $count } items in queue
     }
+queue-column-route = Route
+queue-column-progress = Progress
+queue-kind-download = Download
+queue-kind-upload = Upload
+queue-kind-fxp = Site to site
+queue-state-pending = Waiting
+queue-state-done = Done
+queue-state-failed = Failed
+
+## Status bar
+
+status-idle = Idle
+status-transferring = Transferring { $name } at { $speed }

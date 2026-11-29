@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Graphical client.
+//!
+//! The interface is a library so that it can be driven by tests without a
+//! window: [`App::show`] draws the whole main window into any `egui::Ui`.
+
+pub mod app;
+pub mod demo;
+pub mod format;
+pub mod i18n;
+pub mod model;
+pub mod theme;
+pub mod ui;
+
+pub use app::App;
+pub use i18n::Language;

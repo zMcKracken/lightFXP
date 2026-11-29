@@ -4,18 +4,91 @@
 
 app-title = { -brand }
 
+## Menus
+
+menu-session = Sitzung
+menu-session-quick-connect = Schnellverbindung…
+menu-session-new = Neue Sitzung
+menu-session-exit = Beenden
+menu-sites = Server
+menu-sites-manager = Serververwaltung…
+menu-sites-key-manager = Schlüsselverwaltung…
+menu-sites-import = Server importieren…
+menu-queue = Warteschlange
+menu-queue-transfer = Warteschlange übertragen
+menu-queue-load = Warteschlange laden…
+menu-queue-save = Warteschlange speichern…
+menu-queue-clear = Warteschlange leeren
+menu-commands = Befehle
+menu-commands-raw = Direkter Befehl…
+menu-commands-edit = Befehle bearbeiten…
+menu-tools = Werkzeuge
+menu-tools-compare = Ordner vergleichen
+menu-tools-find = Dateien auf dem Server suchen…
+menu-tools-sync-browsing = Synchrones Navigieren
+menu-tools-schedule = Zeitplan…
+menu-tools-preferences = Einstellungen…
+menu-view = Ansicht
+menu-view-theme-dark = Dunkles Design
+menu-view-theme-light = Helles Design
+menu-view-language = Sprache
+menu-help = Hilfe
+menu-help-about = Über { -brand }
+
+## Actions
+
 action-ok = OK
 action-cancel = Abbrechen
 action-connect = Verbinden
 action-disconnect = Trennen
-action-abort = Abbrechen
+action-abort = Stoppen
+action-refresh = Aktualisieren
+action-transfer = Übertragen
+action-queue = Einreihen
+action-save = Speichern
+action-close = Schließen
+
+## Toolbar
+
+toolbar-quick-connect-hint = Host:Port oder Adresse mit ftp://, ftpes://, sftp://
+transfer-mode = Übertragungsmodus
+transfer-mode-auto = Automatisch
+transfer-mode-binary = Binär
+transfer-mode-ascii = ASCII
+
+## File panes
 
 pane-local = Lokal
 pane-queue = Warteschlange
 pane-status = Status
+pane-not-connected = Nicht verbunden
+pane-secure = Verschlüsselte Verbindung ({ $protocol })
+pane-insecure = Unverschlüsselte Verbindung
+pane-path-hint = Ordnerpfad
+pane-summary = Ordner: { $folders } · Dateien: { $files } · { $size }
+column-name = Name
+column-size = Größe
+column-modified = Geändert
+column-permissions = Rechte
+column-owner = Besitzer
+
+## Queue
 
 queue-items =
     { $count ->
         [one] { $count } Element in der Warteschlange
        *[other] { $count } Elemente in der Warteschlange
     }
+queue-column-route = Strecke
+queue-column-progress = Fortschritt
+queue-kind-download = Download
+queue-kind-upload = Upload
+queue-kind-fxp = Server zu Server
+queue-state-pending = Wartet
+queue-state-done = Fertig
+queue-state-failed = Fehlgeschlagen
+
+## Status bar
+
+status-idle = Bereit
+status-transferring = Übertrage { $name } mit { $speed }
