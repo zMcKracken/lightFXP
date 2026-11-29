@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Site addresses given on the command line.
+//! Site addresses, as typed in the quick-connect box or on the command line.
 //!
 //! ```text
 //! ftp://user:password@host:port/path      no encryption
@@ -12,7 +12,7 @@ use std::fmt;
 
 /// How to reach and protect a site, from the scheme of its address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Scheme {
+pub enum Scheme {
     /// `ftp://`: everything in the clear.
     Plain,
     /// `ftpes://`: explicit TLS.
@@ -22,7 +22,9 @@ pub(crate) enum Scheme {
 }
 
 impl Scheme {
-    const fn default_port(self) -> u16 {
+    /// The port used when the address names none.
+    #[must_use]
+    pub const fn default_port(self) -> u16 {
         match self {
             Self::Plain | Self::ExplicitTls => 21,
             Self::ImplicitTls => 990,
@@ -32,16 +34,20 @@ impl Scheme {
 
 /// A parsed site address.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Site {
-    pub(crate) scheme: Scheme,
-    pub(crate) user: String,
+pub struct Site {
+    /// How the connection is protected.
+    pub scheme: Scheme,
+    /// The user name; `anonymous` when the address has none.
+    pub user: String,
     /// Absent when the address has none: the caller looks elsewhere.
-    pub(crate) password: Option<String>,
-    pub(crate) host: String,
-    pub(crate) port: u16,
+    pub password: Option<String>,
+    /// Host name or address, without brackets.
+    pub host: String,
+    /// The port, defaulted from the scheme.
+    pub port: u16,
     /// The path after the host, without its leading slash when relative
     /// semantics are wanted; empty when the address stops at the host.
-    pub(crate) path: Vec<u8>,
+    pub path: Vec<u8>,
 }
 
 // The password must not end up in an error message or a log.
@@ -60,20 +66,24 @@ impl fmt::Debug for Site {
 
 /// Why an address could not be understood.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum SiteError {
+pub enum SiteError {
+    /// The scheme is missing or unknown.
     #[error("the address must start with ftp://, ftpes:// or ftps://")]
     Scheme,
+    /// There is no host.
     #[error("the address has no host name")]
     Host,
+    /// The port is not a number between 0 and 65535.
     #[error("`{0}` is not a port number")]
     Port(String),
+    /// A `%` is not followed by two hexadecimal digits, or the result is not valid text.
     #[error("invalid percent-encoding in the address")]
     Encoding,
 }
 
 impl Site {
     /// Parses an address. User name, password and path may be percent-encoded.
-    pub(crate) fn parse(address: &str) -> Result<Self, SiteError> {
+    pub fn parse(address: &str) -> Result<Self, SiteError> {
         let (scheme, rest) = [
             ("ftpes://", Scheme::ExplicitTls),
             ("ftps://", Scheme::ImplicitTls),
@@ -123,7 +133,8 @@ impl Site {
     }
 
     /// The directory part and the last component of the path.
-    pub(crate) fn split_path(&self) -> (&[u8], &[u8]) {
+    #[must_use]
+    pub fn split_path(&self) -> (&[u8], &[u8]) {
         match self.path.iter().rposition(|&byte| byte == b'/') {
             Some(0) => (b"/", self.path.get(1..).unwrap_or(&[])),
             Some(slash) => (

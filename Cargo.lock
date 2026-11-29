@@ -2538,6 +2538,7 @@ name = "lightfxp-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "lightfxp-config",
  "lightfxp-engine",
  "lightfxp-ftp",
  "lightfxp-net",
@@ -2549,16 +2550,23 @@ dependencies = [
 [[package]]
 name = "lightfxp-config"
 version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "lightfxp-engine"
 version = "0.1.0"
 dependencies = [
+ "libunftp",
+ "lightfxp-config",
  "lightfxp-ftp",
  "lightfxp-net",
  "lightfxp-proto",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "unftp-sbe-fs",
 ]
 
 [[package]]

@@ -85,6 +85,45 @@ impl ListingTime {
         })
     }
 
+    /// The UTC date and time of a count of seconds since 1970-01-01 00:00:00 UTC.
+    ///
+    /// Used for local files, whose times come from the operating system as
+    /// such a count. Times before 1970 or after the year 65535 give `None`.
+    #[must_use]
+    pub fn from_unix_seconds(seconds: u64) -> Option<Self> {
+        let days = seconds / 86_400;
+        let rest = seconds % 86_400;
+        // Days to civil date, after Howard Hinnant's `civil_from_days`,
+        // restricted to non-negative day counts.
+        let shifted = days.checked_add(719_468)?;
+        let era = shifted / 146_097;
+        let day_of_era = shifted % 146_097;
+        let year_of_era =
+            (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_index = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+        let month = if month_index < 10 {
+            month_index + 3
+        } else {
+            month_index - 9
+        };
+        let year = year_of_era + era * 400 + u64::from(month <= 2);
+
+        let time = TimeOfDay {
+            hour: u8::try_from(rest / 3600).ok()?,
+            minute: u8::try_from(rest % 3600 / 60).ok()?,
+            second: Some(u8::try_from(rest % 60).ok()?),
+        };
+        Self::new(
+            Some(u16::try_from(year).ok()?),
+            u8::try_from(month).ok()?,
+            u8::try_from(day).ok()?,
+            Some(time),
+            true,
+        )
+    }
+
     /// The year, inferring a missing one the way `ls` implies it.
     ///
     /// `ls -l` omits the year for files modified in roughly the last six
@@ -302,6 +341,39 @@ mod tests {
         assert_eq!(no_year(12, 31).year_relative_to(2026, 1, 1), 2025);
         let with_year = ListingTime::new(Some(1999), 12, 31, None, false).unwrap();
         assert_eq!(with_year.year_relative_to(2026, 1, 1), 1999);
+    }
+
+    #[test]
+    fn unix_seconds_to_calendar() {
+        let at = |seconds| {
+            let time = ListingTime::from_unix_seconds(seconds).unwrap();
+            let clock = time.time.unwrap();
+            (
+                time.year.unwrap(),
+                time.month,
+                time.day,
+                clock.hour,
+                clock.minute,
+                clock.second.unwrap(),
+            )
+        };
+        assert_eq!(at(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(at(86_399), (1970, 1, 1, 23, 59, 59));
+        assert_eq!(
+            at(951_782_400),
+            (2000, 2, 29, 0, 0, 0),
+            "leap day of a century divisible by 400"
+        );
+        assert_eq!(at(1_709_251_199), (2024, 2, 29, 23, 59, 59));
+        assert_eq!(at(1_709_251_200), (2024, 3, 1, 0, 0, 0));
+        assert_eq!(at(1_795_983_068), (2026, 11, 29, 20, 11, 8));
+        assert_eq!(
+            at(4_102_444_800),
+            (2100, 1, 1, 0, 0, 0),
+            "2100 is not a leap year"
+        );
+        assert!(ListingTime::from_unix_seconds(0).unwrap().utc);
+        assert!(ListingTime::from_unix_seconds(u64::MAX).is_none());
     }
 
     #[test]

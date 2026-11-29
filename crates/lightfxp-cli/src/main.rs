@@ -13,8 +13,6 @@
 //! Passwords come from the address, or from the `LIGHTFXP_PASSWORD`
 //! environment variable when the address has none.
 
-mod site;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -27,7 +25,7 @@ use lightfxp_ftp::{
 use lightfxp_net::{Fingerprint, RustlsSession, TlsError, TrustPolicy, certificates_from_pem};
 use lightfxp_proto::{EntryKind, Reply};
 
-use crate::site::{Scheme, Site};
+use lightfxp_config::{Scheme, Site};
 
 #[derive(Debug, Parser)]
 #[command(

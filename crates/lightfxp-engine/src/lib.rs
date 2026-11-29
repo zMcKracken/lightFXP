@@ -3,5 +3,7 @@
 //! Transfer engine: queue, rules, FXP orchestration, relay.
 
 pub mod fxp;
+pub mod service;
 
 pub use fxp::{FxpError, FxpOptions, FxpOutcome, SecureMethod, Side, Unprotectable};
+pub use service::{Engine, Event, LogKind, PaneId, PaneSecurity, Request, TransferKind, Wake};
