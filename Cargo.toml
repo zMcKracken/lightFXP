@@ -29,6 +29,8 @@ module_name_repetitions = "allow"
 assert_is_empty = "allow"
 similar_names = "allow"
 missing_errors_doc = "allow"
+# Options are independent switches: a struct of them is a list of checkboxes, not a state machine.
+struct_excessive_bools = "allow"
 
 [profile.release]
 lto = "thin"

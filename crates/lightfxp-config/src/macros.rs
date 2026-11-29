@@ -17,7 +17,6 @@ macro_rules! section {
         }
     ) => {
         $(#[$meta])*
-        #[allow(clippy::struct_excessive_bools, reason = "each flag is an independent option")]
         #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         #[serde(default)]
         pub struct $name {

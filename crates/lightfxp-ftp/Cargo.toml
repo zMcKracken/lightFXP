@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-compression = { version = "0.4", features = ["tokio", "zlib"] }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
 thiserror = "2"

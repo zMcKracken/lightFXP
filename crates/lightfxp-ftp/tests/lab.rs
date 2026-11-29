@@ -904,3 +904,251 @@ async fn how_often_data_connections_resume_where_nothing_insists() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// MODE Z
+// ---------------------------------------------------------------------------
+
+/// Everything compressed, and the lab's private network not excepted.
+fn compressing() -> SessionOptions {
+    SessionOptions {
+        compress_listings: true,
+        compress_uploads: true,
+        compress_downloads: true,
+        compress_on_local_network: true,
+        compression_level: 9,
+        ..SessionOptions::default()
+    }
+}
+
+/// Bytes that compress about as well as text does: every byte is one of
+/// sixteen letters.
+fn compressible(length: usize) -> Vec<u8> {
+    payload(length)
+        .into_iter()
+        .map(|byte| b"etaoinshrdlucmfw"[usize::from(byte & 0x0f)])
+        .collect()
+}
+
+fn count(transcript: &Transcript, line: &str) -> usize {
+    transcript
+        .text()
+        .lines()
+        .filter(|logged| *logged == line)
+        .count()
+}
+
+async fn compressed_round_trip(session: &mut Session, transcript: &Transcript) {
+    let name = unique_name("modez");
+    let content = compressible(2_000_000);
+    let context =
+        |what: &str, error: &FtpError| -> ! { panic!("{what}: {error}\n{}", transcript.text()) };
+    if let Err(error) = session.store(&name, 0, &mut content.as_slice()).await {
+        context("the compressed upload", &error);
+    }
+    assert_eq!(
+        session.size(&name).await.unwrap(),
+        content.len() as u64,
+        "stored uncompressed"
+    );
+    let listing = session
+        .list(None)
+        .await
+        .unwrap_or_else(|error| context("the compressed listing", &error));
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == name.as_bytes())
+    );
+    let mut received = Vec::new();
+    if let Err(error) = session.retrieve(&name, 0, &mut received).await {
+        context("the compressed download", &error);
+    }
+    assert!(received == content, "what came back is what went out");
+    // Resuming works on the uncompressed offsets.
+    let mut tail = Vec::new();
+    session.retrieve(&name, 1_500_000, &mut tail).await.unwrap();
+    assert!(
+        tail == content[1_500_000..],
+        "a resumed compressed download"
+    );
+    session.delete(&name).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn proftpd_compresses_listings_uploads_and_downloads() {
+    let (mut session, transcript) = open(&PROFTPD, compressing()).await;
+    assert!(session.can_compress());
+    compressed_round_trip(&mut session, &transcript).await;
+    assert!(session.is_compressed());
+    assert_eq!(
+        count(&transcript, "> MODE Z"),
+        1,
+        "the mode is set once, not for every transfer"
+    );
+    assert_eq!(count(&transcript, "> OPTS MODE Z LEVEL 9"), 1);
+
+    // Back to plain when asked, and the command says so.
+    assert!(!session.set_compression(false).await.unwrap());
+    assert_eq!(count(&transcript, "> MODE S"), 1);
+    session.quit().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn compression_works_under_tls() {
+    let policy = lab_trust(TlsVersion::Tls12, TlsVersion::Tls13);
+    let (mut session, transcript) = open_tls(
+        &PROFTPD,
+        Mode::Explicit(AuthMechanism::Tls),
+        &policy,
+        compressing(),
+    )
+    .await
+    .unwrap();
+    compressed_round_trip(&mut session, &transcript).await;
+    assert!(
+        session.last_data_tls().is_some(),
+        "compressed, then encrypted"
+    );
+    assert_eq!(count(&transcript, "> MODE Z"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn only_some_kinds_of_transfer_can_be_compressed() {
+    // Downloads only: the mode goes back and forth as the transfers need.
+    let options = SessionOptions {
+        compress_listings: false,
+        compress_uploads: false,
+        ..compressing()
+    };
+    let (mut session, transcript) = open(&PROFTPD, options).await;
+    let name = unique_name("modez-mixed");
+    let content = compressible(300_000);
+    session
+        .store(&name, 0, &mut content.as_slice())
+        .await
+        .unwrap();
+    assert_eq!(count(&transcript, "> MODE Z"), 0, "the upload goes plain");
+    let mut received = Vec::new();
+    session.retrieve(&name, 0, &mut received).await.unwrap();
+    assert!(received == content);
+    assert_eq!(count(&transcript, "> MODE Z"), 1);
+    session.list(None).await.unwrap();
+    assert_eq!(
+        count(&transcript, "> MODE S"),
+        1,
+        "the listing goes plain again"
+    );
+    session.delete(&name).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn servers_without_compression_are_not_asked_for_it() {
+    for server in [&GL1, &PUREFTPD, &VSFTPD] {
+        let (mut session, transcript) = open(server, compressing()).await;
+        assert!(!session.can_compress(), "{}", server.name);
+        let name = unique_name("nomodez");
+        let content = compressible(100_000);
+        session
+            .store(&name, 0, &mut content.as_slice())
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        session.retrieve(&name, 0, &mut received).await.unwrap();
+        assert!(received == content, "{}", server.name);
+        assert_eq!(count(&transcript, "> MODE Z"), 0, "{}", server.name);
+        session.delete(&name).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn compression_is_left_off_on_the_local_network_unless_wanted_there() {
+    // The lab is a private network: FlashFXP's "Disable for local network servers".
+    let options = SessionOptions {
+        compress_on_local_network: false,
+        ..compressing()
+    };
+    let (mut session, transcript) = open(&PROFTPD, options).await;
+    assert!(!session.can_compress());
+    session.list(None).await.unwrap();
+    assert_eq!(count(&transcript, "> MODE Z"), 0);
+}
+
+/// A limit of ProFTPD's own, recorded so that it is noticed if it goes
+/// away: an upload whose compressed form expands enormously (here, two
+/// megabytes of the same nine bytes) is aborted part of the way through.
+/// Data that compresses as real files do is not affected; and the engine
+/// sends a file that fails this way again without compression.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn proftpd_aborts_uploads_that_expand_enormously() {
+    let (mut session, _) = open(&PROFTPD, compressing()).await;
+    let name = unique_name("modez-extreme");
+    let content: Vec<u8> = (0..2_000_000usize)
+        .map(|index| b"LightFXP "[index % 9])
+        .collect();
+    let outcome = session.store(&name, 0, &mut content.as_slice()).await;
+    assert!(
+        matches!(outcome, Err(FtpError::Rejected { code: 451, .. })),
+        "ProFTPD no longer refuses this: the note in lab/NOTES.md can go. {outcome:?}"
+    );
+    // The connection is still good, and without compression the file goes.
+    session.give_up_compression();
+    assert!(!session.can_compress());
+    session
+        .store(&name, 0, &mut content.as_slice())
+        .await
+        .unwrap();
+    assert_eq!(session.size(&name).await.unwrap(), 2_000_000);
+    // Downloads of the same file compress without trouble.
+    let (mut again, _) = open(&PROFTPD, compressing()).await;
+    let mut received = Vec::new();
+    again.retrieve(&name, 0, &mut received).await.unwrap();
+    assert!(again.is_compressed() && received == content);
+    session.delete(&name).await.unwrap();
+}
+
+/// Commands typed by hand change the server's state behind the session's
+/// back: the session has to notice, or the next transfer goes wrong.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn raw_commands_that_change_the_mode_are_noticed() {
+    let (mut session, transcript) = open(&PROFTPD, compressing()).await;
+    let name = unique_name("raw-state");
+    let content = compressible(40_000);
+
+    // Compression switched on by hand, then off by hand.
+    session.raw("MODE Z").await.unwrap();
+    assert!(session.is_compressed());
+    session
+        .store(&name, 0, &mut content.as_slice())
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&transcript, "> MODE Z"),
+        1,
+        "already on: not sent again"
+    );
+    session.raw("MODE S").await.unwrap();
+    assert!(!session.is_compressed());
+    let mut received = Vec::new();
+    session.retrieve(&name, 0, &mut received).await.unwrap();
+    assert!(
+        received == content,
+        "the download was read as compressed, which it was again"
+    );
+    assert_eq!(count(&transcript, "> MODE Z"), 2);
+
+    // The transfer type typed by hand is set again before a transfer.
+    session.raw("TYPE A").await.unwrap();
+    let mut again = Vec::new();
+    session.retrieve(&name, 0, &mut again).await.unwrap();
+    assert!(again == content, "binary, whatever was typed before");
+    session.delete(&name).await.unwrap();
+}

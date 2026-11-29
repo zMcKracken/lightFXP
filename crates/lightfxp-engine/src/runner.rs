@@ -748,6 +748,17 @@ async fn file(
                     .any(|link| link.key == key && link.binary_only)
             })
     };
+    let compressing = |ends: &Ends<'_>| {
+        [&source.place, &target.place]
+            .into_iter()
+            .filter_map(Place::key)
+            .any(|key| {
+                ends.links
+                    .iter()
+                    .flatten()
+                    .any(|link| link.key == key && link.session.is_compressed())
+            })
+    };
     let mut ascii = ascii && !refuses_text(ends);
     let moved = loop {
         let movement = Movement {
@@ -773,6 +784,20 @@ async fn file(
                     }
                 }
                 ascii = false;
+            }
+            Err(failure) if failure.retry && compressing(ends) => {
+                // Some servers choke on compressed data that expands a great
+                // deal (ProFTPD does on uploads): the same transfer without
+                // compression is worth one more go before giving up.
+                report.note(format!(
+                    "{name}: the compressed transfer failed ({}); sending it again without compression",
+                    failure.reason
+                ));
+                for place in [&source.place, &target.place] {
+                    if let Ok(link) = ends.site(place) {
+                        link.session.give_up_compression();
+                    }
+                }
             }
             other => break other?,
         }
@@ -942,6 +967,8 @@ async fn move_bytes(
                     Side::Source
                 },
                 offset,
+                // FlashFXP "Compression (MODE Z): FXP", when both sites ask for it.
+                compress: from.options.mode_z_site_to_site && to.options.mode_z_site_to_site,
                 ..FxpOptions::default()
             };
             from.unsettled = true;

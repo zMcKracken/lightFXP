@@ -755,3 +755,75 @@ async fn a_release_goes_up_and_comes_back_through_every_proxy() {
         lab.remove(PROFTPD, &format!("/{release}")).await;
     }
 }
+
+/// ProFTPD aborts a compressed upload that expands enormously. The engine
+/// sends the file again without compression, and keeps compressing off for
+/// the rest of the connection.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_compressed_transfer_that_fails_is_sent_again_without_compression() {
+    let source = tempfile::tempdir().unwrap();
+    let name = format!("{}.bin", unique("zeros"));
+    let other = format!("{}.bin", unique("text"));
+    std::fs::write(source.path().join(&name), vec![0u8; 3_000_000]).unwrap();
+    std::fs::write(source.path().join(&other), b"an ordinary file\n").unwrap();
+
+    let mut settings = settings();
+    settings.transfer.no_mode_z_on_local_network = false;
+    settings.site.mode_z_upload = true;
+    settings.transfer.retry_uploads = 0;
+    let mut lab = Lab::new(settings);
+    lab.local(PaneId::Left, source.path()).await;
+    lab.connect(PaneId::Right, PROFTPD).await;
+    lab.send(Request::Transfer {
+        from: PaneId::Left,
+        names: vec![name.as_bytes().to_vec(), other.as_bytes().to_vec()],
+    });
+    assert_eq!(lab.finished().await, (2, 0, 0), "{:?}", lab.errors());
+    let commands = lab.commands();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| **command == "MODE Z")
+            .count(),
+        1
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| **command == "MODE S")
+            .count(),
+        1,
+        "back to plain, once"
+    );
+    assert!(
+        lab.log
+            .iter()
+            .any(|(_, text)| text.contains("again without compression"))
+    );
+
+    // What is on the server is the whole file.
+    lab.send(Request::Refresh {
+        pane: PaneId::Right,
+    });
+    let size = lab
+        .wait("the server's listing", |event| match event {
+            Event::Listing {
+                pane: PaneId::Right,
+                entries,
+                ..
+            } => entries
+                .iter()
+                .find(|entry| entry.name == name.as_bytes())
+                .map(|entry| entry.size),
+            _ => None,
+        })
+        .await;
+    assert_eq!(size, Some(3_000_000));
+    for file in [&name, &other] {
+        lab.send(Request::Raw {
+            pane: PaneId::Right,
+            line: format!("DELE /{file}"),
+        });
+    }
+}

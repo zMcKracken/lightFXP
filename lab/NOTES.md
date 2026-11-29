@@ -973,3 +973,21 @@ Where nothing insists, what happens over nine data connections (uploads, listing
 | glftpd | the first four not resumed, then all | the first two not resumed, then all |
 | Pure-FTPd | none resumed | not recorded |
 
+## 8. MODE Z (2026-11-30)
+
+Only ProFTPD (mod_deflate) compresses; glftpd, Pure-FTPd and vsftpd refuse `MODE Z` (500 or 504).
+
+- Uploads, downloads and listings work compressed, in the clear and under TLS, and `REST` offsets
+  are those of the uncompressed file. `OPTS MODE Z LEVEL n` is accepted.
+- **ProFTPD aborts a compressed upload that expands enormously.** Two megabytes of the same nine
+  bytes repeated (about 1000:1) end with `451 Transfer aborted. Input/output error` after exactly
+  393 216 bytes have been stored, at every compression level. Data that compresses about 2:1, as
+  text does, uploads without trouble. Downloads of the same file compress fine. The engine sends a
+  file that fails this way again without compression and stops compressing on that connection.
+- **Between two ProFTPD listeners compressed data is slow**: about 75 KB/s on the lab's virtual
+  network, 300 KB in 4.8 s, whichever side listens. With encryption between the servers as well
+  (`SSCN`), a 300 KB transfer had not finished after 90 s. Compressed site-to-site transfers are
+  therefore tested only without encryption, and are off unless both sites ask for them.
+- A `MODE`, `TYPE`, `PROT` or `SSCN` typed as a raw command changes the server's state behind the
+  session's back; the session now follows what was typed.
+

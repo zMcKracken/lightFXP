@@ -574,10 +574,6 @@ struct JobEnd {
     outcome: Option<Outcome>,
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts about the queue, not a state machine in disguise"
-)]
 struct Service {
     slots: [Slot; 2],
     events: Events,

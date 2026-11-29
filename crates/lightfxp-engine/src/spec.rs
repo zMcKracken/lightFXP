@@ -297,6 +297,12 @@ impl ConnectionSpec {
                     0 => SessionOptions::default().data_idle_timeout,
                     seconds => Duration::from_secs(u64::from(seconds)),
                 },
+                // FlashFXP "Compression (MODE Z)", per kind of transfer.
+                compress_listings: options.mode_z_list,
+                compress_uploads: options.mode_z_upload,
+                compress_downloads: options.mode_z_download,
+                compression_level: settings.transfer.mode_z_level,
+                compress_on_local_network: !settings.transfer.no_mode_z_on_local_network,
                 ..session_options(
                     &options,
                     &settings.connection,
@@ -1127,5 +1133,51 @@ mod tests {
             .through(&settings, &ProxyChoice::Global, Some("fwpass"))
             .unwrap();
         assert_eq!(spec.session.proxy.unwrap().kind, TunnelKind::Socks4a);
+    }
+
+    #[test]
+    fn compression_in_every_combination() {
+        for list in [false, true] {
+            for upload in [false, true] {
+                for download in [false, true] {
+                    for skip_local in [false, true] {
+                        let options = SiteOptions {
+                            mode_z_list: list,
+                            mode_z_upload: upload,
+                            mode_z_download: download,
+                            ..SiteOptions::default()
+                        };
+                        let mut settings = Settings::new();
+                        settings.transfer.no_mode_z_on_local_network = skip_local;
+                        settings.transfer.mode_z_level = 9;
+                        let credentials = password("pw");
+                        let session = ConnectionSpec::from_site(
+                            &entry(),
+                            options,
+                            &settings,
+                            credentials,
+                            &[],
+                        )
+                        .unwrap()
+                        .session;
+                        assert_eq!(
+                            (
+                                session.compress_listings,
+                                session.compress_uploads,
+                                session.compress_downloads,
+                                session.compress_on_local_network,
+                                session.compression_level
+                            ),
+                            (list, upload, download, !skip_local, 9)
+                        );
+                    }
+                }
+            }
+        }
+        // Off unless asked for, as in FlashFXP.
+        let session = spec(&entry(), SiteOptions::default()).unwrap().session;
+        assert!(
+            !session.compress_listings && !session.compress_uploads && !session.compress_downloads
+        );
     }
 }

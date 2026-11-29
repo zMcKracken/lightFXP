@@ -83,6 +83,8 @@ pub struct FxpOptions {
     pub swap_on_refusal: bool,
     /// Resume from this offset on both servers.
     pub offset: u64,
+    /// Compress the data between the servers (`MODE Z`) when both can.
+    pub compress: bool,
     /// Compare the size on the destination with the size on the source afterwards.
     pub verify_size: bool,
     /// Time allowed for each server to accept the transfer command.
@@ -101,6 +103,7 @@ impl Default for FxpOptions {
             passive: Side::Source,
             swap_on_refusal: true,
             offset: 0,
+            compress: false,
             verify_size: true,
             start_timeout: Duration::from_secs(30),
             completion_timeout: Duration::from_hours(6),
@@ -307,6 +310,31 @@ async fn attempt(
         .set_type(TransferType::Binary)
         .await
         .map_err(fatal(Destination, "setting the transfer type"))?;
+
+    // Between the servers the data is compressed only when both can: if one
+    // compressed and the other did not, the compressed bytes would be stored
+    // as the file. A transfer through this computer may have left either
+    // server in the other mode, so both are always told.
+    let both_can = options.compress && source.can_compress() && destination.can_compress();
+    let on_source = source
+        .set_compression(both_can)
+        .await
+        .map_err(fatal(Source, "setting the transfer mode"))?;
+    let on_destination = destination
+        .set_compression(both_can)
+        .await
+        .map_err(fatal(Destination, "setting the transfer mode"))?;
+    if on_source != on_destination {
+        // One of them refused after all: plain on both.
+        source
+            .set_compression(false)
+            .await
+            .map_err(fatal(Source, "setting the transfer mode"))?;
+        destination
+            .set_compression(false)
+            .await
+            .map_err(fatal(Destination, "setting the transfer mode"))?;
+    }
 
     // Decide how the data connection is protected.
     let method = if options.protect {

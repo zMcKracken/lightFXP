@@ -7,13 +7,16 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_compression::Level;
+use async_compression::tokio::bufread::ZlibDecoder;
+use async_compression::tokio::write::ZlibEncoder;
 use lightfxp_net::proxy::{self as tunnel, Tunnel};
 use lightfxp_net::{BoxStream, Stream, TlsInfo, TlsSession};
 use lightfxp_proto::{
     Entry, Features, ListLine, ListingTime, MlsdLine, Reply, ServerKind, epsv_from_reply,
     format_eprt, format_port, parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 use crate::command::Command;
@@ -144,10 +147,6 @@ pub enum TransferType {
 }
 
 /// Settings of a session. The defaults suit a modern server.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is an independent per-site option"
-)]
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
     /// Time allowed for the TCP connection.
@@ -212,6 +211,17 @@ pub struct SessionOptions {
     pub receive_buffer: Option<u32>,
     /// A proxy every connection goes through, data connections included.
     pub proxy: Option<Tunnel>,
+    /// Compress directory listings (`MODE Z`), where the server can.
+    pub compress_listings: bool,
+    /// Compress uploads.
+    pub compress_uploads: bool,
+    /// Compress downloads.
+    pub compress_downloads: bool,
+    /// How hard to compress what is sent, 1 (fast) to 9 (small).
+    pub compression_level: u8,
+    /// Compress even when the server is on the local network, where the
+    /// time spent compressing usually costs more than it saves.
+    pub compress_on_local_network: bool,
 }
 
 impl Default for SessionOptions {
@@ -245,6 +255,11 @@ impl Default for SessionOptions {
             send_buffer: None,
             receive_buffer: None,
             proxy: None,
+            compress_listings: false,
+            compress_uploads: false,
+            compress_downloads: false,
+            compression_level: 6,
+            compress_on_local_network: false,
         }
     }
 }
@@ -281,6 +296,10 @@ pub struct Session {
     control_tls: Option<TlsInfo>,
     data_tls: Option<TlsInfo>,
     buffer_size_sent: bool,
+    /// Whether `MODE Z` is in effect.
+    compressed: bool,
+    /// The server refused `MODE Z` although it announced it.
+    compression_refused: bool,
     /// The current `PROT` level: `Some(true)` is `P`, `Some(false)` is `C`.
     protection: Option<bool>,
     /// Whether `SSCN ON` is in effect, as far as this client knows.
@@ -479,6 +498,8 @@ impl Session {
             control_tls,
             data_tls: None,
             buffer_size_sent: false,
+            compressed: false,
+            compression_refused: false,
             protection: None,
             sscn: false,
         })
@@ -625,11 +646,29 @@ impl Session {
     /// answers, positive or not.
     pub async fn raw(&mut self, line: impl AsRef<[u8]>) -> Result<Reply, FtpError> {
         let command = Command::raw(line)?;
-        // A raw `TYPE` changes what the session believes about the transfer type.
-        if command.verb().eq_ignore_ascii_case("TYPE") {
-            self.transfer_type = None;
+        let reply = self.control.execute(&command).await?;
+        // A command typed by hand can change what the session takes for
+        // granted about the server: what it remembers is brought into line,
+        // or forgotten so that it is set afresh before the next transfer.
+        let argument = String::from_utf8_lossy(&command.to_wire())
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        match command.verb().to_ascii_uppercase().as_str() {
+            "TYPE" => self.transfer_type = None,
+            "PROT" => self.protection = None,
+            "MODE" if reply.is_positive_completion() => self.compressed = argument == "Z",
+            "SSCN" if reply.is_positive_completion() => self.sscn = argument == "ON",
+            "REIN" => {
+                self.transfer_type = None;
+                self.protection = None;
+                self.compressed = false;
+                self.sscn = false;
+            }
+            _ => {}
         }
-        self.control.execute(&command).await
+        Ok(reply)
     }
 
     /// Sends a command and requires a `2yz` reply.
@@ -731,6 +770,60 @@ impl Session {
     /// Says goodbye. The session cannot be used afterwards.
     pub async fn quit(mut self) -> Result<(), FtpError> {
         self.control.execute(&Command::new("QUIT")).await.map(drop)
+    }
+
+    /// Whether compression may be used with this server at all: it says it
+    /// can, it has not refused, and it is not on the local network unless
+    /// that is wanted too.
+    #[must_use]
+    pub fn can_compress(&self) -> bool {
+        self.features.mode_z()
+            && !self.compression_refused
+            && (self.options.compress_on_local_network || !is_unroutable(self.peer.ip()))
+    }
+
+    /// Switches between compressed (`MODE Z`) and plain (`MODE S`) data
+    /// connections, sending the command only when the mode changes. Returns
+    /// whether data connections are now compressed: asking for compression
+    /// from a server that cannot do it leaves them plain.
+    pub async fn set_compression(&mut self, wanted: bool) -> Result<bool, FtpError> {
+        let wanted = wanted && self.can_compress();
+        if wanted == self.compressed {
+            return Ok(wanted);
+        }
+        let letter = if wanted { "Z" } else { "S" };
+        let reply = self
+            .control
+            .execute(&Command::with_argument("MODE", letter)?)
+            .await?;
+        if reply.is_positive_completion() {
+            self.compressed = wanted;
+            if wanted {
+                // The level only concerns what the server compresses for us;
+                // a server that does not know the option keeps its own.
+                let level = self.options.compression_level.clamp(1, 9);
+                let option = Command::with_argument("OPTS", format!("MODE Z LEVEL {level}"))?;
+                let _ = self.control.execute(&option).await?;
+            }
+        } else if wanted {
+            // Announced and then refused: do not ask again.
+            self.compression_refused = true;
+        } else {
+            return Err(FtpError::rejected("MODE S", &reply));
+        }
+        Ok(self.compressed)
+    }
+
+    /// Stops using compression with this server for the rest of the
+    /// session: the next transfer goes back to plain data connections.
+    pub fn give_up_compression(&mut self) {
+        self.compression_refused = true;
+    }
+
+    /// Whether data connections are compressed at the moment.
+    #[must_use]
+    pub fn is_compressed(&self) -> bool {
+        self.compressed
     }
 
     /// Sets the transfer type, skipping the command when it is already set.
@@ -842,6 +935,7 @@ impl Session {
     async fn download_listing(&mut self, command: &Command) -> Result<Vec<u8>, FtpError> {
         self.set_type(TransferType::Ascii).await?;
         self.set_protection(self.options.protect_listings).await?;
+        let compressed = self.set_compression(self.options.compress_listings).await?;
         let pending = self.open_data(command).await?;
         self.start_transfer(command).await?;
 
@@ -849,6 +943,10 @@ impl Session {
         let idle = self.options.data_idle_timeout;
         let mut listing = Vec::new();
         let received = match self.data_stream(pending).await {
+            Ok(data) if compressed => {
+                let mut inflated = ZlibDecoder::new(BufReader::new(data));
+                read_all(&mut inflated, &mut listing, limit, idle).await
+            }
             Ok(mut data) => read_all(&mut data, &mut listing, limit, idle).await,
             Err(error) => Err(error),
         };
@@ -867,12 +965,19 @@ impl Session {
         let command = Command::with_argument("RETR", path)?;
         self.set_type(self.options.file_type).await?;
         self.set_protection(self.options.protect_transfers).await?;
+        let compressed = self
+            .set_compression(self.options.compress_downloads)
+            .await?;
         let pending = self.open_data(&command).await?;
         self.restart_at(offset).await?;
         self.start_transfer(&command).await?;
 
         let idle = self.options.data_idle_timeout;
         let copied = match self.data_stream(pending).await {
+            Ok(data) if compressed => {
+                let mut inflated = ZlibDecoder::new(BufReader::new(data));
+                copy(&mut inflated, sink, idle).await
+            }
             Ok(mut data) => copy(&mut data, sink, idle).await,
             Err(error) => Err(error),
         };
@@ -892,17 +997,27 @@ impl Session {
         let command = Command::with_argument(if append { "APPE" } else { "STOR" }, path)?;
         self.set_type(self.options.file_type).await?;
         self.set_protection(self.options.protect_transfers).await?;
+        let compressed = self.set_compression(self.options.compress_uploads).await?;
         let pending = self.open_data(&command).await?;
         self.restart_at(if append { 0 } else { offset }).await?;
         self.start_transfer(&command).await?;
 
         let idle = self.options.data_idle_timeout;
+        let level = Level::Precise(i32::from(self.options.compression_level.clamp(1, 9)));
         let copied = match self.data_stream(pending).await {
             Ok(mut data) => {
-                let copied = copy(source, &mut data, idle).await;
-                // Closing our side is what tells the server the file is
-                // complete; under TLS this also sends `close_notify`.
-                let closed = data.shutdown().await;
+                let (copied, closed) = if compressed {
+                    let mut deflated = ZlibEncoder::with_quality(&mut data, level);
+                    let copied = copy(source, &mut deflated, idle).await;
+                    // Shutting the encoder down writes the end of the
+                    // compressed stream, then closes our side.
+                    (copied, deflated.shutdown().await)
+                } else {
+                    let copied = copy(source, &mut data, idle).await;
+                    // Closing our side is what tells the server the file is
+                    // complete; under TLS this also sends `close_notify`.
+                    (copied, data.shutdown().await)
+                };
                 // Then wait for the server to close its side. Dropping the
                 // socket while unread bytes are pending (in TLS 1.3 the server
                 // sends session tickets we never asked for) makes the kernel

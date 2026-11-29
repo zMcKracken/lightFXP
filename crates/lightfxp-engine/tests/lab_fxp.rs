@@ -525,3 +525,161 @@ async fn ninety_megabytes_between_two_glftpd_encrypted() {
     from.delete(&name).await.unwrap();
     to.delete(&name).await.unwrap();
 }
+
+/// Two listeners of the same ProFTPD, the only server of the lab that can
+/// compress: the ordinary one and the implicit-TLS one on port 990.
+async fn open_proftpd_pair(secure_data: bool) -> (Session, Session) {
+    let options = || SessionOptions {
+        compress_on_local_network: true,
+        ..SessionOptions::default()
+    };
+    let _ = secure_data;
+    let explicit = Arc::new(RustlsSession::new(PROFTPD.host, &lab_trust()).unwrap());
+    let implicit = Arc::new(RustlsSession::new(PROFTPD.host, &lab_trust()).unwrap());
+    let mut source = Session::connect(
+        PROFTPD.host,
+        PROFTPD.port,
+        Security::Explicit {
+            tls: explicit,
+            mechanism: AuthMechanism::Tls,
+        },
+        options(),
+        Arc::new(Silent),
+    )
+    .await
+    .expect("ProFTPD answers: is the lab up?");
+    let mut destination = Session::connect(
+        PROFTPD.host,
+        990,
+        Security::Implicit { tls: implicit },
+        options(),
+        Arc::new(Silent),
+    )
+    .await
+    .unwrap();
+    for session in [&mut source, &mut destination] {
+        session
+            .login(PROFTPD.user, PROFTPD.password, None)
+            .await
+            .unwrap();
+        session.negotiate().await.unwrap();
+    }
+    (source, destination)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn site_to_site_transfers_are_compressed_when_both_servers_can() {
+    // Without encryption between the servers: with it, two ProFTPD listeners
+    // exchanging compressed data stall (see lab/NOTES.md, section 8).
+    for protect in [false] {
+        let (mut source, mut destination) = open_proftpd_pair(protect).await;
+        let name = unique_name("fxp-z");
+        let copy = unique_name("fxp-z-copy");
+        // Compressible the way text is: every byte one of sixteen letters.
+        // Not large: between two ProFTPD listeners compressed data moves at
+        // well under 100 KB/s, however fast the network.
+        let content: Vec<u8> = payload(300_000, 5)
+            .into_iter()
+            .map(|byte| b"etaoinshrdlucmfw"[usize::from(byte & 0x0f)])
+            .collect();
+        source
+            .store(&name, 0, &mut content.as_slice())
+            .await
+            .unwrap();
+
+        let options = FxpOptions {
+            protect,
+            compress: true,
+            completion_timeout: Duration::from_secs(90),
+            ..FxpOptions::default()
+        };
+        let outcome = fxp::transfer(
+            &mut source,
+            &mut destination,
+            name.as_bytes(),
+            copy.as_bytes(),
+            &options,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("protect={protect}: {error}"));
+        assert!(
+            source.is_compressed() && destination.is_compressed(),
+            "both were put in MODE Z"
+        );
+        assert_eq!(
+            outcome.size,
+            Some(content.len() as u64),
+            "stored uncompressed"
+        );
+        assert_eq!(outcome.method.is_some(), protect);
+
+        // Read back through this computer: the mode returns to plain by itself.
+        let mut received = Vec::new();
+        destination.retrieve(&copy, 0, &mut received).await.unwrap();
+        assert!(!destination.is_compressed());
+        assert!(
+            received == content,
+            "protect={protect}: what arrived is what was sent"
+        );
+
+        // Asked not to compress, both servers are told so again.
+        let plain = FxpOptions {
+            protect,
+            compress: false,
+            completion_timeout: Duration::from_secs(90),
+            ..FxpOptions::default()
+        };
+        let again = unique_name("fxp-plain-copy");
+        fxp::transfer(
+            &mut source,
+            &mut destination,
+            name.as_bytes(),
+            again.as_bytes(),
+            &plain,
+        )
+        .await
+        .unwrap();
+        assert!(!source.is_compressed() && !destination.is_compressed());
+
+        source.delete(&name).await.unwrap();
+        destination.delete(&copy).await.unwrap();
+        destination.delete(&again).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn compression_is_not_used_when_only_one_server_can() {
+    let mut source = open(PROFTPD, false).await;
+    let mut destination = open(GL1, false).await;
+    let name = unique_name("fxp-z-one");
+    let content = payload(200_000, 6);
+    source
+        .store(&name, 0, &mut content.as_slice())
+        .await
+        .unwrap();
+    let options = FxpOptions {
+        protect: false,
+        compress: true,
+        ..FxpOptions::default()
+    };
+    fxp::transfer(
+        &mut source,
+        &mut destination,
+        name.as_bytes(),
+        name.as_bytes(),
+        &options,
+    )
+    .await
+    .unwrap();
+    assert!(!source.is_compressed() && !destination.is_compressed());
+    let mut received = Vec::new();
+    destination.retrieve(&name, 0, &mut received).await.unwrap();
+    assert!(
+        received == content,
+        "the file arrived as it is, not as compressed bytes"
+    );
+    source.delete(&name).await.unwrap();
+    destination.delete(&name).await.unwrap();
+}
