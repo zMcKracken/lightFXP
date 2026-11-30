@@ -145,3 +145,18 @@ import-warning = FlashFXP conserve les mots de passe sous une forme que tout le 
 
 proxy-password-title = Mot de passe du proxy
 proxy-password-question = Le proxy { $proxy } demande son mot de passe.
+
+keys-title = Gestionnaire de clés
+keys-empty = Aucune clé pour l'instant.
+keys-locked = Les clés sont conservées dans le coffre : déverrouillez-le, ou créez-le, pour les gérer.
+keys-name = Nom
+keys-kind = Type
+keys-generate = Générer
+keys-import = Importer
+keys-file = Fichier de clé
+keys-passphrase = Phrase secrète du fichier, s'il en a une
+keys-public = Clé publique : copiez cette ligne dans les clés autorisées du site
+keys-show-public = Afficher la clé publique
+keys-name-taken = Une clé porte déjà ce nom.
+keys-no-name = La clé doit avoir un nom.
+keys-done = La clé { $name } est dans le coffre.

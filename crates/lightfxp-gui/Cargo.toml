@@ -30,6 +30,7 @@ lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
 lightfxp-import = { version = "0.1.0", path = "../lightfxp-import" }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+lightfxp-sftp = { version = "0.1.0", path = "../lightfxp-sftp" }
 serde = "1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
 toml = "1.2"

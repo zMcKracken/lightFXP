@@ -1183,3 +1183,134 @@ fn a_proxy_that_asks_for_its_password_is_asked_once_per_run() {
     }
     assert_eq!(harness.state().profile.secret("proxy/gate"), None);
 }
+
+#[test]
+fn keys_are_made_imported_shown_and_deleted_in_the_key_manager() {
+    use egui_kittest::kittest::Queryable;
+    use lightfxp_sftp::keys::{self, KeyKind};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut harness = harness_for(app_at(data.path()));
+
+    // Keys live in the vault: without one the window says so, and nothing
+    // can be made.
+    harness.state_mut().open_key_manager();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Keys are kept in the vault: unlock it, or create it, to manage them.")
+            .is_some()
+    );
+    assert!(!harness.state_mut().generate_key("early", KeyKind::Ed25519));
+    assert!(harness.state().profile.key_names().is_empty());
+
+    harness.state_mut().profile.create_vault("master").unwrap();
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("No keys yet.").is_some());
+
+    // A new key, of the kind recommended.
+    assert!(harness.state_mut().generate_key(" work ", KeyKind::Ed25519));
+    assert_eq!(harness.state().profile.key_names(), ["work"]);
+    assert_eq!(
+        harness.state().key_manager_message(),
+        Some("Key work is in the vault.")
+    );
+    let public = harness.state().public_key("work").unwrap();
+    assert!(
+        public.starts_with("ssh-ed25519 ") && public.ends_with(" work"),
+        "{public}"
+    );
+
+    // A name is needed, and a name that is taken is not given to another key.
+    assert!(!harness.state_mut().generate_key("  ", KeyKind::Ed25519));
+    assert_eq!(
+        harness.state().key_manager_message(),
+        Some("The key needs a name.")
+    );
+    assert!(!harness.state_mut().generate_key("work", KeyKind::EcdsaP256));
+    assert_eq!(
+        harness.state().key_manager_message(),
+        Some("There is already a key with this name.")
+    );
+    assert_eq!(
+        harness.state().public_key("work").unwrap(),
+        public,
+        "untouched"
+    );
+
+    // A key file from elsewhere, locked with a passphrase.
+    let file = data.path().join("id_from_elsewhere");
+    let private = keys::generate(KeyKind::EcdsaP256, "elsewhere").unwrap();
+    std::fs::write(&file, &private).unwrap();
+    let path = file.to_str().unwrap();
+    assert!(harness.state_mut().import_key("laptop", path, ""));
+    assert_eq!(harness.state().profile.key_names(), ["laptop", "work"]);
+    assert_eq!(
+        harness.state().public_key("laptop").unwrap(),
+        keys::describe(&private).unwrap().public
+    );
+    // Not a key, and a file that is not there: said, and nothing is kept.
+    std::fs::write(&file, "nothing like a key").unwrap();
+    assert!(!harness.state_mut().import_key("junk", path, ""));
+    assert!(
+        !harness
+            .state_mut()
+            .import_key("gone", "/no/such/key/file", "")
+    );
+    assert!(
+        harness
+            .state()
+            .key_manager_message()
+            .is_some_and(|message| message.contains("/no/such/key/file"))
+    );
+    assert_eq!(harness.state().profile.key_names(), ["laptop", "work"]);
+
+    // The window lists them, shows a public half on request, and deletes.
+    harness.run_steps(2);
+    assert!(harness.query_by_label("laptop").is_some());
+    harness
+        .query_all_by_label("Show public key")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label(
+                "laptop: Public key: copy this line into the authorized keys of the site"
+            )
+            .is_some()
+    );
+    harness.state_mut().delete_key("laptop");
+    harness.run_steps(2);
+    assert_eq!(harness.state().profile.key_names(), ["work"]);
+    assert_eq!(harness.state().public_key("laptop"), None);
+
+    // A site that names the key logs in with it: the key is found by name.
+    let private_of_work = harness.state().profile.secret("key/work").unwrap();
+    assert!(private_of_work.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    let on_disk = std::fs::read(data.path().join("vault.bin")).unwrap();
+    assert!(on_disk.len() > 100);
+    assert!(
+        !on_disk
+            .windows(b"OPENSSH PRIVATE KEY".len())
+            .any(|window| window == b"OPENSSH PRIVATE KEY"),
+        "the key is in the vault encrypted, not as text"
+    );
+
+    // Another run finds the key once the vault is unlocked.
+    drop(harness);
+    let mut app = app_at(data.path());
+    assert!(
+        app.profile.key_names().is_empty(),
+        "locked: nothing is listed"
+    );
+    app.profile.unlock("master").unwrap();
+    assert_eq!(app.profile.key_names(), ["work"]);
+    assert_eq!(app.public_key("work").unwrap(), public);
+}

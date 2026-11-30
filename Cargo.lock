@@ -3229,6 +3229,7 @@ dependencies = [
  "lightfxp-import",
  "lightfxp-net",
  "lightfxp-proto",
+ "lightfxp-sftp",
  "serde",
  "tempfile",
  "tokio",
@@ -3286,6 +3287,7 @@ version = "0.1.0"
 dependencies = [
  "lightfxp-net",
  "lightfxp-proto",
+ "rand 0.10.4",
  "russh",
  "russh-sftp",
  "tempfile",

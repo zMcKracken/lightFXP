@@ -200,6 +200,24 @@ impl Profile {
         }
     }
 
+    /// The names of the private keys in the vault, in order: what the key
+    /// manager lists and what a site's "Private key" names.
+    #[must_use]
+    pub fn key_names(&self) -> Vec<String> {
+        match &self.vault {
+            VaultState::Open(vault) => {
+                let mut names: Vec<String> = vault
+                    .names()
+                    .filter_map(|name| name.strip_prefix("key/"))
+                    .map(str::to_owned)
+                    .collect();
+                names.sort();
+                names
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Stores a secret under a name, or with an empty value forgets it.
     /// Does nothing while the vault is not open.
     pub fn set_secret(&mut self, name: &str, value: &str) -> Result<(), StorageError> {

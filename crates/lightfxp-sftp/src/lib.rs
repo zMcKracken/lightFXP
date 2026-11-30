@@ -17,6 +17,8 @@
 //! is what an attacker in the middle looks like, and it is never accepted
 //! silently.
 
+pub mod keys;
+
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

@@ -146,6 +146,18 @@ struct ProxyPrompt {
     password: String,
 }
 
+/// The key manager: what is being typed in it, and what it has to say.
+#[derive(Default)]
+struct KeyManager {
+    name: String,
+    kind: usize,
+    file: String,
+    passphrase: String,
+    message: Option<String>,
+    /// The key whose public half is shown, and that half.
+    public: Option<(String, String)>,
+}
+
 /// The import from FlashFXP: where from, what was found, what was done.
 #[derive(Default)]
 struct ImportWindow {
@@ -191,6 +203,7 @@ pub struct App {
     host_key: Option<HostKeyPrompt>,
     file_prompt: Option<FilePrompt>,
     import: Option<ImportWindow>,
+    key_manager: Option<KeyManager>,
     /// FlashFXP "Logging": the files of this session, and the settings
     /// they were started with.
     session_log: Option<(lightfxp_config::settings::Logging, SessionLog)>,
@@ -239,6 +252,7 @@ impl App {
             host_key: None,
             file_prompt: None,
             import: None,
+            key_manager: None,
             session_log: None,
             logged_activity: Activity::Session,
             raw_command: String::new(),
@@ -1257,6 +1271,245 @@ impl App {
         entered
     }
 
+    /// Opens the key manager.
+    pub fn open_key_manager(&mut self) {
+        self.key_manager = Some(KeyManager::default());
+    }
+
+    /// What the key manager last had to say.
+    #[must_use]
+    pub fn key_manager_message(&self) -> Option<&str> {
+        self.key_manager.as_ref()?.message.as_deref()
+    }
+
+    /// Keeps a private key in the vault under a name. A name that is
+    /// taken is refused: a key is never replaced by another silently.
+    fn keep_key(&mut self, name: &str, made: Result<String, lightfxp_sftp::SftpError>) -> bool {
+        let name = name.trim();
+        let message = if name.is_empty() {
+            Err(self.i18n.t("keys-no-name"))
+        } else if self.profile.key_names().iter().any(|known| known == name) {
+            Err(self.i18n.t("keys-name-taken"))
+        } else {
+            made.map_err(|error| error.to_string()).and_then(|private| {
+                self.profile
+                    .set_secret(&format!("key/{name}"), &private)
+                    .map_err(|error| error.to_string())
+            })
+        };
+        let kept = message.is_ok();
+        let text = match message {
+            Ok(()) => self
+                .i18n
+                .t_with("keys-done", &[("name", name.to_owned().into())]),
+            Err(text) => text,
+        };
+        if let Some(window) = &mut self.key_manager {
+            window.message = Some(text);
+        }
+        kept
+    }
+
+    /// Makes a new key of a kind and keeps it in the vault under a name.
+    /// Returns whether it did.
+    pub fn generate_key(&mut self, name: &str, kind: lightfxp_sftp::keys::KeyKind) -> bool {
+        if !self.profile.vault_is_open() {
+            return false;
+        }
+        let made = lightfxp_sftp::keys::generate(kind, name.trim());
+        self.keep_key(name, made)
+    }
+
+    /// Reads a key file written by OpenSSH or `PuTTY`, unlocking it with
+    /// its passphrase if it has one, and keeps it in the vault under a
+    /// name. Returns whether it did.
+    pub fn import_key(&mut self, name: &str, file: &str, passphrase: &str) -> bool {
+        if !self.profile.vault_is_open() {
+            return false;
+        }
+        let read = std::fs::read_to_string(file.trim())
+            .map_err(|error| lightfxp_sftp::SftpError::Key(format!("{}: {error}", file.trim())))
+            .and_then(|text| lightfxp_sftp::keys::import(&text, Some(passphrase)));
+        self.keep_key(name, read)
+    }
+
+    /// Forgets a key. Sites that name it will say it is missing.
+    pub fn delete_key(&mut self, name: &str) {
+        if let Err(error) = self.profile.set_secret(&format!("key/{name}"), "") {
+            self.notice = Some(error.to_string());
+        }
+        if let Some(window) = &mut self.key_manager
+            && window
+                .public
+                .as_ref()
+                .is_some_and(|(shown, _)| shown == name)
+        {
+            window.public = None;
+        }
+    }
+
+    /// The public half of a key, as a line for a server's authorized keys.
+    #[must_use]
+    pub fn public_key(&self, name: &str) -> Option<String> {
+        let private = self.profile.secret(&format!("key/{name}"))?;
+        lightfxp_sftp::keys::describe(&private)
+            .ok()
+            .map(|info| info.public)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the list, then the form, then what was clicked"
+    )]
+    fn key_manager_window(&mut self, ctx: &egui::Context) {
+        use lightfxp_sftp::keys::KeyKind;
+        if self.key_manager.is_none() {
+            return;
+        }
+        let names = self.profile.key_names();
+        let described: Vec<(String, String)> = names
+            .iter()
+            .map(|name| {
+                let about = self
+                    .profile
+                    .secret(&format!("key/{name}"))
+                    .and_then(|private| lightfxp_sftp::keys::describe(&private).ok())
+                    .map_or_else(String::new, |info| {
+                        format!("{}  {}", info.algorithm, info.fingerprint)
+                    });
+                (name.clone(), about)
+            })
+            .collect();
+        let vault_open = self.profile.vault_is_open();
+        let i18n = &self.i18n;
+        let Some(window) = &mut self.key_manager else {
+            return;
+        };
+        let mut open = true;
+        let (mut generate, mut import, mut delete, mut show) = (false, false, None, None);
+        egui::Window::new(i18n.t("keys-title"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                if !vault_open {
+                    ui.label(i18n.t("keys-locked"));
+                    return;
+                }
+                if described.is_empty() {
+                    ui.weak(i18n.t("keys-empty"));
+                }
+                egui::Grid::new("key_manager_keys")
+                    .num_columns(4)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        for (name, about) in &described {
+                            ui.strong(name);
+                            ui.add(egui::Label::new(RichText::new(about).monospace()).truncate());
+                            if ui.button(i18n.t("keys-show-public")).clicked() {
+                                show = Some(name.clone());
+                            }
+                            if ui.button(i18n.t("action-delete")).clicked() {
+                                delete = Some(name.clone());
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some((name, public)) = &window.public {
+                    ui.add_space(6.0);
+                    ui.label(format!("{name}: {}", i18n.t("keys-public")));
+                    let mut text = public.clone();
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .code_editor()
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                ui.separator();
+                egui::Grid::new("key_manager_new")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        let label = ui.label(i18n.t("keys-name")).id;
+                        ui.add(egui::TextEdit::singleline(&mut window.name).desired_width(260.0))
+                            .labelled_by(label);
+                        ui.end_row();
+                        let label = ui.label(i18n.t("keys-kind")).id;
+                        ui.horizontal(|ui| {
+                            let chosen =
+                                KeyKind::ALL.get(window.kind).map_or("", |kind| kind.name());
+                            egui::ComboBox::from_id_salt("key_manager_kind")
+                                .selected_text(chosen)
+                                .show_ui(ui, |ui| {
+                                    for (index, kind) in KeyKind::ALL.iter().enumerate() {
+                                        ui.selectable_value(&mut window.kind, index, kind.name());
+                                    }
+                                })
+                                .response
+                                .labelled_by(label);
+                            generate = ui.button(i18n.t("keys-generate")).clicked();
+                        });
+                        ui.end_row();
+                        let label = ui.label(i18n.t("keys-file")).id;
+                        ui.add(egui::TextEdit::singleline(&mut window.file).desired_width(360.0))
+                            .labelled_by(label);
+                        ui.end_row();
+                        let label = ui.label(i18n.t("keys-passphrase")).id;
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut window.passphrase)
+                                    .password(true)
+                                    .desired_width(200.0),
+                            )
+                            .labelled_by(label);
+                            import = ui.button(i18n.t("keys-import")).clicked();
+                        });
+                        ui.end_row();
+                    });
+                if let Some(message) = &window.message {
+                    ui.add_space(4.0);
+                    ui.label(message);
+                }
+            });
+        let (name, kind, file, passphrase) = (
+            window.name.clone(),
+            KeyKind::ALL
+                .get(window.kind)
+                .copied()
+                .unwrap_or(KeyKind::Ed25519),
+            window.file.clone(),
+            window.passphrase.clone(),
+        );
+        if generate && self.generate_key(&name, kind) {
+            self.clear_key_fields();
+        }
+        if import && self.import_key(&name, &file, &passphrase) {
+            self.clear_key_fields();
+        }
+        if let Some(name) = delete {
+            self.delete_key(&name);
+        }
+        if let Some(name) = show {
+            let public = self.public_key(&name).unwrap_or_default();
+            if let Some(window) = &mut self.key_manager {
+                window.public = Some((name, public));
+            }
+        }
+        if !open {
+            self.key_manager = None;
+        }
+    }
+
+    fn clear_key_fields(&mut self) {
+        if let Some(window) = &mut self.key_manager {
+            window.name.clear();
+            window.file.clear();
+            // A passphrase is not left lying in a text box.
+            window.passphrase.clear();
+        }
+    }
+
     /// Opens the import from FlashFXP.
     pub fn open_import(&mut self) {
         self.import = Some(ImportWindow::default());
@@ -1671,6 +1924,7 @@ impl App {
         }
         self.file_prompt_window(&ctx);
         self.import_window(&ctx);
+        self.key_manager_window(&ctx);
         self.certificate_window(&ctx);
         self.host_key_window(&ctx);
         self.vault_window(&ctx);
@@ -2022,6 +2276,7 @@ impl App {
         let mut open_preferences = false;
         let mut show_raw_line = false;
         let mut open_import = false;
+        let mut open_keys = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -2038,7 +2293,7 @@ impl App {
             });
             ui.menu_button(t("menu-sites"), |ui| {
                 open_site_manager |= ui.button(t("menu-sites-manager")).clicked();
-                let _ = ui.button(t("menu-sites-key-manager"));
+                open_keys |= ui.button(t("menu-sites-key-manager")).clicked();
                 open_import |= ui.button(t("menu-sites-import")).clicked();
             });
             ui.menu_button(t("menu-queue"), |ui| {
@@ -2103,6 +2358,9 @@ impl App {
         }
         if open_import {
             self.open_import();
+        }
+        if open_keys {
+            self.open_key_manager();
         }
         if show_raw_line {
             // FlashFXP "View > Raw Command Line": shown from now on.

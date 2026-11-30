@@ -146,3 +146,18 @@ import-warning = FlashFXP хранит пароли в виде, который 
 
 proxy-password-title = Пароль прокси
 proxy-password-question = Прокси { $proxy } запрашивает пароль.
+
+keys-title = Менеджер ключей
+keys-empty = Ключей пока нет.
+keys-locked = Ключи хранятся в хранилище: разблокируйте или создайте его, чтобы управлять ими.
+keys-name = Название
+keys-kind = Тип
+keys-generate = Создать
+keys-import = Импортировать
+keys-file = Файл ключа
+keys-passphrase = Парольная фраза файла, если есть
+keys-public = Открытый ключ: скопируйте эту строку в разрешённые ключи сайта
+keys-show-public = Показать открытый ключ
+keys-name-taken = Ключ с таким названием уже есть.
+keys-no-name = Ключу нужно название.
+keys-done = Ключ { $name } сохранён в хранилище.

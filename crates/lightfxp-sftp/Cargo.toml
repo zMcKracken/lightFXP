@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+rand = "0.10"
 russh = "0.65.4"
 russh-sftp = { version = "4.0.0", features = ["raw-string"] }
 thiserror = "2"
