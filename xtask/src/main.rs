@@ -5,6 +5,7 @@
 mod check;
 mod i18n;
 mod lab;
+mod package;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,6 +17,7 @@ Commands:
   check         Run every check a commit must pass: fmt, clippy, tests, translations, cargo-deny
   i18n-check    Verify that every locale defines exactly the message ids of the source locale
   lab <command> Manage the Docker test lab (run `cargo xtask lab help`)
+  package <os>  Make an installable package: `windows` (setup .exe) or `mac` (.dmg), unsigned
 ";
 
 fn main() -> ExitCode {
@@ -24,6 +26,7 @@ fn main() -> ExitCode {
         Some("check") => check::run(&workspace_root()),
         Some("i18n-check") => i18n::check(&workspace_root().join("locales")),
         Some("lab") => lab::run(&workspace_root().join("lab"), &args.collect::<Vec<_>>()),
+        Some("package") => package::run(&workspace_root(), &args.collect::<Vec<_>>()),
         Some("help" | "--help" | "-h") | None => {
             print!("{USAGE}");
             Ok(())

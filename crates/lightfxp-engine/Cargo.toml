@@ -26,6 +26,9 @@ toml = "1.2"
 [features]
 # The OpenSSL backend for sites marked as legacy. Needs OpenSSL to build.
 legacy-tls = ["dep:lightfxp-legacy-tls"]
+# The same with OpenSSL built from source and linked in: for the packages
+# given to people, who should not have to install it.
+vendored-openssl = ["legacy-tls", "lightfxp-legacy-tls/vendored"]
 
 [dev-dependencies]
 libunftp = "0.25.1"

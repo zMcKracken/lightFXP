@@ -2,6 +2,10 @@
 
 //! Graphical client.
 
+// A program with windows of its own does not also open a console on
+// Windows; debug builds keep it, for what they print.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use eframe::egui;
 use lightfxp_config::Store;
 use lightfxp_config::keeper::SystemKeeper;
@@ -23,10 +27,22 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    // `--renderer vulkan` (or dx12, metal, gl): for a machine whose usual
+    // way of drawing does not work. Without it the system's own is used.
+    if let Some(name) = option_from_args("--renderer") {
+        let Some(backends) = renderer(&name) else {
+            eprintln!("error: `{name}` is not a renderer: use dx12, vulkan, metal or gl");
+            std::process::exit(2);
+        };
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            setup.instance_descriptor.backends = backends;
+        }
+    }
 
     let demo = std::env::args().any(|argument| argument == "--demo");
     let data_folder = option_from_args("--data-folder").map(std::path::PathBuf::from);
@@ -55,6 +71,18 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// The way of drawing a name on the command line stands for.
+fn renderer(name: &str) -> Option<eframe::wgpu::Backends> {
+    use eframe::wgpu::Backends;
+    match name.to_ascii_lowercase().as_str() {
+        "dx12" | "directx" | "d3d12" => Some(Backends::DX12),
+        "vulkan" => Some(Backends::VULKAN),
+        "metal" => Some(Backends::METAL),
+        "gl" | "opengl" => Some(Backends::GL),
+        _ => None,
+    }
 }
 
 /// The value of `--name value` or `--name=value` on the command line.
@@ -88,4 +116,21 @@ fn language_from_environment() -> Option<Language> {
         .filter_map(|name| std::env::var(name).ok())
         .find(|value| !value.is_empty())
         .and_then(|value| Language::from_code(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renderers_by_name() {
+        use eframe::wgpu::Backends;
+        assert_eq!(renderer("vulkan"), Some(Backends::VULKAN));
+        assert_eq!(renderer("DX12"), Some(Backends::DX12));
+        assert_eq!(renderer("OpenGL"), Some(Backends::GL));
+        assert_eq!(renderer("gl"), Some(Backends::GL));
+        assert_eq!(renderer("metal"), Some(Backends::METAL));
+        assert_eq!(renderer("software"), None);
+        assert_eq!(renderer(""), None);
+    }
 }

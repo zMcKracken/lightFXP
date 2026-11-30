@@ -40,10 +40,19 @@ crate `lightfxp-legacy-tls`. Building the workspace therefore needs OpenSSL's de
 (`libssl-dev` on Debian and Ubuntu, `openssl-devel` on Fedora, `openssl` from Homebrew on macOS).
 Where they are not to be had:
 
-- `cargo build -p lightfxp-gui --features lightfxp-legacy-tls/vendored` builds OpenSSL from source
+- `cargo build -p lightfxp-gui --features lightfxp-gui/vendored-openssl,lightfxp-cli/vendored-openssl` builds OpenSSL from source
   (needs Perl and a C compiler);
 - `cargo build -p lightfxp-gui --no-default-features` leaves the legacy backend out. Legacy sites
   are then refused with an explanation; everything else works.
 
 That crate is also the only one allowed to contain `unsafe`: one call, resuming a TLS session,
 which OpenSSL's bindings mark unsafe. The reason it is sound is written beside it.
+
+## Packages
+
+`cargo xtask package windows` makes a setup program for 64-bit Windows in `target/package/`. It needs only Docker: the MinGW-w64 compiler and NSIS are in an image it builds, and nothing is installed on your system. The installer puts the program under the current user's account and asks for no administrator rights.
+
+`cargo xtask package mac` makes `LightFXP.app` inside a `.dmg` for the processor of the Mac it runs on. It has to be run on macOS, with Rust installed: `iconutil`, `codesign` and `hdiutil` come with the system.
+
+Neither package is signed by a publisher. Windows SmartScreen and macOS Gatekeeper will ask before the first start; on a Mac, right-click the application and choose Open. The macOS bundle carries an ad hoc seal, which is not a signature of anyone but is what Apple's processors require of every program.
+

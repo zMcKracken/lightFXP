@@ -25,6 +25,10 @@ Not there yet: the key manager, dedicated editors for transfer rules and proxies
 
 Run the graphical client with `cargo run -p lightfxp-gui` (add `--demo` for canned data, `--lang it` for another language).
 
+## Packages
+
+There are no published downloads yet. `cargo xtask package windows` builds a setup program for 64-bit Windows (it needs Docker and nothing else); `cargo xtask package mac`, run on a Mac, builds a `.dmg`. Neither is signed, so Windows and macOS ask for confirmation at the first start. If the window does not open on some graphics driver, `lightfxp-gui --renderer vulkan` (or `gl`, `dx12`, `metal`) picks another way of drawing.
+
 ## Command line
 
 ```sh

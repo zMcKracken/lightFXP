@@ -20,6 +20,8 @@ default = ["legacy-tls"]
 # with OpenSSL, which has to be there to build. Without this feature such
 # sites are refused with an explanation.
 legacy-tls = ["lightfxp-engine/legacy-tls"]
+# OpenSSL built from source and linked in: what the installable packages use.
+vendored-openssl = ["legacy-tls", "lightfxp-engine/vendored-openssl"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
