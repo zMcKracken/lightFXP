@@ -1060,3 +1060,90 @@ fn the_address_of_a_file_on_a_site_is_copied_with_the_sites_web_mapping_if_it_ha
     });
     assert!(harness.state().selection_urls(PaneId::Right).is_empty());
 }
+
+#[test]
+fn the_panes_the_queue_and_the_log_are_laid_out_as_the_preferences_say() {
+    use lightfxp_config::choices::{Orientation, VerticalPosition};
+
+    let mut harness = harness_for(App::demo(Language::English));
+    // Where the widget of that name is. The titles of the panes are also
+    // written, smaller, in the rows of the queue: the tallest is the title.
+    let place = |harness: &Harness<'_, App>, label: &str| {
+        harness
+            .query_all_by_label(label)
+            .map(|node| node.rect())
+            .max_by(|one, other| one.height().total_cmp(&other.height()))
+            .unwrap_or_else(|| panic!("nothing called {label} on screen"))
+    };
+    let settle = |harness: &mut Harness<'_, App>| harness.run_steps(6);
+    settle(&mut harness);
+
+    // As FlashFXP starts: the panes side by side, the queue and the log
+    // under them, side by side too.
+    let (one, two, log) = (
+        place(&harness, "glftpd-one"),
+        place(&harness, "glftpd-two"),
+        place(&harness, "Status"),
+    );
+    assert!((one.top() - two.top()).abs() < 2.0 && one.left() + 200.0 < two.left());
+    assert!(log.top() > one.top() + 200.0, "the lower part is below");
+    assert!(log.left() > 500.0, "the log beside the queue");
+
+    // The panes one above the other.
+    harness.state_mut().profile.settings.interface.panes = Orientation::Vertical;
+    settle(&mut harness);
+    let (one, two) = (place(&harness, "glftpd-one"), place(&harness, "glftpd-two"));
+    assert!((one.left() - two.left()).abs() < 2.0, "{one:?} {two:?}");
+    assert!(one.top() + 100.0 < two.top(), "{one:?} {two:?}");
+
+    // The queue and the log above the panes.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .interface
+        .queue_position = VerticalPosition::Top;
+    settle(&mut harness);
+    let (one, log) = (place(&harness, "glftpd-one"), place(&harness, "Status"));
+    assert!(log.top() + 100.0 < one.top(), "{log:?} {one:?}");
+
+    // The log under the queue instead of beside it.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .interface
+        .queue_and_status = Orientation::Vertical;
+    settle(&mut harness);
+    let log = place(&harness, "Status");
+    assert!(log.left() < 200.0, "{log:?}");
+
+    // Grid lines, and the name alone marked when selected: drawn in
+    // every arrangement without anything falling over.
+    {
+        let browser = &mut harness.state_mut().profile.settings.file_browser;
+        browser.grid_lines = true;
+        browser.full_row_select = false;
+    }
+    for (panes, position) in [
+        (Orientation::Horizontal, VerticalPosition::Bottom),
+        (Orientation::Vertical, VerticalPosition::Top),
+    ] {
+        let interface = &mut harness.state_mut().profile.settings.interface;
+        interface.panes = panes;
+        interface.queue_position = position;
+        settle(&mut harness);
+        harness.render().unwrap();
+    }
+    // The selection is still the same rows, however it is drawn.
+    assert_eq!(
+        harness
+            .state()
+            .left
+            .selected
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [5, 6, 7]
+    );
+}

@@ -119,6 +119,11 @@ pub struct Look<'a> {
     pub marks: &'a Marks,
     /// The stored sites a pane can be connected to.
     pub sites: &'a [SiteChoice],
+    /// FlashFXP "Grid lines": a line under every row of the lists.
+    pub grid_lines: bool,
+    /// FlashFXP "Full row select": the whole row of what is selected is
+    /// marked, not its name alone.
+    pub full_row_select: bool,
 }
 
 /// Draws a pane and returns what the user did in it. `id` distinguishes the
@@ -136,7 +141,10 @@ pub fn show(
         display,
         marks,
         sites,
+        grid_lines,
+        full_row_select,
     } = *look;
+    let list_look = (display, marks, (grid_lines, full_row_select));
     let mut actions = Vec::new();
     header(ui, pane, active, (i18n, palette, sites), &mut actions);
 
@@ -170,10 +178,10 @@ pub fn show(
             match background {
                 Some(fill) => {
                     egui::Frame::new().fill(fill).show(ui, |ui| {
-                        table(ui, id, pane, i18n, palette, (display, marks), &mut actions);
+                        table(ui, id, pane, i18n, palette, list_look, &mut actions);
                     });
                 }
-                None => table(ui, id, pane, i18n, palette, (display, marks), &mut actions),
+                None => table(ui, id, pane, i18n, palette, list_look, &mut actions),
             }
         },
     );
@@ -331,6 +339,20 @@ fn connect_menu(
     chosen
 }
 
+/// FlashFXP "Grid lines": a line under the cell being drawn.
+fn grid_line(ui: &egui::Ui, wanted: bool) {
+    if wanted {
+        let cell = ui.max_rect();
+        // Just inside the cell: a column that clips would cut off a line
+        // drawn on its very edge.
+        ui.painter().hline(
+            cell.x_range(),
+            cell.bottom() - 0.5,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+    }
+}
+
 /// The menu of a right click on a row. Returns what was chosen.
 fn row_menu(
     ui: &mut egui::Ui,
@@ -394,7 +416,7 @@ fn table(
     pane: &mut Pane,
     i18n: &I18n,
     palette: &Palette,
-    (display, marks): (format::Display, &Marks),
+    (display, marks, (grid_lines, full_row_select)): (format::Display, &Marks, (bool, bool)),
     actions: &mut Vec<PaneAction>,
 ) {
     let mut clicked = None;
@@ -444,13 +466,14 @@ fn table(
                 body.rows(ROW_HEIGHT, rows.len() + parent_rows, |mut row| {
                     if row.index() < parent_rows {
                         row.col(|ui| {
+                            grid_line(ui, grid_lines);
                             icons::show(ui, Icon::Up, palette.folder);
                             ui.add(
                                 egui::Label::new(RichText::new("..").strong()).selectable(false),
                             );
                         });
                         for _ in 0..4 {
-                            row.col(|_| {});
+                            row.col(|ui| grid_line(ui, grid_lines));
                         }
                         let response = row.response().on_hover_text(i18n.t("action-up"));
                         if response.double_clicked() {
@@ -469,9 +492,20 @@ fn table(
                     let Some(file) = rows.get(index) else {
                         return;
                     };
-                    row.set_selected(selected.contains(&index));
+                    // FlashFXP "Full row select": the whole row, or the name alone.
+                    let is_selected = selected.contains(&index);
+                    row.set_selected(full_row_select && is_selected);
 
                     row.col(|ui| {
+                        grid_line(ui, grid_lines);
+                        // The name alone is marked when the row is not.
+                        if is_selected && !full_row_select {
+                            ui.painter().rect_filled(
+                                ui.max_rect(),
+                                0.0,
+                                ui.visuals().selection.bg_fill,
+                            );
+                        }
                         let (icon, colour) = match file.kind {
                             FileKind::Folder => (Icon::Folder, palette.folder),
                             FileKind::File => (Icon::File, ui.visuals().weak_text_color()),
@@ -497,6 +531,7 @@ fn table(
                         ui.add(egui::Label::new(name).truncate().selectable(false));
                     });
                     row.col(|ui| {
+                        grid_line(ui, grid_lines);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if let Some(size) = file.size {
                                 ui.add(egui::Label::new(display.size(size)).selectable(false));
@@ -504,15 +539,18 @@ fn table(
                         });
                     });
                     row.col(|ui| {
+                        grid_line(ui, grid_lines);
                         ui.add(egui::Label::new(&file.modified).selectable(false));
                     });
                     row.col(|ui| {
+                        grid_line(ui, grid_lines);
                         ui.add(
                             egui::Label::new(RichText::new(&file.permissions).monospace().weak())
                                 .selectable(false),
                         );
                     });
                     row.col(|ui| {
+                        grid_line(ui, grid_lines);
                         ui.add(
                             egui::Label::new(RichText::new(&file.owner).weak())
                                 .truncate()

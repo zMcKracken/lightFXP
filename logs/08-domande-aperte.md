@@ -57,7 +57,7 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **77 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **69 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
@@ -68,9 +68,9 @@ Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salva
 | `ViewEdit` | 1 di 8 | `history_includes_uploads` |
 | `Connection` | 2 di 8 | `quality_of_service`, `nat_workaround` |
 | `Transfer` | 3 di 25 | `close_unused_connections`, `disk_buffer_kilobytes`, `measure_local_folders` |
-| `Interface` | 10 di 18 | `panes`, `queue_and_status`, `folder_tree`, `queue_position`, `graph_position`, `list_style`, `break_menu_at`, `show_left_tree`, `show_right_tree`, `show_graph` |
-| `Colours` | 4 di 16 | `log_queue_completed`, `log_url`, `progress_existing`, `progress_blend` |
-| `FileBrowser` | 8 di 16 | `autosize_file_columns`, `autosize_queue_columns`, `full_row_select`, `grid_lines`, `tree_auto_expand`, `tree_double_click`, `folders_in_selection_size`, `delete_to_bin` |
+| `Interface` | 7 di 18 | `folder_tree`, `graph_position`, `list_style`, `break_menu_at`, `show_left_tree`, `show_right_tree`, `show_graph` |
+| `Colours` | 1 di 16 | `progress_existing` |
+| `FileBrowser` | 6 di 16 | `autosize_file_columns`, `autosize_queue_columns`, `tree_auto_expand`, `tree_double_click`, `folders_in_selection_size`, `delete_to_bin` |
 | `Fonts` | 4 di 5 | `application`, `file_list`, `status`, `graph` |
 | `Graph` | 12 di 13 | `clear_on_connect`, `monitor`, `scale`, `no_hint`, `grid`, `maximum_kbps`, `colour_transfer`, `colour_text`, `colour_grid`, `colour_border`, `colour_graph_background`, `colour_background` |
 | `SiteOptions` | 7 di 61 | `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `sftp_version` |

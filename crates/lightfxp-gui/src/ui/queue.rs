@@ -229,12 +229,7 @@ fn state(
             ui.add(
                 egui::ProgressBar::new(*progress)
                     .text(RichText::new(text).small())
-                    .fill(
-                        palette
-                            .chosen
-                            .progress
-                            .unwrap_or(ui.visuals().selection.bg_fill),
-                    )
+                    .fill(palette.chosen.progress_fill(ui.visuals().selection.bg_fill))
                     .desired_height(ROW_HEIGHT - 6.0),
             );
         }

@@ -43,7 +43,7 @@ pub struct Palette {
 
 /// The colours a person chose in Preferences > Interface > Colors. Each is
 /// absent until chosen: the theme's own colour is then used.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chosen {
     /// "File Listing: Text".
     pub list_text: Option<Color32>,
@@ -59,8 +59,20 @@ pub struct Chosen {
     pub log_background: Option<Color32>,
     /// "Transfer Progress bar: New Progress".
     pub progress: Option<Color32>,
+    /// "Transfer Progress bar: Blend with window theme".
+    pub progress_blend: bool,
+    /// "Status Window: Queue Completed": the line that says a queue ended.
+    pub log_queue_completed: Option<Color32>,
+    /// "Status Window: URL": addresses within the lines of the log.
+    pub log_url: Option<Color32>,
     /// "Display skip items in (colour)": names the skip list would leave out.
     pub skipped: Option<Color32>,
+}
+
+impl Default for Chosen {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 impl Chosen {
@@ -73,8 +85,58 @@ impl Chosen {
         bar_normal: None,
         log_background: None,
         progress: None,
+        progress_blend: true,
+        log_queue_completed: None,
+        log_url: None,
         skipped: None,
     };
+
+    /// The colour of the progress bar: the one chosen, mixed half and half
+    /// with the theme's own if it is to blend in; the theme's if none was.
+    #[must_use]
+    pub fn progress_fill(&self, theme: Color32) -> Color32 {
+        match self.progress {
+            Some(chosen) if self.progress_blend => mix(chosen, theme),
+            Some(chosen) => chosen,
+            None => theme,
+        }
+    }
+}
+
+/// Two colours, half and half.
+fn mix(one: Color32, other: Color32) -> Color32 {
+    let half = u8::midpoint;
+    Color32::from_rgb(
+        half(one.r(), other.r()),
+        half(one.g(), other.g()),
+        half(one.b(), other.b()),
+    )
+}
+
+/// Where the addresses in a line of text are: the byte ranges of what
+/// starts with a scheme (`ftp://`, `sftp://`, `https://` and the like) and
+/// goes on to the next space or the end.
+#[must_use]
+pub fn url_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    const SCHEMES: [&str; 6] = [
+        "ftpes://", "ftps://", "sftp://", "ftp://", "https://", "http://",
+    ];
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(rest) = text.get(from..) {
+        let next = SCHEMES.iter().filter_map(|scheme| rest.find(scheme)).min();
+        let Some(at) = next else {
+            break;
+        };
+        let start = from + at;
+        let length = text
+            .get(start..)
+            .and_then(|url| url.find(char::is_whitespace))
+            .unwrap_or(text.len() - start);
+        found.push(start..start + length);
+        from = start + length;
+    }
+    found
 }
 
 /// A colour written as `#rrggbb`, `rrggbb` or `#rgb`. Anything else, an
@@ -125,6 +187,9 @@ impl Palette {
             bar_normal: parse_colour(&colours.bar_normal),
             log_background: parse_colour(&colours.log_background),
             progress: parse_colour(&colours.progress_new),
+            progress_blend: colours.progress_blend,
+            log_queue_completed: parse_colour(&colours.log_queue_completed),
+            log_url: parse_colour(&colours.log_url),
             skipped: parse_colour(skipped),
         };
         self
@@ -284,5 +349,58 @@ mod tests {
             assert_eq!(chosen.chosen.progress, Some(Color32::from_rgb(0, 255, 0)));
             assert_eq!(chosen.chosen.skipped, Some(Color32::from_rgb(255, 85, 85)));
         }
+    }
+
+    #[test]
+    fn the_addresses_in_a_line_of_the_log_are_found() {
+        let found = |text: &str| -> Vec<String> {
+            url_ranges(text)
+                .into_iter()
+                .map(|range| text[range].to_owned())
+                .collect()
+        };
+        assert_eq!(
+            found("Connecting to ftp://files.example.net:2121/pub now"),
+            ["ftp://files.example.net:2121/pub"]
+        );
+        assert_eq!(
+            found("see https://example.net/a and sftp://box/b"),
+            ["https://example.net/a", "sftp://box/b"]
+        );
+        // The longest scheme that fits is the one meant, and an address
+        // may be the whole line or its end.
+        assert_eq!(
+            found("ftpes://secure.example.net"),
+            ["ftpes://secure.example.net"]
+        );
+        assert_eq!(
+            found("ftps://a ftp://b http://c"),
+            ["ftps://a", "ftp://b", "http://c"]
+        );
+        assert!(found("227 Entering Passive Mode (127,0,0,1,4,0)").is_empty());
+        assert!(found("").is_empty());
+        // Letters that are not ASCII before an address do not put it elsewhere.
+        assert_eq!(found("città: ftp://x/è"), ["ftp://x/è"]);
+    }
+
+    #[test]
+    fn the_progress_bar_takes_the_colour_chosen_blended_or_not() {
+        let theme = Color32::from_rgb(0, 100, 200);
+        let chosen = Color32::from_rgb(200, 100, 0);
+        let mut colours = Chosen::NONE;
+        assert_eq!(
+            colours.progress_fill(theme),
+            theme,
+            "none chosen: the theme's"
+        );
+        colours.progress = Some(chosen);
+        assert!(colours.progress_blend, "FlashFXP blends unless told not to");
+        assert_eq!(
+            colours.progress_fill(theme),
+            Color32::from_rgb(100, 100, 100),
+            "half and half"
+        );
+        colours.progress_blend = false;
+        assert_eq!(colours.progress_fill(theme), chosen);
     }
 }

@@ -57,10 +57,36 @@ pub fn show(
                             text.push(' ');
                         }
                         text.push_str(&line.text);
-                        ui.add(
-                            egui::Label::new(RichText::new(text).monospace().color(colour))
-                                .extend(),
-                        );
+                        // "Status Window: Queue Completed" for the line
+                        // that says a queue ended, "URL" for addresses.
+                        let colour = palette
+                            .chosen
+                            .log_queue_completed
+                            .filter(|_| line.text.starts_with("Queue completed"))
+                            .unwrap_or(colour);
+                        let font = egui::TextStyle::Monospace.resolve(ui.style());
+                        let mut job = egui::text::LayoutJob::default();
+                        let mut drawn = 0;
+                        let plain = |colour| egui::TextFormat {
+                            font_id: font.clone(),
+                            color: colour,
+                            ..egui::TextFormat::default()
+                        };
+                        if let Some(url_colour) = palette.chosen.log_url {
+                            for range in crate::theme::url_ranges(&text) {
+                                if let Some(before) = text.get(drawn..range.start) {
+                                    job.append(before, 0.0, plain(colour));
+                                }
+                                if let Some(url) = text.get(range.clone()) {
+                                    job.append(url, 0.0, plain(url_colour));
+                                }
+                                drawn = range.end;
+                            }
+                        }
+                        if let Some(rest) = text.get(drawn..) {
+                            job.append(rest, 0.0, plain(colour));
+                        }
+                        ui.add(egui::Label::new(job).extend());
                     }
                 });
         });

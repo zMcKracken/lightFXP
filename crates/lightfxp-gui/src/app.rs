@@ -1854,6 +1854,7 @@ impl App {
 
     /// The queue and the log, with the raw command line under the log.
     fn lower_panel(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        use lightfxp_config::choices::{Orientation, VerticalPosition};
         // FlashFXP "View > Status Window" and "View > Queue Window".
         let interface = &self.profile.settings.interface;
         let (show_log, show_queue) = (interface.show_status, interface.show_queue);
@@ -1864,18 +1865,30 @@ impl App {
         let log_options = (interface.log_timestamps, interface.log_side_tags);
         let mut send_raw = false;
         let mut queue_actions = Vec::new();
-        egui::Panel::bottom("lower")
+        // FlashFXP "Position: Queue / Status" and "Layout: Queue / Status".
+        let lower = if interface.queue_position == VerticalPosition::Top {
+            egui::Panel::top("lower_above")
+        } else {
+            egui::Panel::bottom("lower")
+        };
+        let one_above_the_other = interface.queue_and_status == Orientation::Vertical;
+        lower
             .resizable(true)
             .default_size(250.0)
             .min_size(110.0)
             .show(ui, |ui| {
                 if show_log && show_queue {
-                    let log_width = ui.available_width() * 0.42;
-                    egui::Panel::right("log")
-                        .frame(egui::Frame::central_panel(ui.style()))
+                    let log = if one_above_the_other {
+                        egui::Panel::bottom("log_below")
+                            .default_size(ui.available_height() * 0.5)
+                            .min_size(60.0)
+                    } else {
+                        egui::Panel::right("log")
+                            .default_size(ui.available_width() * 0.42)
+                            .min_size(200.0)
+                    };
+                    log.frame(egui::Frame::central_panel(ui.style()))
                         .resizable(true)
-                        .default_size(log_width)
-                        .min_size(200.0)
                         .show(ui, |ui| send_raw = self.log_panel(ui, palette, log_options));
                     egui::CentralPanel::default().show(ui, |ui| {
                         queue_actions = queue::show(
@@ -3754,45 +3767,41 @@ impl App {
         }
     }
 
-    /// Draws the whole window into `ui`.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        if !self.theme_installed {
-            theme::install(&ctx);
-            self.theme_installed = true;
-        }
-        theme::apply(&ctx, self.theme);
-        let palette = self.palette();
-        self.take_events();
-        // Before anything is drawn: a key taken here is not also acted
-        // upon by whatever has the focus.
-        self.follow_keys(&ctx);
-
-        egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
-
-        self.lower_panel(ui, &palette);
-
+    /// The two file panes, side by side or one above the other, and what
+    /// the user did in them.
+    fn file_panes(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let display = self.display();
         let marks = self.marks();
         let sites = self.prepare_panes();
+        let browser = &self.profile.settings.file_browser;
+        let (grid_lines, full_row_select) = (browser.grid_lines, browser.full_row_select);
+        // FlashFXP "Layout: Main": the two panes side by side, or one above the other.
+        let stacked = self.profile.settings.interface.panes
+            == lightfxp_config::choices::Orientation::Vertical;
         let look = |i18n| Look {
             i18n,
-            palette: &palette,
+            palette,
             display,
             marks: &marks,
             sites: &sites,
+            grid_lines,
+            full_row_select,
         };
         let mut left_actions = Vec::new();
         let mut right_actions = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| {
-            let half = ui.available_width() / 2.0;
-            egui::Panel::left("left_pane")
+            let first = if stacked {
+                egui::Panel::top("left_pane_above")
+                    .default_size(ui.available_height() / 2.0)
+                    .min_size(140.0)
+            } else {
+                egui::Panel::left("left_pane")
+                    .default_size(ui.available_width() / 2.0)
+                    .min_size(260.0)
+            };
+            first
                 .frame(egui::Frame::central_panel(ui.style()))
                 .resizable(true)
-                .default_size(half)
-                .min_size(260.0)
                 .show(ui, |ui| {
                     let active = self.active == PaneId::Left;
                     left_actions = file_pane::show(
@@ -3816,6 +3825,29 @@ impl App {
         });
         self.apply(PaneId::Left, left_actions);
         self.apply(PaneId::Right, right_actions);
+    }
+
+    /// Draws the whole window into `ui`.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if !self.theme_installed {
+            theme::install(&ctx);
+            self.theme_installed = true;
+        }
+        theme::apply(&ctx, self.theme);
+        let palette = self.palette();
+        self.take_events();
+        // Before anything is drawn: a key taken here is not also acted
+        // upon by whatever has the focus.
+        self.follow_keys(&ctx);
+
+        egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+
+        self.lower_panel(ui, &palette);
+
+        self.file_panes(ui, &palette);
         if let Some(text) = self.to_clipboard.take() {
             ctx.copy_text(text);
         }

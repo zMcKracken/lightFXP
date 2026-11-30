@@ -359,3 +359,20 @@ fn search_window_italian() {
     app.search = Some(window);
     render("search-dark-it", app);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn panes_stacked_with_grid_lines() {
+    use lightfxp_config::choices::{Orientation, VerticalPosition};
+
+    let mut app = App::demo(Language::Italian);
+    let settings = &mut app.profile.settings;
+    settings.interface.panes = Orientation::Vertical;
+    settings.interface.queue_position = VerticalPosition::Top;
+    settings.interface.queue_and_status = Orientation::Vertical;
+    settings.file_browser.grid_lines = true;
+    settings.file_browser.full_row_select = false;
+    settings.colours.log_url = "#4fc3f7".to_owned();
+    settings.colours.log_queue_completed = "#66bb6a".to_owned();
+    render("layout-stacked-it", app);
+}
