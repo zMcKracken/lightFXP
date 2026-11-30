@@ -10,18 +10,19 @@ use std::collections::BTreeSet;
 use lightfxp_config::choices::SortColumn;
 
 /// What a row in a file pane is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FileKind {
     /// A folder.
     Folder,
     /// A regular file.
+    #[default]
     File,
     /// A symbolic link.
     Link,
 }
 
 /// One row of a file pane.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FileRow {
     /// Display name.
     pub name: String,
@@ -214,6 +215,13 @@ impl Default for Sorting {
 /// chosen are ordered by name, so the order never depends on how the
 /// listing happened to arrive.
 pub fn sort_rows(rows: &mut [FileRow], sorting: Sorting) {
+    /// What a row is ordered by in the column chosen.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Key {
+        Nothing,
+        Number(Option<u64>),
+        Text(String),
+    }
     let extension = |row: &FileRow| {
         row.name
             .rsplit_once('.')
@@ -227,30 +235,40 @@ pub fn sort_rows(rows: &mut [FileRow], sorting: Sorting) {
         let group = parts.next().unwrap_or_default().to_lowercase();
         (owner, group)
     };
-    rows.sort_by(|a, b| {
-        let rank = |row: &FileRow| match row.kind {
-            FileKind::Folder if sorting.folders_first => 0,
-            FileKind::Link if sorting.folders_first && sorting.links_after_folders => 1,
-            _ => 2,
-        };
-        let by_name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
-        let by_column = match sorting.column {
-            SortColumn::Name => std::cmp::Ordering::Equal,
-            SortColumn::Size => a.size.cmp(&b.size),
-            SortColumn::Extension => extension(a).cmp(&extension(b)),
-            SortColumn::Date => a.modified.cmp(&b.modified),
-            SortColumn::Owner => owner_and_group(a).0.cmp(&owner_and_group(b).0),
-            SortColumn::Group => owner_and_group(a).1.cmp(&owner_and_group(b).1),
-            SortColumn::Attributes => a.permissions.cmp(&b.permissions),
-        };
-        let ordered = by_column.then_with(by_name);
+    // Worked out once per row, not once per comparison: a folder can hold
+    // a hundred thousand entries.
+    let mut keyed: Vec<(u8, Key, String, FileRow)> = rows
+        .iter_mut()
+        .map(|row| {
+            let rank = match row.kind {
+                FileKind::Folder if sorting.folders_first => 0,
+                FileKind::Link if sorting.folders_first && sorting.links_after_folders => 1,
+                _ => 2,
+            };
+            let key = match sorting.column {
+                SortColumn::Name => Key::Nothing,
+                SortColumn::Size => Key::Number(row.size),
+                SortColumn::Extension => Key::Text(extension(row)),
+                SortColumn::Date => Key::Text(row.modified.clone()),
+                SortColumn::Owner => Key::Text(owner_and_group(row).0),
+                SortColumn::Group => Key::Text(owner_and_group(row).1),
+                SortColumn::Attributes => Key::Text(row.permissions.clone()),
+            };
+            (rank, key, row.name.to_lowercase(), std::mem::take(row))
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        let ordered = a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2));
         // Folders stay on top whichever way the rest is turned.
-        rank(a).cmp(&rank(b)).then(if sorting.descending {
+        a.0.cmp(&b.0).then(if sorting.descending {
             ordered.reverse()
         } else {
             ordered
         })
     });
+    for (slot, (_, _, _, row)) in rows.iter_mut().zip(keyed) {
+        *slot = row;
+    }
 }
 
 /// Transfer type selection.

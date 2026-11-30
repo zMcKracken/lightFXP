@@ -559,3 +559,69 @@ fn log_lines_carry_the_time_and_the_side_only_if_asked() {
     harness.run_steps(2);
     assert!(harness.query_all_by_label(&stamped).next().is_some());
 }
+
+/// The roadmap's own measure for the file lists: a folder with a hundred
+/// thousand entries is sorted and drawn without the interface stalling.
+#[test]
+fn a_folder_with_a_hundred_thousand_entries_stays_usable() {
+    use lightfxp_config::choices::SortColumn;
+    use lightfxp_gui::model::{FileKind, FileRow, Sorting, sort_rows};
+
+    let rows: Vec<FileRow> = (0..100_000u32)
+        .map(|index| {
+            // Names in no particular order, a folder every fiftieth.
+            let scrambled = index.wrapping_mul(2_654_435_761) % 1_000_003;
+            let name = format!("Release.{scrambled:07}.part{:02}.rar", index % 37);
+            FileRow {
+                raw_name: name.clone().into_bytes(),
+                name,
+                kind: if index % 50 == 0 {
+                    FileKind::Folder
+                } else {
+                    FileKind::File
+                },
+                size: Some(u64::from(scrambled) * 1000),
+                modified: format!("2026-{:02}-{:02} 12:00", index % 12 + 1, index % 28 + 1),
+                permissions: "-rw-r--r--".to_owned(),
+                owner: format!("user{} group{}", index % 17, index % 5),
+            }
+        })
+        .collect();
+
+    // Sorting by every column, both ways.
+    for column in SortColumn::ALL {
+        for descending in [false, true] {
+            let mut sorted = rows.clone();
+            let started = std::time::Instant::now();
+            sort_rows(
+                &mut sorted,
+                Sorting {
+                    column: *column,
+                    descending,
+                    ..Sorting::default()
+                },
+            );
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(3),
+                "{column:?} descending {descending}: sorting took {took:?}"
+            );
+            assert_eq!(sorted.len(), rows.len());
+            assert_eq!(sorted[0].kind, FileKind::Folder, "folders stay on top");
+        }
+    }
+
+    // Drawing: only the rows on screen cost anything.
+    let mut app = offline(Language::English);
+    app.left.rows = rows;
+    app.left.selected.clear();
+    let mut harness = harness_for(app);
+    harness.run_steps(3);
+    let started = std::time::Instant::now();
+    harness.run_steps(20);
+    let per_frame = started.elapsed() / 20;
+    assert!(
+        per_frame < std::time::Duration::from_millis(250),
+        "a frame with 100 000 rows takes {per_frame:?}"
+    );
+}
