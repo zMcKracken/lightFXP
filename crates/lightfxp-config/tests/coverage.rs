@@ -228,7 +228,10 @@ fn options_left_out_give_a_known_reason() {
     for row in registry() {
         if let Some(reason) = row.reason {
             assert!(
-                matches!(reason.as_str(), "vault" | "action" | "windows" | "redesign"),
+                matches!(
+                    reason.as_str(),
+                    "vault" | "action" | "windows" | "redesign" | "removed"
+                ),
                 "{}: unknown reason {reason:?}",
                 row.label
             );
@@ -239,12 +242,19 @@ fn options_left_out_give_a_known_reason() {
     let expected = BTreeMap::from(
         [
             ("Advanced > Internet Explorer Plugin", "windows"),
+            // Taken out on 2026-11-30 (D26): nothing in LightFXP could
+            // make these do anything.
+            ("FtpNatTrick", "removed"),
             ("High color toolbars", "redesign"),
+            ("Include \"Edit and Upload\" in edit history", "removed"),
             ("Key Manager", "action"),
             ("Local Browser: Generic shell icons", "windows"),
             ("Local Browser: Overlay icons", "windows"),
             ("Password", "vault"),
+            ("Protocol version (SFTP)", "removed"),
             ("Server Certificate: View", "action"),
+            ("Strict character encoding", "removed"),
+            ("Use Compression", "removed"),
         ]
         .map(|(label, reason)| (label.to_owned(), reason.to_owned())),
     );

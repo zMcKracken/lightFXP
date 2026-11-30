@@ -58,7 +58,7 @@
 1.8	Remote Edit > Default action on save	view_edit.on_save
 1.8	Show the active edits window when editing a file	view_edit.show_active_edits
 1.8	Remember edit history	view_edit.remember_history
-1.8	Include "Edit and Upload" in edit history	view_edit.history_includes_uploads
+1.8	Include "Edit and Upload" in edit history	!removed
 1.9	Connection Connect timeout	site.connect_timeout_seconds
 1.9	Connect retry delay	site.retry_delay_seconds
 1.9	Connect retry count	site.retry_count
@@ -156,7 +156,7 @@
 2.1	Site Name	entry.name
 2.1	Connection Type	entry.connection
 2.1	Protocol version (FTP+SSL)	site.tls_minimum_version
-2.1	Protocol version (SFTP)	site.sftp_version
+2.1	Protocol version (SFTP)	!removed
 2.1	Address	entry.addresses entry.start_at
 2.1	Port	entry.port
 2.1	Login Type	entry.login
@@ -175,7 +175,7 @@
 2.2	Data Connection mode	site.data_mode
 2.2	Resume Support	site.resume_support
 2.2	Character Encoding	site.character_encoding
-2.2	Strict character encoding	site.strict_character_encoding
+2.2	Strict character encoding	!removed
 2.2	Cache directories	site.cache_directories
 2.2	Use skiplist	site.use_skiplist
 2.2	Activate synchronized browsing on connect	site.synchronized_browsing
@@ -207,7 +207,7 @@
 2.5	Secure site to site transfers (not supported by all servers)	site.secure_site_to_site
 2.5	Turn off fingerprinting checking on data connection	site.check_data_certificate
 2.5	After login use Clear Command Channel	site.clear_command_channel
-2.5	Use Compression	site.tls_compression
+2.5	Use Compression	!removed
 2.5	Ciphers	site.tls_ciphers
 2.5	Server Certificate: View	!action
 2.5	Server Certificate: Reset	entry.trusted_certificates
@@ -258,7 +258,7 @@
 10.5*	Zlib_Level	transfer.mode_z_level
 10.5*	DiskBuffer	transfer.disk_buffer_kilobytes
 10.5*	file_mem_cache	connection.listing_cache_megabytes
-10.5*	FtpNatTrick	connection.nat_workaround
+10.5*	FtpNatTrick	!removed
 10.5*	DirSizeWorker	transfer.measure_local_folders
 10.5*	CDiT	file_browser.folders_in_selection_size
 10.5*	[proxy] SKAI	site.noop_during_transfer_interval_seconds

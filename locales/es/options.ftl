@@ -147,7 +147,6 @@ opt-view_edit-editor = Editor de archivos predeterminado
 opt-view_edit-on_save = Edición remota: acción predeterminada al guardar
 opt-view_edit-show_active_edits = Mostrar la ventana de ediciones activas al editar un archivo
 opt-view_edit-remember_history = Recordar el historial de ediciones
-opt-view_edit-history_includes_uploads = Incluir las subidas en el historial de ediciones
 opt-view_edit-backup_before_upload = Crear una copia de seguridad del archivo original al subir
 opt-view_edit-temporary_folder = Carpeta para los archivos que se ven o editan
 
@@ -159,7 +158,6 @@ opt-connection-active_port_maximum = Modo activo: puerto más alto
 opt-connection-active_address = Forzar el modo activo a usar esta dirección IP
 opt-connection-active_address_only_when_needed = Usar esta IP solo en conexiones SSL/TLS o a puertos distintos del 21
 opt-connection-listing_cache_megabytes = Memoria para los listados en caché (MB)
-opt-connection-nat_workaround = Sortear los routers que reescriben los comandos FTP
 
 ## Ident
 opt-ident-enabled = Activar Ident
@@ -314,7 +312,6 @@ opt-site-cache_directories = Guardar las carpetas en caché
 opt-site-cache_refresh_on_transfer = Caché de carpetas: actualizar al transferir archivos
 opt-site-cache_expiry_minutes = Caché de carpetas: caduca tras N minutos (0 = nunca)
 opt-site-character_encoding = Codificación de caracteres
-opt-site-strict_character_encoding = Codificación de caracteres estricta
 opt-site-use_feat = Preguntar al servidor sus funciones (FEAT)
 opt-site-data_mode = Modo de la conexión de datos
 opt-site-passive_address = Dirección usada para las conexiones en modo pasivo
@@ -345,7 +342,6 @@ opt-site-secure_site_to_site = Transferencias de sitio a sitio cifradas
 opt-site-allow_clear_site_to_site = Permitir transferencias de sitio a sitio sin cifrar cuando cifrar es imposible
 opt-site-check_data_certificate = Comprobar el certificado de las conexiones de datos
 opt-site-clear_command_channel = Tras iniciar sesión, usar el canal de comandos sin cifrar (CCC)
-opt-site-tls_compression = TLS: usar compresión (obsoleto)
 opt-site-tls_ciphers = TLS: cifrados (obsoleto)
 opt-site-tls_minimum_version = TLS: versión mínima del protocolo
 opt-site-download_limit_kbps = Límite de velocidad: descarga (KB/s, 0 = sin límite)
@@ -362,7 +358,6 @@ opt-site-transfer_rules = Reglas de transferencia de archivos personalizadas
 opt-site-synchronized_browsing = Activar la navegación sincronizada al conectar
 opt-site-http_url = Asignación para copiar URL: URL HTTP
 opt-site-http_root_path = Asignación para copiar URL: ruta raíz web del servidor
-opt-site-sftp_version = SFTP: versión del protocolo
 opt-site-sftp_compression = SFTP: activar la compresión
 opt-site-sftp_ciphers = SFTP: cifrados personalizados, en orden
 opt-site-sftp_macs = SFTP: MACs personalizados, en orden
@@ -463,11 +458,6 @@ choice-upload = Subir
 choice-upper = Mayúsculas
 choice-use-rules = Usar las reglas
 choice-utf8 = UTF-8
-choice-v2 = 2
-choice-v3 = 3
-choice-v4 = 4
-choice-v5 = 5
-choice-v6 = 6
 choice-vertical = Vertical
 choice-view = Ver
 choice-while-connected = Mientras hay conexión

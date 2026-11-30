@@ -147,7 +147,6 @@ opt-view_edit-editor = Default file editor
 opt-view_edit-on_save = Remote edit: default action on save
 opt-view_edit-show_active_edits = Show the active edits window when editing a file
 opt-view_edit-remember_history = Remember edit history
-opt-view_edit-history_includes_uploads = Include uploads in the edit history
 opt-view_edit-backup_before_upload = Create a backup copy of the original file on upload
 opt-view_edit-temporary_folder = Folder for files being viewed or edited
 
@@ -159,7 +158,6 @@ opt-connection-active_port_maximum = Active mode: highest port
 opt-connection-active_address = Force active mode to use this IP address
 opt-connection-active_address_only_when_needed = Use this IP only for non-port 21 and SSL/TLS connections
 opt-connection-listing_cache_megabytes = Memory for cached listings (MB)
-opt-connection-nat_workaround = Work around routers that rewrite FTP commands
 
 ## Ident
 opt-ident-enabled = Enable Ident
@@ -314,7 +312,6 @@ opt-site-cache_directories = Cache directories
 opt-site-cache_refresh_on_transfer = Folder cache: refresh on file transfer
 opt-site-cache_expiry_minutes = Folder cache: expire after N minutes (0 = never)
 opt-site-character_encoding = Character encoding
-opt-site-strict_character_encoding = Strict character encoding
 opt-site-use_feat = Ask the site what it supports (FEAT)
 opt-site-data_mode = Data connection mode
 opt-site-passive_address = Address used for passive mode connections
@@ -345,7 +342,6 @@ opt-site-secure_site_to_site = Secure site to site transfers
 opt-site-allow_clear_site_to_site = Allow unencrypted site to site transfers when encryption is not possible
 opt-site-check_data_certificate = Check the certificate of data connections
 opt-site-clear_command_channel = After login use Clear Command Channel (CCC)
-opt-site-tls_compression = TLS: use compression (legacy)
 opt-site-tls_ciphers = TLS: ciphers (legacy)
 opt-site-tls_minimum_version = TLS: oldest protocol version
 opt-site-download_limit_kbps = Speed limit: download (KB/s, 0 = none)
@@ -362,7 +358,6 @@ opt-site-transfer_rules = Custom file transfer rules
 opt-site-synchronized_browsing = Activate synchronized browsing on connect
 opt-site-http_url = Copy URL mapping: HTTP URL
 opt-site-http_root_path = Copy URL mapping: server web root path
-opt-site-sftp_version = SFTP: protocol version
 opt-site-sftp_compression = SFTP: enable compression
 opt-site-sftp_ciphers = SFTP: custom ciphers, in order
 opt-site-sftp_macs = SFTP: custom MACs, in order
@@ -463,11 +458,6 @@ choice-upload = Upload
 choice-upper = Upper case
 choice-use-rules = Use the rules
 choice-utf8 = UTF-8
-choice-v2 = 2
-choice-v3 = 3
-choice-v4 = 4
-choice-v5 = 5
-choice-v6 = 6
 choice-vertical = Vertical
 choice-view = View
 choice-while-connected = While connected

@@ -227,8 +227,6 @@ section! {
         show_active_edits: bool = true,
         /// "Remember edit history".
         remember_history: bool = true,
-        /// "Include \"Edit and Upload\" in edit history".
-        history_includes_uploads: bool = false,
         /// "Create a backup copy of file original file on upload".
         backup_before_upload: bool = false,
         /// `TmpVEPath`: where files are kept while viewed or edited. Empty for the system's temporary folder.
@@ -254,9 +252,6 @@ section! {
         active_address_only_when_needed: bool = true,
         /// `file_mem_cache`: megabytes of directory listings kept in memory.
         listing_cache_megabytes: u32 = 2,
-        /// `FtpNatTrick`: FlashFXP's experimental workaround for NAT in
-        /// site-to-site transfers. Kept as a switch; off.
-        nat_workaround: bool = false,
     }
 }
 
@@ -851,15 +846,29 @@ mod tests {
 
     #[test]
     fn a_file_with_an_option_that_no_longer_exists_is_still_read() {
-        // `simultaneous_transfers` was in the files of earlier versions.
-        let settings: Settings =
-            toml::from_str("[site]\nsimultaneous_transfers = 3\nretry_count = 9\n").unwrap();
+        // These were in the files of earlier versions.
+        let old = "[site]\nsimultaneous_transfers = 3\nretry_count = 9\nsftp_version = \"v3\"\n\
+                   tls_compression = true\nstrict_character_encoding = true\n\
+                   [view_edit]\nhistory_includes_uploads = true\nremember_history = false\n\
+                   [connection]\nnat_workaround = true\n";
+        let settings: Settings = toml::from_str(old).unwrap();
         assert_eq!(settings.site.retry_count, 9);
-        let written = toml::to_string(&settings).unwrap();
+        assert!(!settings.view_edit.remember_history);
         assert!(
-            !written.contains("simultaneous_transfers"),
-            "and is dropped"
+            !settings.site.needs_legacy_tls(),
+            "what asked for compression no longer makes a site a legacy one"
         );
+        let written = toml::to_string(&settings).unwrap();
+        for gone in [
+            "simultaneous_transfers",
+            "sftp_version",
+            "tls_compression",
+            "strict_character_encoding",
+            "history_includes_uploads",
+            "nat_workaround",
+        ] {
+            assert!(!written.contains(gone), "{gone} is dropped");
+        }
     }
 
     #[test]

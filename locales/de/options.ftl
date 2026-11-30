@@ -147,7 +147,6 @@ opt-view_edit-editor = Standard-Dateieditor
 opt-view_edit-on_save = Entfernte Bearbeitung: Standardaktion beim Speichern
 opt-view_edit-show_active_edits = Fenster der aktiven Bearbeitungen beim Bearbeiten einer Datei anzeigen
 opt-view_edit-remember_history = Bearbeitungsverlauf merken
-opt-view_edit-history_includes_uploads = Uploads in den Bearbeitungsverlauf aufnehmen
 opt-view_edit-backup_before_upload = Beim Upload eine Sicherungskopie der Originaldatei anlegen
 opt-view_edit-temporary_folder = Ordner für angezeigte oder bearbeitete Dateien
 
@@ -159,7 +158,6 @@ opt-connection-active_port_maximum = Aktiver Modus: höchster Port
 opt-connection-active_address = Im aktiven Modus diese IP-Adresse erzwingen
 opt-connection-active_address_only_when_needed = Diese IP nur bei anderen Ports als 21 und bei SSL/TLS-Verbindungen verwenden
 opt-connection-listing_cache_megabytes = Speicher für zwischengespeicherte Dateilisten (MB)
-opt-connection-nat_workaround = Router umgehen, die FTP-Befehle umschreiben
 
 ## Ident
 opt-ident-enabled = Ident aktivieren
@@ -314,7 +312,6 @@ opt-site-cache_directories = Ordner zwischenspeichern
 opt-site-cache_refresh_on_transfer = Ordner-Cache: bei Dateiübertragung aktualisieren
 opt-site-cache_expiry_minutes = Ordner-Cache: nach N Minuten verwerfen (0 = nie)
 opt-site-character_encoding = Zeichenkodierung
-opt-site-strict_character_encoding = Strikte Zeichenkodierung
 opt-site-use_feat = Server nach seinen Funktionen fragen (FEAT)
 opt-site-data_mode = Modus der Datenverbindung
 opt-site-passive_address = Adresse für Verbindungen im passiven Modus
@@ -345,7 +342,6 @@ opt-site-secure_site_to_site = Übertragungen von Server zu Server verschlüssel
 opt-site-allow_clear_site_to_site = Unverschlüsselte Übertragungen von Server zu Server erlauben, wenn Verschlüsselung nicht möglich ist
 opt-site-check_data_certificate = Zertifikat der Datenverbindungen prüfen
 opt-site-clear_command_channel = Nach der Anmeldung Clear Command Channel (CCC) verwenden
-opt-site-tls_compression = TLS: Komprimierung verwenden (veraltet)
 opt-site-tls_ciphers = TLS: Chiffren (veraltet)
 opt-site-tls_minimum_version = TLS: niedrigste Protokollversion
 opt-site-download_limit_kbps = Geschwindigkeitsbegrenzung: Download (KB/s, 0 = keine)
@@ -362,7 +358,6 @@ opt-site-transfer_rules = Eigene Regeln für Dateiübertragungen
 opt-site-synchronized_browsing = Synchrones Navigieren beim Verbinden aktivieren
 opt-site-http_url = Zuordnung für „URL kopieren“: HTTP-URL
 opt-site-http_root_path = Zuordnung für „URL kopieren“: Web-Stammverzeichnis des Servers
-opt-site-sftp_version = SFTP: Protokollversion
 opt-site-sftp_compression = SFTP: Komprimierung aktivieren
 opt-site-sftp_ciphers = SFTP: eigene Chiffren in bevorzugter Reihenfolge
 opt-site-sftp_macs = SFTP: eigene MACs in bevorzugter Reihenfolge
@@ -463,11 +458,6 @@ choice-upload = Hochladen
 choice-upper = Großbuchstaben
 choice-use-rules = Regeln anwenden
 choice-utf8 = UTF-8
-choice-v2 = 2
-choice-v3 = 3
-choice-v4 = 4
-choice-v5 = 5
-choice-v6 = 6
 choice-vertical = Vertikal
 choice-view = Anzeigen
 choice-while-connected = Solange verbunden

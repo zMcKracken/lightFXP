@@ -55,14 +55,19 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 - **R12 — Una chiave host cambiata non si accetta dalla finestra.** FlashFXP chiede se accettare la chiave nuova. LightFXP mostra la chiave nuova e si ferma: per accettarla bisogna dimenticare quella vecchia nel Site Manager ("Chiave host → Dimentica"). È il comportamento di OpenSSH, e toglie la possibilità di cliccare "sì" a un'intercettazione.
 - **R13 — glftpd e le porte passive.** Dopo ogni download o listato glftpd lascia la porta inutilizzabile per un minuto; con un intervallo piccolo (50 porte) e molti file piccoli risponde `425`. Il client richiede `PASV` fino a cinque volte, ma un sito che ha davvero finito le porte va configurato con un intervallo più ampio. Nel laboratorio i due glftpd hanno ora mille porte.
 
-## Opzioni memorizzate ma non ancora applicate (2026-11-30)
+## Opzioni memorizzate ma non applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **5 su 266 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+**Nessuna.** Le 261 opzioni che si vedono nelle preferenze e nel Site Manager producono tutte un effetto: un controllo cerca ogni chiave nel codice di motore, sessioni, interfaccia e CLI e non ne trova più di inutilizzate (il controllo è per difetto: una chiave letta ma applicata solo in parte non verrebbe segnalata).
 
-| Sezione | Quante | Chiavi |
-|---|---|---|
-| `ViewEdit` | 1 di 8 | `history_includes_uploads` |
-| `Connection` | 1 di 8 | `nat_workaround` |
-| `SiteOptions` | 3 di 60 | `strict_character_encoding`, `tls_compression`, `sftp_version` |
+Sei opzioni dell'inventario di FlashFXP sono state **tolte dal programma** per decisione dell'utente (D25, D26), perché in LightFXP non potevano fare nulla:
 
-Come leggerlo: tutte le opzioni di FlashFXP sono applicate. Le cinque rimaste non avranno effetto per scelta: `sftp_version` e `tls_compression` (vedi T11 e la fase 8); `strict_character_encoding`, perché LightFXP tiene i nomi come byte e non prova a indovinare codifiche miste, quindi non c'è nulla da spegnere; `history_includes_uploads`, il cui significato esatto in FlashFXP non è documentato; `nat_workaround`, un trucco sperimentale di FlashFXP mai descritto.
+| Opzione di FlashFXP | Perché è stata tolta |
+|---|---|
+| "Protocol version" (SFTP) | La libreria parla solo la versione 3, quella di OpenSSH e di quasi tutti i server (T11). |
+| "Use Compression" (TLS) | La compressione dentro TLS è stata abbandonata perché insicura e la libreria non la offre. La compressione dei dati (`MODE Z`) c'è. Prima di essere tolta, l'opzione faceva passare il sito al backend TLS legacy senza comprimere nulla: un sito che l'aveva accesa torna al backend normale. |
+| "Strict character encoding" | LightFXP tiene i nomi come byte e non prova a indovinare codifiche: non c'era nulla da rendere rigido. |
+| "Include Edit and Upload in edit history" | Il significato esatto in FlashFXP non è documentato. |
+| `FtpNatTrick` | Trucco sperimentale di FlashFXP mai descritto. |
+| Trasferimenti simultanei | Non era di FlashFXP: estensione di LightFXP mai realizzata. |
+
+I file di impostazioni e di siti scritti da versioni precedenti, che contengono ancora queste chiavi, si leggono come prima: le chiavi vengono ignorate e spariscono al primo salvataggio.

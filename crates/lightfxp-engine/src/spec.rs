@@ -1065,10 +1065,6 @@ mod tests {
                 ..SiteOptions::default()
             },
             SiteOptions {
-                tls_compression: true,
-                ..SiteOptions::default()
-            },
-            SiteOptions {
                 tls_ciphers: "AES256-SHA".to_owned(),
                 ..SiteOptions::default()
             },

@@ -11,7 +11,7 @@
 
 use crate::choices::{
     BufferSize, CaseConversion, CharacterEncoding, DataMode, KeepAliveCommand, ListCommand,
-    ListParameters, PassiveAddress, Pret, ResumeSupport, SftpVersion, SiteToSiteMethod, TlsFloor,
+    ListParameters, PassiveAddress, Pret, ResumeSupport, SiteToSiteMethod, TlsFloor,
 };
 use crate::rules::{SkipEntry, TransferRules};
 
@@ -27,7 +27,7 @@ impl SiteOptions {
         ("encryption", "secure_listing"),
         ("transfer", "download_limit_kbps"),
         ("browsing", "synchronized_browsing"),
-        ("sftp", "sftp_version"),
+        ("sftp", "sftp_compression"),
         ("glftpd", "kill_ghost_logins"),
     ];
 
@@ -64,8 +64,6 @@ inheritable! {
         cache_expiry_minutes: u32 = 30,
         /// FlashFXP "Character Encoding".
         character_encoding: CharacterEncoding = CharacterEncoding::Auto,
-        /// FlashFXP "Strict character encoding".
-        strict_character_encoding: bool = false,
         /// FlashFXP "Site does not support FEAT command", inverted.
         use_feat: bool = true,
 
@@ -136,8 +134,6 @@ inheritable! {
         check_data_certificate: bool = true,
         /// FlashFXP "After login use Clear Command Channel".
         clear_command_channel: bool = false,
-        /// FlashFXP "Use Compression" (TLS level). Needs the legacy backend.
-        tls_compression: bool = false,
         /// FlashFXP "Ciphers": an OpenSSL cipher string. Needs the legacy backend.
         tls_ciphers: String = String::new(),
         /// FlashFXP "Protocol version" for FTPS, as a floor.
@@ -177,8 +173,6 @@ inheritable! {
         http_root_path: String = String::new(),
 
         // ---- SFTP ------------------------------------------------------
-        /// FlashFXP "Protocol version" for SFTP.
-        sftp_version: SftpVersion = SftpVersion::Auto,
         /// FlashFXP "SFTP: Enable Compression".
         sftp_compression: bool = false,
         /// FlashFXP "Encryption: Use custom settings": ciphers offered, in
@@ -220,7 +214,6 @@ impl SiteOptions {
     #[must_use]
     pub fn needs_legacy_tls(&self) -> bool {
         matches!(self.tls_minimum_version, TlsFloor::Tls10 | TlsFloor::Tls11)
-            || self.tls_compression
             || !self.tls_ciphers.is_empty()
     }
 }
@@ -401,7 +394,6 @@ mod tests {
         };
         assert!(legacy(|o| o.tls_minimum_version = TlsFloor::Tls10));
         assert!(legacy(|o| o.tls_minimum_version = TlsFloor::Tls11));
-        assert!(legacy(|o| o.tls_compression = true));
         assert!(legacy(|o| o.tls_ciphers = "AES256-SHA".to_owned()));
         assert!(!legacy(|o| o.tls_minimum_version = TlsFloor::Tls13));
     }

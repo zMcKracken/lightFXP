@@ -147,7 +147,6 @@ opt-view_edit-editor = Редактор файлов по умолчанию
 opt-view_edit-on_save = Удалённое редактирование: действие при сохранении по умолчанию
 opt-view_edit-show_active_edits = Показывать окно активных правок при редактировании файла
 opt-view_edit-remember_history = Запоминать историю редактирования
-opt-view_edit-history_includes_uploads = Включать отправки в историю редактирования
 opt-view_edit-backup_before_upload = Создавать резервную копию исходного файла при отправке
 opt-view_edit-temporary_folder = Папка для просматриваемых и редактируемых файлов
 
@@ -159,7 +158,6 @@ opt-connection-active_port_maximum = Активный режим: наиболь
 opt-connection-active_address = В активном режиме принудительно использовать этот IP-адрес
 opt-connection-active_address_only_when_needed = Использовать этот IP-адрес только для соединений не на порт 21 и для SSL/TLS
 opt-connection-listing_cache_megabytes = Память для кэша списков файлов (МБ)
-opt-connection-nat_workaround = Обходить маршрутизаторы, переписывающие команды FTP
 
 ## Ident
 opt-ident-enabled = Включить Ident
@@ -314,7 +312,6 @@ opt-site-cache_directories = Кэшировать папки
 opt-site-cache_refresh_on_transfer = Кэш папок: обновлять при передаче файлов
 opt-site-cache_expiry_minutes = Кэш папок: устаревает через N минут (0 = никогда)
 opt-site-character_encoding = Кодировка символов
-opt-site-strict_character_encoding = Строгая кодировка символов
 opt-site-use_feat = Запрашивать возможности сервера (FEAT)
 opt-site-data_mode = Режим соединения данных
 opt-site-passive_address = Адрес для соединений в пассивном режиме
@@ -345,7 +342,6 @@ opt-site-secure_site_to_site = Шифровать передачу с сайта
 opt-site-allow_clear_site_to_site = Разрешить передачу с сайта на сайт без шифрования, если оно невозможно
 opt-site-check_data_certificate = Проверять сертификат соединений данных
 opt-site-clear_command_channel = После входа снимать шифрование командного канала (CCC)
-opt-site-tls_compression = TLS: использовать сжатие (устаревшее)
 opt-site-tls_ciphers = TLS: шифры (устаревшее)
 opt-site-tls_minimum_version = TLS: минимальная версия протокола
 opt-site-download_limit_kbps = Ограничение скорости: загрузка (КБ/с, 0 = нет)
@@ -362,7 +358,6 @@ opt-site-transfer_rules = Свои правила передачи файлов
 opt-site-synchronized_browsing = Включать синхронный просмотр при подключении
 opt-site-http_url = Сопоставление при копировании URL: HTTP URL
 opt-site-http_root_path = Сопоставление при копировании URL: путь к корню веб-сервера
-opt-site-sftp_version = SFTP: версия протокола
 opt-site-sftp_compression = SFTP: включить сжатие
 opt-site-sftp_ciphers = SFTP: свои шифры, по порядку
 opt-site-sftp_macs = SFTP: свои алгоритмы MAC, по порядку
@@ -463,11 +458,6 @@ choice-upload = Отправить
 choice-upper = Верхний регистр
 choice-use-rules = По правилам
 choice-utf8 = UTF-8
-choice-v2 = 2
-choice-v3 = 3
-choice-v4 = 4
-choice-v5 = 5
-choice-v6 = 6
 choice-vertical = Вертикально
 choice-view = Просмотреть
 choice-while-connected = Пока есть подключение

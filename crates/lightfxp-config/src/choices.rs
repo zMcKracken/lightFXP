@@ -285,25 +285,6 @@ choice! {
 }
 
 choice! {
-    /// FlashFXP "Protocol version" for SFTP.
-    SftpVersion {
-        /// Negotiate.
-        #[default]
-        Auto,
-        /// Version 2.
-        V2,
-        /// Version 3.
-        V3,
-        /// Version 4.
-        V4,
-        /// Version 5.
-        V5,
-        /// Version 6.
-        V6,
-    }
-}
-
-choice! {
     /// When `PRET` is sent. A LightFXP extension: FlashFXP sends it on its own
     /// when the server announces it.
     Pret {
