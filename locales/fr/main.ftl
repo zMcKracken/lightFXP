@@ -130,3 +130,15 @@ ask-overwrite = Écraser
 ask-resume = Reprendre
 ask-rename = Renommer l'ancien
 ask-skip = Ignorer
+
+import-title = Importer depuis FlashFXP
+import-folder = Dossier de données de FlashFXP (celui qui contient Sites.dat)
+import-look = Examiner
+import-go = Importer
+import-found = Trouvé : { $sites } sites, { $quick } connexions rapides, { $queues } files d'attente.
+import-done = { $sites } sites importés. { $passwords } mots de passe sont maintenant dans le coffre.
+import-no-vault = { $passwords } mots de passe n'ont pas été importés : le coffre est verrouillé ou n'existe pas. Déverrouillez-le puis importez de nouveau.
+import-left-out = Laissé de côté : { $name } ({ $reason })
+import-not-understood = { $file } : réglages pas encore compris et non importés : { $names }
+import-queue-saved = File d'attente { $name } enregistrée parmi les files d'attente.
+import-warning = FlashFXP conserve les mots de passe sous une forme que tout le monde peut lire. Une fois que tout est ici, supprimez la copie de ses fichiers.

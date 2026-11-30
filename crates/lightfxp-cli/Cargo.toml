@@ -26,6 +26,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 lightfxp-config = { version = "0.1.0", path = "../lightfxp-config" }
 lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
 lightfxp-ftp = { version = "0.1.0", path = "../lightfxp-ftp" }
+lightfxp-import = { version = "0.1.0", path = "../lightfxp-import" }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
 thiserror = "2"

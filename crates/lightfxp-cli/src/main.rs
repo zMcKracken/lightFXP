@@ -27,6 +27,7 @@ use lightfxp_proto::{EntryKind, Reply};
 
 use lightfxp_config::{Scheme, Site};
 
+mod import;
 mod queue;
 
 #[derive(Debug, Parser)]
@@ -128,6 +129,28 @@ enum Action {
     Queue {
         #[command(subcommand)]
         action: QueueAction,
+    },
+    /// Bring over the data of another program.
+    Import {
+        #[command(subcommand)]
+        source: ImportSource,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ImportSource {
+    /// The sites, quick connections and saved queues of FlashFXP. Its files
+    /// are only read. Passwords go into the vault: set
+    /// `LIGHTFXP_MASTER_PASSWORD` to unlock it.
+    Flashfxp {
+        /// FlashFXP's data folder (the one with Sites.dat), or a copy of it.
+        folder: PathBuf,
+        /// LightFXP's data folder.
+        #[arg(long, value_name = "DIR")]
+        data_folder: Option<PathBuf>,
+        /// Only say what would be imported.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -243,6 +266,18 @@ async fn run(arguments: &Arguments) -> Result<(), String> {
             site_to_site(arguments, &policy, source, destination, options).await
         }
         Action::Raw { site, commands } => raw(arguments, &policy, site, commands).await,
+        Action::Import {
+            source:
+                ImportSource::Flashfxp {
+                    folder,
+                    data_folder,
+                    dry_run,
+                },
+        } => import::run(&import::Options {
+            from: folder,
+            data_folder: data_folder.as_deref(),
+            dry_run: *dry_run,
+        }),
         Action::Queue {
             action:
                 QueueAction::Run {

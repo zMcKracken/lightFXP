@@ -3145,6 +3145,7 @@ dependencies = [
  "lightfxp-config",
  "lightfxp-engine",
  "lightfxp-ftp",
+ "lightfxp-import",
  "lightfxp-net",
  "lightfxp-proto",
  "tempfile",
@@ -3214,6 +3215,7 @@ dependencies = [
  "libunftp",
  "lightfxp-config",
  "lightfxp-engine",
+ "lightfxp-import",
  "lightfxp-net",
  "lightfxp-proto",
  "serde",
@@ -3227,6 +3229,13 @@ dependencies = [
 [[package]]
 name = "lightfxp-import"
 version = "0.1.0"
+dependencies = [
+ "lightfxp-config",
+ "lightfxp-engine",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+]
 
 [[package]]
 name = "lightfxp-legacy-tls"

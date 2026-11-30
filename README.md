@@ -18,7 +18,10 @@ What works today, verified against real servers (glftpd, DrFTPD, ProFTPD, Pure-F
 - Saved sites with groups and inherited options, passwords in an encrypted vault.
 - SOCKS 4, 4a and 5, HTTP CONNECT and FTP proxies; IPv6; ident.
 
-Not there yet: the preferences dialog and the rest of the option screens, the key manager, import from FlashFXP, packaged releases. Only Linux has been tested so far.
+- Preferences and Site Manager screens that reach every option, in six languages; delete, rename and new folder from the panes; a raw command line.
+- Import of FlashFXP's sites (with their passwords), quick connections and saved queues: `lightfxp import flashfxp <folder>` or Sites > Import Sites.
+
+Not there yet: the key manager, dedicated editors for transfer rules and proxies, the rest of what FlashFXP stores (its per-site options, bookmarks, commands), packaged releases. Only Linux has been tested so far.
 
 Run the graphical client with `cargo run -p lightfxp-gui` (add `--demo` for canned data, `--lang it` for another language).
 

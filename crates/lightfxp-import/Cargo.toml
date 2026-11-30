@@ -9,3 +9,12 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+lightfxp-config = { version = "0.1.0", path = "../lightfxp-config" }
+lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+toml = "1.2"

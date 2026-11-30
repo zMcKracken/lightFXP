@@ -27,6 +27,7 @@ egui_extras = "0.37.0"
 fluent-bundle = "0.16.0"
 lightfxp-config = { version = "0.1.0", path = "../lightfxp-config", features = ["system-keyring"] }
 lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
+lightfxp-import = { version = "0.1.0", path = "../lightfxp-import" }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
 serde = "1"

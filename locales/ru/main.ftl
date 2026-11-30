@@ -131,3 +131,15 @@ ask-overwrite = Перезаписать
 ask-resume = Докачать
 ask-rename = Переименовать старый
 ask-skip = Пропустить
+
+import-title = Импорт из FlashFXP
+import-folder = Папка данных FlashFXP (та, где лежит Sites.dat)
+import-look = Просмотреть
+import-go = Импортировать
+import-found = Найдено: сайтов — { $sites }, быстрых подключений — { $quick }, очередей — { $queues }.
+import-done = Импортировано сайтов: { $sites }. Паролей в хранилище: { $passwords }.
+import-no-vault = Паролей не импортировано: { $passwords }. Хранилище заблокировано или не создано. Разблокируйте его и повторите импорт.
+import-left-out = Пропущено: { $name } ({ $reason })
+import-not-understood = { $file }: настройки пока не распознаны и не импортированы: { $names }
+import-queue-saved = Очередь { $name } сохранена среди очередей.
+import-warning = FlashFXP хранит пароли в виде, который может прочитать кто угодно. Когда всё перенесено, удалите копию его файлов.

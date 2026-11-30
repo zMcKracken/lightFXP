@@ -122,6 +122,15 @@ pub enum FilePrompt {
     },
 }
 
+/// The import from FlashFXP: where from, what was found, what was done.
+#[derive(Default)]
+struct ImportWindow {
+    folder: String,
+    found: Option<lightfxp_import::Found>,
+    /// What to tell the user, line by line.
+    report: Vec<String>,
+}
+
 /// The application state shown by the main window.
 pub struct App {
     /// Translations and the current language.
@@ -157,6 +166,7 @@ pub struct App {
     certificate: Option<CertificatePrompt>,
     host_key: Option<HostKeyPrompt>,
     file_prompt: Option<FilePrompt>,
+    import: Option<ImportWindow>,
     /// What is typed in the raw command line.
     pub raw_command: String,
     vault_prompt: Option<VaultPrompt>,
@@ -196,6 +206,7 @@ impl App {
             certificate: None,
             host_key: None,
             file_prompt: None,
+            import: None,
             raw_command: String::new(),
             vault_prompt: None,
             password_prompt: None,
@@ -970,6 +981,190 @@ impl App {
         }
     }
 
+    /// Opens the import from FlashFXP.
+    pub fn open_import(&mut self) {
+        self.import = Some(ImportWindow::default());
+    }
+
+    /// What the import has to say so far, line by line.
+    #[must_use]
+    pub fn import_report(&self) -> &[String] {
+        self.import
+            .as_ref()
+            .map_or(&[], |window| window.report.as_slice())
+    }
+
+    /// Reads a FlashFXP data folder and says what is in it. Nothing is
+    /// written anywhere.
+    pub fn import_look(&mut self, folder: &str) {
+        let Some(window) = &mut self.import else {
+            return;
+        };
+        let i18n = &self.i18n;
+        folder.clone_into(&mut window.folder);
+        window.found = None;
+        window.report.clear();
+        match lightfxp_import::read_folder(std::path::Path::new(folder.trim())) {
+            Ok(found) => {
+                window.report.push(i18n.t_with(
+                    "import-found",
+                    &[
+                        ("sites", found.sites.len().into()),
+                        ("quick", found.quick.len().into()),
+                        ("queues", found.queues.len().into()),
+                    ],
+                ));
+                for (file, names) in &found.not_understood {
+                    let list: Vec<&str> = names.keys().map(String::as_str).collect();
+                    window.report.push(i18n.t_with(
+                        "import-not-understood",
+                        &[
+                            ("file", file.clone().into()),
+                            ("names", list.join(", ").into()),
+                        ],
+                    ));
+                }
+                window.report.extend(found.notes.iter().cloned());
+                window.found = Some(found);
+            }
+            Err(error) => window.report.push(error.to_string()),
+        }
+    }
+
+    /// Puts what was found into the Site Manager, the vault and the queues.
+    /// FlashFXP's own files are left as they are.
+    pub fn import_apply(&mut self) {
+        let Some(found) = self.import.as_mut().and_then(|window| window.found.take()) else {
+            return;
+        };
+        let mut report = Vec::new();
+        let added = lightfxp_import::add_to_book(&found.sites, &mut self.profile.book);
+        let limit = self.profile.settings.general.quick_connect_history as usize;
+        for site in &found.quick {
+            self.profile
+                .book
+                .remember_quick_connect(site.to_entry(), limit);
+        }
+        if let Err(error) = self.profile.save_sites() {
+            report.push(error.to_string());
+        }
+        let passwords = added.passwords.len();
+        if self.profile.vault_is_open() {
+            for (name, password) in &added.passwords {
+                if let Err(error) = self.profile.set_secret(name, password) {
+                    report.push(error.to_string());
+                }
+            }
+            report.push(self.i18n.t_with(
+                "import-done",
+                &[
+                    ("sites", added.sites.len().into()),
+                    ("passwords", passwords.into()),
+                ],
+            ));
+        } else {
+            report.push(self.i18n.t_with(
+                "import-done",
+                &[("sites", added.sites.len().into()), ("passwords", 0.into())],
+            ));
+            if passwords > 0 {
+                report.push(
+                    self.i18n
+                        .t_with("import-no-vault", &[("passwords", passwords.into())]),
+                );
+            }
+        }
+        for (name, reason) in &added.left_out {
+            report.push(self.i18n.t_with(
+                "import-left-out",
+                &[
+                    ("name", name.clone().into()),
+                    ("reason", reason.clone().into()),
+                ],
+            ));
+        }
+        // Saved queues become queue files next to LightFXP's own.
+        if let Some(folder) = self
+            .profile
+            .store()
+            .map(lightfxp_config::Store::queues_folder)
+        {
+            for (name, lines) in &found.queues {
+                let (items, _) = lightfxp_import::queue::to_items(lines, &self.profile.book);
+                let mut queue = lightfxp_engine::queue::Queue::new();
+                queue.add(items, lightfxp_engine::queue::Position::Bottom);
+                let stem = std::path::Path::new(name).file_stem().map_or_else(
+                    || "imported".to_owned(),
+                    |stem| stem.to_string_lossy().into_owned(),
+                );
+                let written = queue
+                    .to_toml(None)
+                    .map_err(|error| error.to_string())
+                    .and_then(|text| {
+                        std::fs::create_dir_all(&folder)
+                            .and_then(|()| {
+                                std::fs::write(folder.join(format!("{stem}.queue.toml")), text)
+                            })
+                            .map_err(|error| error.to_string())
+                    });
+                match written {
+                    Ok(()) => report.push(
+                        self.i18n
+                            .t_with("import-queue-saved", &[("name", name.clone().into())]),
+                    ),
+                    Err(error) => report.push(error),
+                }
+            }
+        }
+        report.push(self.i18n.t("import-warning"));
+        // What the Site Manager shows is what the book now holds.
+        self.site_manager.select_something(&self.profile);
+        if let Some(window) = &mut self.import {
+            window.report = report;
+        }
+    }
+
+    /// The window of the import from FlashFXP.
+    fn import_window(&mut self, ctx: &egui::Context) {
+        let Some(window) = &mut self.import else {
+            return;
+        };
+        let i18n = &self.i18n;
+        let mut open = true;
+        let mut look = false;
+        let mut go = false;
+        egui::Window::new(i18n.t("import-title"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                let label = ui.label(i18n.t("import-folder")).id;
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut window.folder).desired_width(400.0))
+                        .labelled_by(label);
+                    look = ui.button(i18n.t("import-look")).clicked();
+                });
+                ui.add_space(6.0);
+                for line in &window.report {
+                    ui.label(line);
+                }
+                ui.add_space(6.0);
+                ui.add_enabled_ui(window.found.is_some(), |ui| {
+                    go = ui.button(i18n.t("import-go")).clicked();
+                });
+            });
+        if look {
+            let folder = window.folder.clone();
+            self.import_look(&folder);
+        }
+        if go {
+            self.import_apply();
+        }
+        if !open {
+            self.import = None;
+        }
+    }
+
     /// The window for [`FilePrompt`].
     fn file_prompt_window(&mut self, ctx: &egui::Context) {
         let Some(prompt) = &mut self.file_prompt else {
@@ -1196,6 +1391,7 @@ impl App {
             self.settings_changed();
         }
         self.file_prompt_window(&ctx);
+        self.import_window(&ctx);
         self.certificate_window(&ctx);
         self.host_key_window(&ctx);
         self.vault_window(&ctx);
@@ -1536,11 +1732,13 @@ impl App {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one block per menu")]
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let t = |key: &str| self.i18n.t(key);
         let mut open_site_manager = false;
         let mut open_preferences = false;
         let mut show_raw_line = false;
+        let mut open_import = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -1558,7 +1756,7 @@ impl App {
             ui.menu_button(t("menu-sites"), |ui| {
                 open_site_manager |= ui.button(t("menu-sites-manager")).clicked();
                 let _ = ui.button(t("menu-sites-key-manager"));
-                let _ = ui.button(t("menu-sites-import"));
+                open_import |= ui.button(t("menu-sites-import")).clicked();
             });
             ui.menu_button(t("menu-queue"), |ui| {
                 if ui.button(t("menu-queue-transfer")).clicked() {
@@ -1619,6 +1817,9 @@ impl App {
         }
         if open_preferences {
             self.open_preferences();
+        }
+        if open_import {
+            self.open_import();
         }
         if show_raw_line {
             // FlashFXP "View > Raw Command Line": shown from now on.

@@ -130,3 +130,15 @@ ask-overwrite = Sovrascrivi
 ask-resume = Riprendi
 ask-rename = Rinomina quello vecchio
 ask-skip = Salta
+
+import-title = Importa da FlashFXP
+import-folder = Cartella dati di FlashFXP (quella con Sites.dat)
+import-look = Esamina
+import-go = Importa
+import-found = Trovati: { $sites } siti, { $quick } connessioni rapide, { $queues } code.
+import-done = Importati { $sites } siti. { $passwords } password sono ora nel vault.
+import-no-vault = { $passwords } password non sono state importate: il vault è bloccato o non esiste. Sbloccalo e importa di nuovo.
+import-left-out = Escluso: { $name } ({ $reason })
+import-not-understood = { $file }: impostazioni non ancora comprese e non importate: { $names }
+import-queue-saved = Coda { $name } salvata tra le code.
+import-warning = FlashFXP conserva le password in una forma che chiunque può leggere. Quando tutto è qui, elimina la copia dei suoi file.

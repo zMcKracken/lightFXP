@@ -131,3 +131,15 @@ ask-overwrite = Overwrite
 ask-resume = Resume
 ask-rename = Rename the old one
 ask-skip = Skip
+
+import-title = Import from FlashFXP
+import-folder = FlashFXP's data folder (the one with Sites.dat)
+import-look = Look
+import-go = Import
+import-found = Found: { $sites } sites, { $quick } quick connections, { $queues } queues.
+import-done = Imported { $sites } sites. { $passwords } passwords are now in the vault.
+import-no-vault = { $passwords } passwords were not imported: the vault is locked or does not exist. Unlock it and import again.
+import-left-out = Left out: { $name } ({ $reason })
+import-not-understood = { $file }: settings not understood yet and not imported: { $names }
+import-queue-saved = Queue { $name } saved among the queues.
+import-warning = FlashFXP keeps passwords in a form anyone can read. Once everything is here, delete the copy of its files.

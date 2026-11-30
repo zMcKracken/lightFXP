@@ -978,3 +978,142 @@ fn every_per_site_option_can_be_reached_and_set_in_the_site_manager() {
     assert_eq!(options.sftp_ciphers, Some(vec!["aes256-ctr".to_owned()]));
     assert_eq!(options.cache_expiry_minutes, Some(30));
 }
+
+#[test]
+fn a_flashfxp_folder_is_imported_from_the_sites_menu() {
+    use lightfxp_import::password;
+
+    let from = tempfile::tempdir().unwrap();
+    let pass = password::encode("imported-secret", 0x21);
+    std::fs::write(
+        from.path().join("Sites.dat"),
+        format!(
+            "[Scene\u{3}one]\r\nIP=one.example.org\r\nport=1337\r\nuser=tester\r\npass={pass}\r\nSSL=1\r\n\
+             [Open]\r\nIP=open.example.org\r\nport=21\r\nuser=anonymous\r\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        from.path().join("night.fqf"),
+        [
+            "0",
+            "0",
+            "-",
+            "\u{2}Scene\u{3}one",
+            "C:\\up\\a.bin",
+            "/in/a.bin",
+            "5",
+        ]
+        .join("\u{1}"),
+    )
+    .unwrap();
+    let folder = from.path().to_str().unwrap().to_owned();
+    let data = tempfile::tempdir().unwrap();
+
+    let mut harness = harness_for(app_at(data.path()));
+    harness.state_mut().open_import();
+    harness.run_steps(2);
+
+    // A folder that is not FlashFXP's is said to be so.
+    harness
+        .state_mut()
+        .import_look(data.path().to_str().unwrap());
+    assert!(
+        harness.state().import_report()[0].contains("no FlashFXP data"),
+        "{:?}",
+        harness.state().import_report()
+    );
+    harness.state_mut().import_apply();
+    assert!(
+        harness.state().profile.book.sites.is_empty(),
+        "nothing to import"
+    );
+
+    // Looking says what is there, and what is not understood, and writes nothing.
+    harness.state_mut().import_look(&folder);
+    let report = harness.state().import_report().to_vec();
+    assert_eq!(report[0], "Found: 2 sites, 0 quick connections, 1 queues.");
+    assert!(
+        report[1].contains("Sites.dat") && report[1].contains("SSL"),
+        "{report:?}"
+    );
+    assert!(harness.state().profile.book.sites.is_empty());
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+
+    // Without a vault the sites come over and the password stays behind.
+    harness.state_mut().import_apply();
+    harness.run_steps(2);
+    let app = harness.state();
+    let report = app.import_report().to_vec();
+    assert!(
+        report
+            .iter()
+            .any(|line| line.starts_with("Imported 2 sites.")),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("1 passwords were not imported")),
+        "{report:?}"
+    );
+    assert!(!report.iter().any(|line| line.contains("imported-secret")));
+    let one = app
+        .profile
+        .book
+        .sites
+        .iter()
+        .find(|site| site.name == "one")
+        .unwrap();
+    assert_eq!(one.group, ["Scene"]);
+    assert!(app.profile.password_of(one).is_none());
+    assert!(data.path().join("queues/night.queue.toml").exists());
+    let on_disk = std::fs::read_to_string(data.path().join("sites.toml")).unwrap();
+    assert!(on_disk.contains("one.example.org") && !on_disk.contains("imported-secret"));
+
+    // With the vault open, in a fresh profile, the password is kept in it.
+    let data = tempfile::tempdir().unwrap();
+    let mut harness = harness_for(app_at(data.path()));
+    let app = harness.state_mut();
+    app.profile.create_vault("master").unwrap();
+    app.open_import();
+    app.import_look(&folder);
+    app.import_apply();
+    harness.run_steps(2);
+    let app = harness.state();
+    let one = app
+        .profile
+        .book
+        .sites
+        .iter()
+        .find(|site| site.name == "one")
+        .unwrap();
+    assert_eq!(
+        app.profile.password_of(one).as_deref(),
+        Some("imported-secret")
+    );
+    assert!(
+        app.import_report()
+            .iter()
+            .any(|line| line == "Imported 2 sites. 1 passwords are now in the vault."),
+        "{:?}",
+        app.import_report()
+    );
+
+    // Importing the same folder again replaces nothing.
+    harness.state_mut().import_look(&folder);
+    harness.state_mut().import_apply();
+    let app = harness.state();
+    assert_eq!(app.profile.book.sites.len(), 2);
+    assert!(
+        app.import_report()
+            .iter()
+            .any(|line| line.starts_with("Left out: Scene / one")),
+        "{:?}",
+        app.import_report()
+    );
+}

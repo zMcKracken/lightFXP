@@ -130,3 +130,15 @@ ask-overwrite = Überschreiben
 ask-resume = Fortsetzen
 ask-rename = Alte Datei umbenennen
 ask-skip = Überspringen
+
+import-title = Aus FlashFXP importieren
+import-folder = Datenordner von FlashFXP (der mit Sites.dat)
+import-look = Ansehen
+import-go = Importieren
+import-found = Gefunden: { $sites } Server, { $quick } Schnellverbindungen, { $queues } Warteschlangen.
+import-done = { $sites } Server importiert. { $passwords } Passwörter liegen jetzt im Tresor.
+import-no-vault = { $passwords } Passwörter wurden nicht importiert: Der Tresor ist gesperrt oder existiert nicht. Entsperren und erneut importieren.
+import-left-out = Ausgelassen: { $name } ({ $reason })
+import-not-understood = { $file }: noch nicht verstandene und nicht importierte Einstellungen: { $names }
+import-queue-saved = Warteschlange { $name } bei den Warteschlangen gespeichert.
+import-warning = FlashFXP speichert Passwörter in einer Form, die jeder lesen kann. Sobald alles hier ist, die Kopie seiner Dateien löschen.
