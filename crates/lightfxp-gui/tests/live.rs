@@ -946,3 +946,100 @@ fn folders_are_compared_and_browsed_together() {
         harness.state().notice()
     );
 }
+
+#[test]
+fn closing_the_window_is_asked_about_while_there_is_work_and_tab_switches_panes() {
+    use egui_kittest::kittest::Queryable;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("a.bin"), vec![1u8; 2000]).unwrap();
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = connected(&server_runtime, local.path(), remote.path(), app);
+    wait_until(&mut harness, "the listing", |app| {
+        names(app, PaneId::Right) == ["a.bin"]
+    });
+
+    // Nothing to lose: the window simply closes.
+    assert_eq!(harness.state().reason_to_stay(), None);
+    assert!(harness.state_mut().request_exit());
+
+    // Something waiting in the queue: asked about, in every language.
+    select(harness.state_mut(), PaneId::Right, "a.bin");
+    harness.state_mut().queue_selection();
+    wait_until(&mut harness, "the item in the queue", |app| {
+        !app.queue.is_empty()
+    });
+    assert_eq!(harness.state().reason_to_stay(), Some("exit-with-queue"));
+    assert!(!harness.state_mut().request_exit());
+    assert_eq!(harness.state().exit_question(), Some("exit-with-queue"));
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("There are still items in the queue.")
+            .is_some()
+    );
+    // "Cancel": the window stays, and the next attempt asks again.
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().exit_question(), None);
+    assert!(!harness.state_mut().request_exit());
+    // "Exit": nothing more is asked.
+    harness.state_mut().answer_exit(true);
+    assert!(harness.state_mut().request_exit());
+    harness.state_mut().answer_exit(false);
+
+    // With the confirmation switched off nothing is asked.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .confirmations
+        .exit_with_queue = false;
+    assert_eq!(harness.state().reason_to_stay(), None);
+    assert!(harness.state_mut().request_exit());
+
+    // FlashFXP "Tab key switches between file lists": the key goes to the
+    // panes and not to the next button or box. (Without the option Tab
+    // moves the focus from one control to the next, as everywhere.)
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .tab_switches_lists = true;
+    harness.state_mut().active = PaneId::Left;
+    harness.run_steps(2);
+    for expected in [PaneId::Right, PaneId::Left, PaneId::Right] {
+        harness.key_press(egui::Key::Tab);
+        harness.run_steps(2);
+        assert_eq!(harness.state().active, expected);
+    }
+
+    // A quick connection is kept in the history only if the preferences say so.
+    let before = harness.state().profile.book.quick_connect.len();
+    {
+        let app = harness.state_mut();
+        app.profile.settings.behaviour.quick_connect_in_history = false;
+        app.active = PaneId::Right;
+        app.quick_connect = "ftp://someone@127.0.0.1:1/".to_owned();
+        app.connect();
+    }
+    assert_eq!(harness.state().profile.book.quick_connect.len(), before);
+    {
+        let app = harness.state_mut();
+        app.profile.settings.behaviour.quick_connect_in_history = true;
+        app.quick_connect = "ftp://someone@127.0.0.1:1/".to_owned();
+        app.connect();
+    }
+    assert_eq!(harness.state().profile.book.quick_connect.len(), before + 1);
+}

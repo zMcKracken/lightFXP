@@ -22,7 +22,7 @@ use crate::model::{
 };
 use crate::profile::{Profile, VaultState};
 use crate::theme::{self, Palette, Theme};
-use crate::ui::file_pane::PaneAction;
+use crate::ui::file_pane::{Look, Marks, PaneAction};
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
 use crate::ui::site_manager::{Outcome, SiteManager};
@@ -231,6 +231,12 @@ pub struct App {
     /// Whether the engine is working through the queue.
     pub queue_running: bool,
     quit_when_possible: bool,
+    /// Why closing the window is being asked about, when it is.
+    exit_question: Option<&'static str>,
+    /// The window may close without another question.
+    exit_confirmed: bool,
+    /// FlashFXP "Flash window on transfer complete": to do at the next frame.
+    flash_pending: bool,
     /// Passwords typed at connect time, kept until the application closes.
     session_passwords: HashMap<String, String>,
     /// Proxy passwords typed during this run, by the name of the profile.
@@ -278,6 +284,9 @@ impl App {
             ask: None,
             queue_running: false,
             quit_when_possible: false,
+            exit_question: None,
+            exit_confirmed: false,
+            flash_pending: false,
             session_passwords: HashMap::new(),
             session_proxy_passwords: HashMap::new(),
             proxy_prompt: None,
@@ -350,6 +359,43 @@ impl App {
     /// Asks for a fresh listing of a pane.
     pub fn refresh(&mut self, pane: PaneId) {
         self.send(Request::Refresh { pane });
+    }
+
+    /// The colours in use: the theme's, with those chosen in the preferences.
+    #[must_use]
+    pub fn palette(&self) -> Palette {
+        let settings = &self.profile.settings;
+        self.theme
+            .palette()
+            .with_preferences(&settings.colours, &settings.filters.skipped_colour)
+    }
+
+    /// What marks names in the file lists: FlashFXP's "Highlights", and
+    /// the skip list when it is in use.
+    #[must_use]
+    pub fn marks(&self) -> Marks {
+        let filters = &self.profile.settings.filters;
+        Marks {
+            highlights: if filters.highlights_enabled {
+                filters
+                    .highlights
+                    .iter()
+                    .filter_map(|highlight| {
+                        Some((
+                            highlight.mask.clone(),
+                            theme::parse_colour(&highlight.colour)?,
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            skiplist: if filters.skiplist_enabled {
+                filters.skiplist.clone()
+            } else {
+                Vec::new()
+            },
+        }
     }
 
     /// How sizes and speeds are written, as the preferences say.
@@ -704,6 +750,7 @@ impl App {
                 if let Some((_, files)) = &mut self.session_log {
                     files.summary(done, failed, skipped);
                 }
+                self.flash_pending = self.profile.settings.transfer.flash_on_complete;
                 self.ask = None;
                 if action == OnComplete::Quit {
                     self.quit_when_possible = true;
@@ -743,7 +790,10 @@ impl App {
                 self.notice = None;
                 // A password typed into the address must not stay on screen.
                 self.quick_connect = site.without_password();
-                self.remember_quick_connect(&site);
+                // FlashFXP "Include Quick Connect sites in history".
+                if self.profile.settings.behaviour.quick_connect_in_history {
+                    self.remember_quick_connect(&site);
+                }
                 // A typed address goes through the default proxy, like a site
                 // that leaves the choice to the preferences.
                 let settings = &self.profile.settings;
@@ -2136,8 +2186,11 @@ impl App {
             self.theme_installed = true;
         }
         theme::apply(&ctx, self.theme);
-        let palette = self.theme.palette();
+        let palette = self.palette();
         self.take_events();
+        // Before anything is drawn: a key taken here is not also acted
+        // upon by whatever has the focus.
+        self.follow_keys(&ctx);
 
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
@@ -2146,6 +2199,13 @@ impl App {
         self.lower_panel(ui, &palette);
 
         let display = self.display();
+        let marks = self.marks();
+        let look = |i18n| Look {
+            i18n,
+            palette: &palette,
+            display,
+            marks: &marks,
+        };
         let mut left_actions = Vec::new();
         let mut right_actions = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| {
@@ -2162,9 +2222,7 @@ impl App {
                         "left_files",
                         &mut self.left,
                         active,
-                        &self.i18n,
-                        &palette,
-                        display,
+                        &look(&self.i18n),
                     );
                 });
             egui::CentralPanel::default().show(ui, |ui| {
@@ -2174,9 +2232,7 @@ impl App {
                     "right_files",
                     &mut self.right,
                     active,
-                    &self.i18n,
-                    &palette,
-                    display,
+                    &look(&self.i18n),
                 );
             });
         });
@@ -2212,7 +2268,108 @@ impl App {
         if self.quit_when_possible {
             // FlashFXP "On Transfer Complete: Quit".
             self.quit_when_possible = false;
+            self.exit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if std::mem::take(&mut self.flash_pending) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+        self.guard_exit(&ctx);
+    }
+
+    /// Why closing the window now deserves a question, as FlashFXP's
+    /// "Confirmations: Exit during transfer" and "Exit with non empty queue"
+    /// say; `None` when it may simply close.
+    #[must_use]
+    pub fn reason_to_stay(&self) -> Option<&'static str> {
+        let confirmations = &self.profile.settings.confirmations;
+        let waiting = self
+            .queue
+            .iter()
+            .any(|item| matches!(item.state, QueueState::Pending | QueueState::Active { .. }));
+        if self.queue_running && confirmations.exit_during_transfer {
+            Some("exit-during-transfer")
+        } else if waiting && confirmations.exit_with_queue {
+            Some("exit-with-queue")
+        } else {
+            None
+        }
+    }
+
+    /// What is being asked about closing the window, if anything is.
+    #[must_use]
+    pub fn exit_question(&self) -> Option<&'static str> {
+        self.exit_question
+    }
+
+    /// Someone asked to close the window. Returns whether it may close now;
+    /// when not, the question is put.
+    pub fn request_exit(&mut self) -> bool {
+        if self.exit_confirmed {
+            return true;
+        }
+        match self.reason_to_stay() {
+            Some(reason) => {
+                self.exit_question = Some(reason);
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// Answers the question about closing: `true` closes whatever is going on.
+    pub fn answer_exit(&mut self, exit: bool) {
+        self.exit_question = None;
+        self.exit_confirmed = exit;
+    }
+
+    /// Holds the window open while its closing is being asked about.
+    fn guard_exit(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.viewport().close_requested()) && !self.request_exit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let Some(reason) = self.exit_question else {
+            return;
+        };
+        let mut decision = None;
+        egui::Window::new(self.i18n.t("exit-title"))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(self.i18n.t(reason));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(self.i18n.t("exit-confirm")).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(self.i18n.t("action-cancel")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if let Some(exit) = decision {
+            self.answer_exit(exit);
+            if exit {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// FlashFXP "Tab key switches between file lists": with nothing being
+    /// typed anywhere, Tab makes the other pane the active one.
+    fn follow_keys(&mut self, ctx: &egui::Context) {
+        if !self.profile.settings.behaviour.tab_switches_lists || ctx.text_edit_focused() {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            self.active = self.active.other();
+            // The key meant the panes, not the next button or box.
+            ctx.memory_mut(|memory| {
+                memory.move_focus(egui::FocusDirection::None);
+                memory.stop_text_input();
+            });
         }
     }
 
@@ -2259,12 +2416,13 @@ impl App {
 
     /// Asks for the master password, twice when it is being chosen.
     fn vault_window(&mut self, ctx: &egui::Context) {
+        let palette = self.palette();
         let Some(prompt) = &mut self.vault_prompt else {
             return;
         };
         let creating = matches!(self.profile.vault, VaultState::Absent);
         let has_keeper = self.profile.has_keeper();
-        let palette = self.theme.palette();
+
         let i18n = &self.i18n;
         let mut decision = None;
         let title = if creating {
@@ -2375,7 +2533,7 @@ impl App {
         let Some(prompt) = &self.certificate else {
             return;
         };
-        let palette = self.theme.palette();
+        let palette = self.palette();
         let mut decision = None;
         egui::Window::new(self.i18n.t("certificate-title"))
             .collapsible(false)
@@ -2420,7 +2578,7 @@ impl App {
         let Some(prompt) = &self.host_key else {
             return;
         };
-        let palette = self.theme.palette();
+        let palette = self.palette();
         let host = [("host", prompt.host.clone().into())];
         let (title, text) = if prompt.changed {
             ("hostkey-changed-title", "hostkey-changed-text")
@@ -2681,7 +2839,7 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let palette = self.theme.palette();
+        let palette = self.palette();
         let mut connect = false;
         let mut disconnect = false;
         let mut transfer = false;
@@ -2779,7 +2937,7 @@ impl App {
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
-        let palette = self.theme.palette();
+        let palette = self.palette();
         ui.horizontal(|ui| {
             let active = self.queue.iter().find_map(|item| match item.state {
                 QueueState::Active {

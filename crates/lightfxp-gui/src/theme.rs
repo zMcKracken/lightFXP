@@ -3,6 +3,7 @@
 //! Colours and visual style, in a dark and a light variant.
 
 use eframe::egui::{self, Color32, Stroke};
+use lightfxp_config::settings::Colours;
 
 /// Which variant of the interface is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,98 @@ pub struct Palette {
     pub insecure: Color32,
     /// A finished transfer.
     pub done: Color32,
+    /// What the preferences say about colours, where they say anything.
+    pub chosen: Chosen,
+}
+
+/// The colours a person chose in Preferences > Interface > Colors. Each is
+/// absent until chosen: the theme's own colour is then used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Chosen {
+    /// "File Listing: Text".
+    pub list_text: Option<Color32>,
+    /// "File Listing: Background".
+    pub list_background: Option<Color32>,
+    /// "File Listing: Background (offline)".
+    pub list_background_offline: Option<Color32>,
+    /// "Information Bar: Active": the title of the pane commands apply to.
+    pub bar_active: Option<Color32>,
+    /// "Information Bar: Normal": the title of the other pane.
+    pub bar_normal: Option<Color32>,
+    /// "Status Window: Background".
+    pub log_background: Option<Color32>,
+    /// "Transfer Progress bar: New Progress".
+    pub progress: Option<Color32>,
+    /// "Display skip items in (colour)": names the skip list would leave out.
+    pub skipped: Option<Color32>,
+}
+
+impl Chosen {
+    /// Nothing chosen: the theme as it is.
+    pub const NONE: Self = Self {
+        list_text: None,
+        list_background: None,
+        list_background_offline: None,
+        bar_active: None,
+        bar_normal: None,
+        log_background: None,
+        progress: None,
+        skipped: None,
+    };
+}
+
+/// A colour written as `#rrggbb`, `rrggbb` or `#rgb`. Anything else, an
+/// empty text included, is no colour.
+#[must_use]
+pub fn parse_colour(text: &str) -> Option<Color32> {
+    let digits = text.trim().trim_start_matches('#');
+    if !digits.is_ascii() {
+        return None;
+    }
+    let channel = |from: usize, len: usize| {
+        let part = digits.get(from..from + len)?;
+        let value = u8::from_str_radix(part, 16).ok()?;
+        // One digit stands for the same digit twice: `f` is `ff`.
+        Some(if len == 1 { value * 17 } else { value })
+    };
+    match digits.len() {
+        6 => Some(Color32::from_rgb(
+            channel(0, 2)?,
+            channel(2, 2)?,
+            channel(4, 2)?,
+        )),
+        3 => Some(Color32::from_rgb(
+            channel(0, 1)?,
+            channel(1, 1)?,
+            channel(2, 1)?,
+        )),
+        _ => None,
+    }
+}
+
+impl Palette {
+    /// The palette with the colours of the preferences in place of the
+    /// theme's, wherever one was chosen and can be read.
+    #[must_use]
+    pub fn with_preferences(mut self, colours: &Colours, skipped: &str) -> Self {
+        let or = |chosen: &str, own: Color32| parse_colour(chosen).unwrap_or(own);
+        self.command = or(&colours.log_command, self.command);
+        self.reply_left = or(&colours.log_reply_left, self.reply_left);
+        self.reply_right = or(&colours.log_reply_right, self.reply_right);
+        self.error = or(&colours.log_error, self.error);
+        self.info = or(&colours.log_info, self.info);
+        self.chosen = Chosen {
+            list_text: parse_colour(&colours.list_text),
+            list_background: parse_colour(&colours.list_background),
+            list_background_offline: parse_colour(&colours.list_background_offline),
+            bar_active: parse_colour(&colours.bar_active),
+            bar_normal: parse_colour(&colours.bar_normal),
+            log_background: parse_colour(&colours.log_background),
+            progress: parse_colour(&colours.progress_new),
+            skipped: parse_colour(skipped),
+        };
+        self
+    }
 }
 
 impl Theme {
@@ -54,6 +147,7 @@ impl Theme {
                 secure: Color32::from_rgb(0x6c, 0xd4, 0x8f),
                 insecure: Color32::from_rgb(0xff, 0x9f, 0x43),
                 done: Color32::from_rgb(0x6c, 0xd4, 0x8f),
+                chosen: Chosen::NONE,
             },
             Self::Light => Palette {
                 accent: Color32::from_rgb(0xd9, 0x7a, 0x00),
@@ -66,6 +160,7 @@ impl Theme {
                 secure: Color32::from_rgb(0x1c, 0x7c, 0x45),
                 insecure: Color32::from_rgb(0xc2, 0x5a, 0x00),
                 done: Color32::from_rgb(0x1c, 0x7c, 0x45),
+                chosen: Chosen::NONE,
             },
         }
     }
@@ -133,4 +228,61 @@ fn light_visuals() -> egui::Visuals {
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, accent);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent);
     visuals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_as_they_are_written() {
+        assert_eq!(
+            parse_colour("#ff5555"),
+            Some(Color32::from_rgb(255, 85, 85))
+        );
+        assert_eq!(parse_colour("00FF7f"), Some(Color32::from_rgb(0, 255, 127)));
+        assert_eq!(
+            parse_colour(" #abc "),
+            Some(Color32::from_rgb(0xaa, 0xbb, 0xcc))
+        );
+        assert_eq!(parse_colour("#000"), Some(Color32::BLACK));
+        for not_a_colour in ["", "#", "red", "#12345", "#1234567", "#gggggg", "#ééé"] {
+            assert_eq!(parse_colour(not_a_colour), None, "{not_a_colour}");
+        }
+    }
+
+    #[test]
+    fn the_preferences_replace_only_the_colours_they_name() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let own = theme.palette();
+            let untouched = own.with_preferences(&Colours::default(), "");
+            assert_eq!(untouched.command, own.command);
+            assert_eq!(untouched.error, own.error);
+            assert_eq!(untouched.chosen, Chosen::default());
+
+            let colours = Colours {
+                log_command: "#010203".to_owned(),
+                log_error: "not a colour".to_owned(),
+                list_background: "#102030".to_owned(),
+                bar_active: "#fff".to_owned(),
+                progress_new: "#00ff00".to_owned(),
+                ..Colours::default()
+            };
+            let chosen = own.with_preferences(&colours, "#ff5555");
+            assert_eq!(chosen.command, Color32::from_rgb(1, 2, 3));
+            assert_eq!(
+                chosen.error, own.error,
+                "what cannot be read changes nothing"
+            );
+            assert_eq!(chosen.reply_left, own.reply_left);
+            assert_eq!(
+                chosen.chosen.list_background,
+                Some(Color32::from_rgb(16, 32, 48))
+            );
+            assert_eq!(chosen.chosen.list_text, None);
+            assert_eq!(chosen.chosen.bar_active, Some(Color32::WHITE));
+            assert_eq!(chosen.chosen.progress, Some(Color32::from_rgb(0, 255, 0)));
+            assert_eq!(chosen.chosen.skipped, Some(Color32::from_rgb(255, 85, 85)));
+        }
+    }
 }

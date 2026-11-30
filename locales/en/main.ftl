@@ -169,3 +169,8 @@ commands-shortcut = Shortcut
 commands-add = Add a command
 commands-unsupported = "{ $step }" in a custom command is not available yet.
 commands-run = Run
+
+exit-title = Exit LightFXP?
+exit-during-transfer = A transfer is under way: exiting now stops it.
+exit-with-queue = There are still items in the queue.
+exit-confirm = Exit

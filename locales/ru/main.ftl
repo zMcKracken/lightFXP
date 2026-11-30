@@ -169,3 +169,8 @@ commands-shortcut = Сочетание клавиш
 commands-add = Добавить команду
 commands-unsupported = «{ $step }» в пользовательской команде пока недоступно.
 commands-run = Выполнить
+
+exit-title = Выйти из LightFXP?
+exit-during-transfer = Идёт передача: при выходе она будет прервана.
+exit-with-queue = В очереди ещё остались элементы.
+exit-confirm = Выйти

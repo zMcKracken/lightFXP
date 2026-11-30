@@ -18,7 +18,10 @@ pub fn show(
 ) {
     ui.label(RichText::new(i18n.t("pane-status")).strong());
 
-    let background = ui.visuals().extreme_bg_color;
+    let background = palette
+        .chosen
+        .log_background
+        .unwrap_or(ui.visuals().extreme_bg_color);
     egui::Frame::new()
         .fill(background)
         .inner_margin(6)

@@ -168,3 +168,8 @@ commands-shortcut = Atajo
 commands-add = Añadir un comando
 commands-unsupported = "{ $step }" en un comando personalizado aún no está disponible.
 commands-run = Ejecutar
+
+exit-title = ¿Salir de LightFXP?
+exit-during-transfer = Hay una transferencia en curso: al salir ahora se interrumpe.
+exit-with-queue = Todavía hay elementos en la cola.
+exit-confirm = Salir

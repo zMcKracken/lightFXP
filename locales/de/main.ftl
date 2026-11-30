@@ -168,3 +168,8 @@ commands-shortcut = Tastenkürzel
 commands-add = Befehl hinzufügen
 commands-unsupported = „{ $step }“ in einem eigenen Befehl ist noch nicht verfügbar.
 commands-run = Ausführen
+
+exit-title = LightFXP beenden?
+exit-during-transfer = Eine Übertragung läuft: Beim Beenden wird sie abgebrochen.
+exit-with-queue = In der Warteschlange sind noch Einträge.
+exit-confirm = Beenden

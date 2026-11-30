@@ -168,3 +168,8 @@ commands-shortcut = Raccourci
 commands-add = Ajouter une commande
 commands-unsupported = « { $step } » dans une commande personnalisée n'est pas encore disponible.
 commands-run = Exécuter
+
+exit-title = Quitter LightFXP ?
+exit-during-transfer = Un transfert est en cours : quitter maintenant l'interrompt.
+exit-with-queue = Il reste des éléments dans la file d'attente.
+exit-confirm = Quitter

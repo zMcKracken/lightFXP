@@ -39,6 +39,59 @@ pub enum PaneAction {
     NewFolder,
 }
 
+/// What marks some names in a file list: FlashFXP's "Highlights" and the
+/// colour of what the skip list would leave out.
+#[derive(Debug, Clone, Default)]
+pub struct Marks {
+    /// Masks and the colour of the names that match, first match first.
+    pub highlights: Vec<(String, egui::Color32)>,
+    /// The skip list in force, when its matches are to be shown.
+    pub skiplist: Vec<lightfxp_config::rules::SkipEntry>,
+}
+
+impl Marks {
+    /// The colour a name is written in, if anything marks it. A name the
+    /// skip list leaves out is shown as such before any highlight.
+    #[must_use]
+    pub fn colour_of(
+        &self,
+        name: &str,
+        path: &str,
+        is_folder: bool,
+        palette: &Palette,
+    ) -> Option<egui::Color32> {
+        use lightfxp_config::rules::{SkipCandidate, mask_matches};
+        if let Some(colour) = palette.chosen.skipped {
+            let full = format!("{}/{name}", path.trim_end_matches('/'));
+            let candidate = SkipCandidate {
+                name,
+                path: &full,
+                is_folder,
+            };
+            if self.skiplist.iter().any(|entry| entry.matches(candidate)) {
+                return Some(colour);
+            }
+        }
+        self.highlights
+            .iter()
+            .find(|(mask, _)| mask_matches(mask, name))
+            .map(|(_, colour)| *colour)
+    }
+}
+
+/// How the panes are drawn: language, colours, formats, marks.
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    /// The translations.
+    pub i18n: &'a I18n,
+    /// The colours.
+    pub palette: &'a Palette,
+    /// How sizes are written.
+    pub display: format::Display,
+    /// What marks some names.
+    pub marks: &'a Marks,
+}
+
 /// Draws a pane and returns what the user did in it. `id` distinguishes the
 /// two panes' widget state; `active` marks the pane commands apply to.
 pub fn show(
@@ -46,10 +99,14 @@ pub fn show(
     id: &str,
     pane: &mut Pane,
     active: bool,
-    i18n: &I18n,
-    palette: &Palette,
-    display: format::Display,
+    look: &Look<'_>,
 ) -> Vec<PaneAction> {
+    let Look {
+        i18n,
+        palette,
+        display,
+        marks,
+    } = *look;
     let mut actions = Vec::new();
     header(ui, pane, active, i18n, palette, &mut actions);
 
@@ -73,7 +130,22 @@ pub fn show(
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), table_height),
         Layout::top_down(Align::Min),
-        |ui| table(ui, id, pane, i18n, palette, display, &mut actions),
+        |ui| {
+            // "File Listing: Background", and its offline variant.
+            let background = if pane.security == Security::Offline {
+                palette.chosen.list_background_offline
+            } else {
+                palette.chosen.list_background
+            };
+            match background {
+                Some(fill) => {
+                    egui::Frame::new().fill(fill).show(ui, |ui| {
+                        table(ui, id, pane, i18n, palette, (display, marks), &mut actions);
+                    });
+                }
+                None => table(ui, id, pane, i18n, palette, (display, marks), &mut actions),
+            }
+        },
     );
 
     let (folders, files, bytes) = pane.totals();
@@ -123,10 +195,14 @@ fn header(
         }
         // The active pane, the one toolbar commands apply to, carries the accent colour.
         let title = RichText::new(title).strong().size(15.0);
+        // "Information Bar: Active" and "Normal".
         ui.label(if active {
-            title.color(palette.accent)
+            title.color(palette.chosen.bar_active.unwrap_or(palette.accent))
         } else {
-            title
+            match palette.chosen.bar_normal {
+                Some(colour) => title.color(colour),
+                None => title,
+            }
         });
         if let Security::Encrypted(protocol) = &pane.security {
             ui.label(RichText::new(protocol).small().color(colour));
@@ -185,7 +261,7 @@ fn table(
     pane: &mut Pane,
     i18n: &I18n,
     palette: &Palette,
-    display: format::Display,
+    (display, marks): (format::Display, &Marks),
     actions: &mut Vec<PaneAction>,
 ) {
     let mut clicked = None;
@@ -194,6 +270,7 @@ fn table(
     let mut chosen = None;
     let rows = &pane.rows;
     let selected = &pane.selected;
+    let path_of_pane = pane.path.as_str();
 
     TableBuilder::new(ui)
         .id_salt(id)
@@ -241,6 +318,16 @@ fn table(
                         name.strong()
                     } else {
                         name
+                    };
+                    // A highlight or the skip list first, then the colour
+                    // chosen for all names, then the theme's.
+                    let is_folder = file.kind == FileKind::Folder;
+                    let marked = marks
+                        .colour_of(&file.name, path_of_pane, is_folder, palette)
+                        .or(palette.chosen.list_text);
+                    let name = match marked {
+                        Some(colour) => name.color(colour),
+                        None => name,
                     };
                     ui.add(egui::Label::new(name).truncate().selectable(false));
                 });
@@ -310,5 +397,72 @@ fn table(
         if !pane.selected.remove(&index) {
             pane.selected.insert(index);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::Color32;
+    use lightfxp_config::rules::{SkipCompare, SkipEntry};
+
+    use super::*;
+    use crate::theme::Theme;
+
+    #[test]
+    fn a_name_is_marked_by_the_skip_list_first_then_by_the_first_highlight() {
+        let (red, green, blue) = (
+            Color32::from_rgb(255, 0, 0),
+            Color32::from_rgb(0, 255, 0),
+            Color32::from_rgb(0, 0, 255),
+        );
+        let marks = Marks {
+            highlights: vec![("*.nfo".to_owned(), green), ("*".to_owned(), blue)],
+            skiplist: vec![
+                SkipEntry {
+                    pattern: "*.bak".to_owned(),
+                    compare: SkipCompare::FileName,
+                },
+                SkipEntry {
+                    pattern: "/site/private/*".to_owned(),
+                    compare: SkipCompare::FolderPath,
+                },
+            ],
+        };
+        let mut palette = Theme::Dark.palette();
+        palette.chosen.skipped = Some(red);
+
+        assert_eq!(
+            marks.colour_of("info.NFO", "/site", false, &palette),
+            Some(green)
+        );
+        assert_eq!(
+            marks.colour_of("file.bin", "/site", false, &palette),
+            Some(blue)
+        );
+        assert_eq!(
+            marks.colour_of("old.bak", "/site", false, &palette),
+            Some(red)
+        );
+        assert_eq!(
+            marks.colour_of("old.bak", "/site", true, &palette),
+            Some(blue),
+            "that entry is about files"
+        );
+        assert_eq!(
+            marks.colour_of("secret", "/site/private/", true, &palette),
+            Some(red),
+            "the path is the folder's and the name"
+        );
+        // Without a colour for skipped names they are not set apart.
+        palette.chosen.skipped = None;
+        assert_eq!(
+            marks.colour_of("old.bak", "/site", false, &palette),
+            Some(blue)
+        );
+        // Nothing marks anything by default.
+        assert_eq!(
+            Marks::default().colour_of("old.bak", "/site", false, &Theme::Dark.palette()),
+            None
+        );
     }
 }

@@ -625,3 +625,82 @@ fn a_folder_with_a_hundred_thousand_entries_stays_usable() {
         "a frame with 100 000 rows takes {per_frame:?}"
     );
 }
+
+#[test]
+fn colours_and_highlights_come_from_the_preferences() {
+    use eframe::egui::Color32;
+    use lightfxp_config::rules::{Highlight, SkipCompare, SkipEntry};
+
+    let mut app = offline(Language::English);
+    let theme_own = app.theme.palette();
+    assert_eq!(app.palette().command, theme_own.command);
+    assert!(app.marks().highlights.is_empty());
+
+    {
+        let settings = &mut app.profile.settings;
+        settings.colours.log_command = "#112233".to_owned();
+        settings.colours.log_background = "#000000".to_owned();
+        settings.colours.list_text = "#eeeeee".to_owned();
+        settings.colours.list_background = "#101010".to_owned();
+        settings.colours.list_background_offline = "#202020".to_owned();
+        settings.colours.bar_active = "#ff00ff".to_owned();
+        settings.colours.bar_normal = "#808080".to_owned();
+        settings.colours.progress_new = "#00ff00".to_owned();
+        settings.colours.log_error = "garbage".to_owned();
+        settings.filters.highlights = vec![
+            Highlight {
+                mask: "*.nfo".to_owned(),
+                colour: "#00ffff".to_owned(),
+            },
+            Highlight {
+                mask: "*.broken".to_owned(),
+                colour: "no colour".to_owned(),
+            },
+        ];
+        settings.filters.skiplist = vec![SkipEntry {
+            pattern: "*.r0?".to_owned(),
+            compare: SkipCompare::Any,
+        }];
+    }
+    let palette = app.palette();
+    assert_eq!(palette.command, Color32::from_rgb(0x11, 0x22, 0x33));
+    assert_eq!(
+        palette.error, theme_own.error,
+        "what cannot be read is the theme's"
+    );
+    assert_eq!(
+        palette.chosen.bar_active,
+        Some(Color32::from_rgb(255, 0, 255))
+    );
+    assert_eq!(palette.chosen.log_background, Some(Color32::BLACK));
+    assert_eq!(
+        palette.chosen.skipped,
+        Some(Color32::from_rgb(255, 85, 85)),
+        "the colour FlashFXP shows skipped items in"
+    );
+    let marks = app.marks();
+    assert_eq!(
+        marks.highlights,
+        [("*.nfo".to_owned(), Color32::from_rgb(0, 255, 255))],
+        "a highlight without a readable colour is left out"
+    );
+    assert_eq!(marks.skiplist.len(), 1);
+    assert_eq!(
+        marks.colour_of("x.r01", "/", false, &palette),
+        palette.chosen.skipped
+    );
+
+    // Switched off, neither marks anything.
+    app.profile.settings.filters.highlights_enabled = false;
+    app.profile.settings.filters.skiplist_enabled = false;
+    let marks = app.marks();
+    assert!(marks.highlights.is_empty() && marks.skiplist.is_empty());
+    app.profile.settings.filters.highlights_enabled = true;
+    app.profile.settings.filters.skiplist_enabled = true;
+
+    // Every part of the window draws with them, connected or not.
+    let mut harness = harness_for(app);
+    harness.run_steps(3);
+    harness.state_mut().right.security = lightfxp_gui::model::Security::Offline;
+    harness.run_steps(3);
+}
