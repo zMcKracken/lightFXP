@@ -356,7 +356,6 @@ opt-site-case_conversion_site_to_site = Conversione di maiuscole e minuscole nei
 opt-site-site_to_site_method = Metodo da sito a sito
 opt-site-source_uses_active_mode = Da sito a sito: come origine, usa la modalità attiva (PORT)
 opt-site-target_uses_passive_mode = Da sito a sito: come destinazione, usa la modalità passiva (PASV)
-opt-site-simultaneous_transfers = Trasferimenti simultanei su connessioni separate
 opt-site-use_skiplist = Usa la lista di esclusione
 opt-site-skiplist = Lista di esclusione personalizzata
 opt-site-transfer_rules = Regole di trasferimento dei file personalizzate

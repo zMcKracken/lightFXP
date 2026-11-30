@@ -13,7 +13,7 @@ pub mod tls;
 pub use ident::{IdentServer, Identity};
 pub use proxy::{ProxyError, Tunnel, TunnelKind};
 pub use stream::{BoxStream, Lender, LenientEof, Lent, Stream, lend};
-pub use tls::rustls_backend::RustlsSession;
+pub use tls::rustls_backend::{RustlsSession, crypto_provider};
 pub use tls::{
     Fingerprint, Secured, TlsError, TlsFuture, TlsInfo, TlsSession, TlsVersion, TrustPolicy,
     certificates_from_pem,

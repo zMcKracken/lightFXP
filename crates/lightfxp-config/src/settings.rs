@@ -850,6 +850,19 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_an_option_that_no_longer_exists_is_still_read() {
+        // `simultaneous_transfers` was in the files of earlier versions.
+        let settings: Settings =
+            toml::from_str("[site]\nsimultaneous_transfers = 3\nretry_count = 9\n").unwrap();
+        assert_eq!(settings.site.retry_count, 9);
+        let written = toml::to_string(&settings).unwrap();
+        assert!(
+            !written.contains("simultaneous_transfers"),
+            "and is dropped"
+        );
+    }
+
+    #[test]
     fn defaults_that_follow_flashfxp() {
         let settings = Settings::new();
         assert_eq!(settings.general.quick_connect_history, 50);

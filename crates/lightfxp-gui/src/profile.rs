@@ -58,6 +58,9 @@ pub struct Remembered {
     /// FlashFXP "URL Clipboard Monitor: Use previous setting": whether the
     /// monitor was on when it was last turned on or off by hand.
     pub clipboard_monitor: Option<bool>,
+    /// FlashFXP "Auto check for update every N days": when the last check
+    /// was made, in seconds since 1970.
+    pub last_update_check: Option<u64>,
 }
 
 impl Remembered {

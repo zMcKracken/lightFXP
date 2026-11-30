@@ -26,6 +26,7 @@ pub mod theme;
 pub mod tray;
 pub mod tree;
 pub mod ui;
+pub mod updates;
 pub mod url;
 
 pub use app::App;

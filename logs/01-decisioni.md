@@ -35,6 +35,8 @@ LightFXP è una riscrittura in Rust del client FTP/FXP FlashFXP (riferimento: li
 | D21 | Aggiornamenti automatici | Per ultimi. | 2026-11-30. Il repository è su un GitLab interno e non c'è ancora una sede pubblica da cui scaricarli (vedi A2 in 08). Le sette opzioni restano nelle preferenze senza effetto fino ad allora. |
 | D22 | Suoni e icona nell'area di notifica | Per ultimi, dopo gli strumenti. | 2026-11-30. Richiedono due librerie in più; non servono a provare il programma. |
 | D23 | Pacchetto per Linux | Un pacchetto `pacman` installabile, con icona e voce nel menu delle applicazioni, da provare su Omarchy (basata su Arch). | 2026-11-30. Il comando che lo produce è `cargo xtask package linux`, su questa macchina; il pacchetto vero si costruisce **a sviluppo finito**, come chiesto. |
+| D24 | Aggiornamenti: solo avviso, da GitHub | Il programma controlla le Release del repository GitHub e avvisa che c'è una versione nuova, aprendo la pagina da cui scaricarla. Non sostituisce da solo i propri file. | 2026-11-30, scelta dell'utente. Gli installer non sono firmati, quindi un aggiornamento che si installa da solo non sarebbe verificabile. Il controllo funzionerà quando il repository, o uno delle sole versioni, sarà pubblico: finché è privato la risposta è "non trovato" e viene detto. |
+| D25 | Trasferimenti simultanei | L'opzione viene tolta. | 2026-11-30, scelta dell'utente. Non esiste in FlashFXP: era un'estensione di LightFXP mai realizzata. LightFXP trasferisce un file alla volta, come l'originale. |
 
 ## Decisioni prese da Claude (modificabili)
 

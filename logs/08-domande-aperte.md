@@ -57,13 +57,12 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **13 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **5 su 266 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
-| `Updates` | 7 di 7 | `check_automatically`, `check_every_days`, `channel`, `web_proxy`, `web_proxy_address`, `web_proxy_port`, `web_proxy_user` |
 | `ViewEdit` | 1 di 8 | `history_includes_uploads` |
 | `Connection` | 1 di 8 | `nat_workaround` |
-| `SiteOptions` | 4 di 61 | `strict_character_encoding`, `tls_compression`, `simultaneous_transfers`, `sftp_version` |
+| `SiteOptions` | 3 di 60 | `strict_character_encoding`, `tls_compression`, `sftp_version` |
 
-Come leggerlo: le funzioni dell'interfaccia sono tutte fatte. Restano ciò che è stato rimandato per decisione (suoni, icona nell'area di notifica, aggiornamenti: D21, D22) e `simultaneous_transfers`, che non è un'opzione di FlashFXP ma un'estensione di LightFXP (più trasferimenti insieme su connessioni separate): richiede di riscrivere una parte del motore della coda e aspetta una decisione. Cinque opzioni non avranno effetto per scelta: `sftp_version` e `tls_compression` (vedi T11 e la fase 8); `strict_character_encoding`, perché LightFXP tiene i nomi come byte e non prova a indovinare codifiche miste, quindi non c'è nulla da spegnere; `history_includes_uploads`, il cui significato esatto in FlashFXP non è documentato; `nat_workaround`, un trucco sperimentale di FlashFXP mai descritto.
+Come leggerlo: tutte le opzioni di FlashFXP sono applicate. Le cinque rimaste non avranno effetto per scelta: `sftp_version` e `tls_compression` (vedi T11 e la fase 8); `strict_character_encoding`, perché LightFXP tiene i nomi come byte e non prova a indovinare codifiche miste, quindi non c'è nulla da spegnere; `history_includes_uploads`, il cui significato esatto in FlashFXP non è documentato; `nat_workaround`, un trucco sperimentale di FlashFXP mai descritto.

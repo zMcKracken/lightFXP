@@ -356,7 +356,6 @@ opt-site-case_conversion_site_to_site = Conversion de la casse des noms de fichi
 opt-site-site_to_site_method = Méthode de site à site
 opt-site-source_uses_active_mode = Site à site : comme source, utiliser le mode actif (PORT)
 opt-site-target_uses_passive_mode = Site à site : comme destination, utiliser le mode passif (PASV)
-opt-site-simultaneous_transfers = Transferts simultanés sur des connexions séparées
 opt-site-use_skiplist = Utiliser la liste d'exclusion
 opt-site-skiplist = Liste d'exclusion personnalisée
 opt-site-transfer_rules = Règles de transfert de fichiers personnalisées

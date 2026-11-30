@@ -356,7 +356,6 @@ opt-site-case_conversion_site_to_site = Преобразование регис�
 opt-site-site_to_site_method = Способ передачи с сайта на сайт
 opt-site-source_uses_active_mode = С сайта на сайт: как источник использовать активный режим (PORT)
 opt-site-target_uses_passive_mode = С сайта на сайт: как получатель использовать пассивный режим (PASV)
-opt-site-simultaneous_transfers = Одновременных передач по отдельным соединениям
 opt-site-use_skiplist = Использовать список пропуска
 opt-site-skiplist = Свой список пропуска
 opt-site-transfer_rules = Свои правила передачи файлов

@@ -356,7 +356,6 @@ opt-site-case_conversion_site_to_site = File name case conversion: site to site
 opt-site-site_to_site_method = Site to site method
 opt-site-source_uses_active_mode = Site to site: as source use active mode (PORT)
 opt-site-target_uses_passive_mode = Site to site: as target use passive mode (PASV)
-opt-site-simultaneous_transfers = Transfers at once over separate connections
 opt-site-use_skiplist = Use skip list
 opt-site-skiplist = Custom skip list
 opt-site-transfer_rules = Custom file transfer rules

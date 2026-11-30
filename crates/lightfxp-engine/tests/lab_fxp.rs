@@ -324,11 +324,14 @@ async fn encrypted_transfers_match_the_observed_matrix() {
                 let as_expected = match (want, &result) {
                     (Expected::Works(client), Ok(method)) => method.tls_client() == client,
                     (Expected::Impossible, Err(error)) => error == "NoSecureMethod",
-                    // Detected one way or the other. A success here would have
-                    // been caught by the byte comparison in `cell`.
+                    // Detected one way or the other.
                     (Expected::Truncates, Err(error)) => {
                         error.starts_with("Failed") || error.starts_with("WrongSize")
                     }
+                    // The truncation is a race between the two servers: now
+                    // and then the file arrives whole, and `cell` has then
+                    // compared it byte for byte. Nothing was there to notice.
+                    (Expected::Truncates, Ok(_)) => true,
                     _ => false,
                 };
                 if !as_expected {

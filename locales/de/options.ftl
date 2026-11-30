@@ -356,7 +356,6 @@ opt-site-case_conversion_site_to_site = Groß-/Kleinschreibung der Dateinamen um
 opt-site-site_to_site_method = Methode von Server zu Server
 opt-site-source_uses_active_mode = Server zu Server: als Quelle den aktiven Modus verwenden (PORT)
 opt-site-target_uses_passive_mode = Server zu Server: als Ziel den passiven Modus verwenden (PASV)
-opt-site-simultaneous_transfers = Gleichzeitige Übertragungen über getrennte Verbindungen
 opt-site-use_skiplist = Überspringliste verwenden
 opt-site-skiplist = Eigene Überspringliste
 opt-site-transfer_rules = Eigene Regeln für Dateiübertragungen

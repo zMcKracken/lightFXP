@@ -2642,3 +2642,178 @@ fn what_the_engine_says_is_taken_in_while_the_window_is_not_being_drawn() {
         [PathBuf::from("error.wav")]
     );
 }
+
+/// What the stand-in for the web answers a check for updates with, how
+/// often it was asked, and the pages it was told to show.
+static UPDATE_FEED: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+static UPDATE_FETCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static UPDATE_PAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn fake_fetch(address: &str, _: &lightfxp_gui::updates::Route) -> Result<String, String> {
+    assert_eq!(address, "the feed of the test");
+    UPDATE_FETCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    UPDATE_FEED
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the test set an answer")
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a stand-in for what shows a page, which can fail"
+)]
+fn fake_page(address: &str) -> Result<(), String> {
+    UPDATE_PAGES.lock().unwrap().push(address.to_owned());
+    Ok(())
+}
+
+#[test]
+fn a_newer_version_is_told_of_and_nothing_is_fetched_but_the_list_of_releases() {
+    use lightfxp_config::choices::ReleaseChannel;
+    use lightfxp_gui::app::UpdateNotice;
+
+    const DAY: u64 = 24 * 60 * 60;
+    let answer = |text: Result<&str, &str>| {
+        *UPDATE_FEED.lock().unwrap() = Some(text.map(str::to_owned).map_err(str::to_owned));
+    };
+    let fetches = || UPDATE_FETCHES.load(std::sync::atomic::Ordering::SeqCst);
+    let running = lightfxp_gui::updates::running().to_string();
+    let data = tempfile::tempdir().unwrap();
+    let mut harness = harness_for(app_at(data.path()));
+    harness.run_steps(3);
+
+    // A run that was given no way to the web (every test, the
+    // demonstration) checks nothing, asked or not.
+    assert!(!harness.state().can_check_for_updates());
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .updates
+        .check_automatically = true;
+    harness.state_mut().check_for_updates(true);
+    harness.run_steps(3);
+    assert_eq!(harness.state().update_notice, None);
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .updates
+        .check_automatically = false;
+
+    // With one, and "Auto check for update" off: nothing until asked.
+    harness
+        .state_mut()
+        .use_updates(fake_fetch, "the feed of the test", fake_page);
+    answer(Ok(
+        r#"[{"tag_name": "v999.0.0"}, {"tag_name": "v1000.0.0-beta.1"}]"#,
+    ));
+    harness.run_steps(6);
+    assert_eq!(fetches(), 0);
+
+    // Asked from the Help menu: the answer, whatever it is.
+    harness.get_by_label("Help").click();
+    harness.run_steps(3);
+    harness.get_by_label("Check for Updates…").click();
+    wait_until(&mut harness, "the newer version", |app| {
+        app.update_notice == Some(UpdateNotice::Newer("999.0.0".to_owned()))
+    });
+    assert_eq!(fetches(), 1);
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("LightFXP 999.0.0 is available")
+            .is_some()
+    );
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(3);
+        harness.render().unwrap();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run_steps(3);
+    // The page shown is the project's own, not something from the answer.
+    harness.get_by_label("Open the download page").click();
+    harness.run_steps(3);
+    assert_eq!(
+        *UPDATE_PAGES.lock().unwrap(),
+        [lightfxp_gui::updates::DOWNLOADS]
+    );
+    assert_eq!(harness.state().update_notice, None);
+    let kept = std::fs::read_to_string(data.path().join("remembered.toml")).unwrap();
+    assert!(kept.contains("last_update_check"), "{kept}");
+
+    // "Release type": betas only for who asks for them.
+    harness.state_mut().profile.settings.updates.channel = ReleaseChannel::Beta;
+    harness.state_mut().check_for_updates(true);
+    wait_until(&mut harness, "the beta", |app| {
+        app.update_notice == Some(UpdateNotice::Newer("1000.0.0-beta.1".to_owned()))
+    });
+    harness.state_mut().profile.settings.updates.channel = ReleaseChannel::Stable;
+
+    // Nothing newer, and a check that fails: said, because asked.
+    answer(Ok(r#"[{"tag_name": "v0.0.1"}]"#));
+    harness.state_mut().check_for_updates(true);
+    wait_until(&mut harness, "nothing newer", |app| {
+        app.update_notice == Some(UpdateNotice::Latest)
+    });
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains(&format!("This is the latest version ({running})"))
+            .is_some()
+    );
+    answer(Err("the web is elsewhere today"));
+    harness.state_mut().check_for_updates(true);
+    wait_until(
+        &mut harness,
+        "the failure",
+        |app| matches!(&app.update_notice, Some(UpdateNotice::Failed(reason)) if reason.contains("elsewhere")),
+    );
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("the web is elsewhere today")
+            .is_some()
+    );
+    harness.get_by_label("Close").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().update_notice, None);
+
+    // "Auto check for update every N days": not before the days are up...
+    let asked_so_far = fetches();
+    {
+        let app = harness.state_mut();
+        app.profile.settings.updates.check_automatically = true;
+        app.profile.settings.updates.check_every_days = 7;
+    }
+    harness.run_steps(8);
+    assert_eq!(fetches(), asked_so_far, "checked a moment ago");
+    // ...then once, in silence when there is nothing to tell...
+    let long_ago = lightfxp_gui::updates::now() - 8 * DAY;
+    harness.state_mut().profile.remembered.last_update_check = Some(long_ago);
+    wait_until(&mut harness, "the check made by itself", |_| {
+        fetches() == asked_so_far + 1
+    });
+    harness.run_steps(8);
+    std::thread::sleep(Duration::from_millis(100));
+    harness.run_steps(4);
+    assert_eq!(
+        harness.state().update_notice,
+        None,
+        "a failure nobody asked about"
+    );
+    assert_eq!(fetches(), asked_so_far + 1, "once, not at every frame");
+    assert!(
+        harness.state().profile.remembered.last_update_check > Some(long_ago),
+        "and the days start again"
+    );
+    // ...and speaking up when there is a newer version.
+    answer(Ok(r#"[{"tag_name": "v999.0.0"}]"#));
+    harness.state_mut().profile.remembered.last_update_check = Some(long_ago);
+    wait_until(&mut harness, "the newer version, unasked", |app| {
+        app.update_notice == Some(UpdateNotice::Newer("999.0.0".to_owned()))
+    });
+    assert_eq!(fetches(), asked_so_far + 2);
+}

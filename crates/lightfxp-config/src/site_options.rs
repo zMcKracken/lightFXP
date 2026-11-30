@@ -160,9 +160,6 @@ inheritable! {
         source_uses_active_mode: bool = false,
         /// FlashFXP "Transfer To (STOR) Passive Mode (PASV)".
         target_uses_passive_mode: bool = false,
-        /// Transfers at once over separate connections. LightFXP extension;
-        /// FlashFXP transfers one file at a time.
-        simultaneous_transfers: u8 = 1,
         /// FlashFXP "Use skiplist".
         use_skiplist: bool = true,
         /// FlashFXP "File Transfer Rules: Custom Skiplist": entries used
@@ -298,10 +295,6 @@ mod tests {
         assert!(options.check_data_certificate && !options.allow_clear_site_to_site);
         assert_eq!(options.tls_minimum_version, TlsFloor::Tls12);
         assert!(!options.needs_legacy_tls());
-        assert_eq!(
-            options.simultaneous_transfers, 1,
-            "one transfer at a time, like FlashFXP"
-        );
     }
 
     #[test]

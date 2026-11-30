@@ -72,7 +72,7 @@ impl RustlsSession {
     /// certificates are checked against, and what is sent as SNI when it is a
     /// DNS name.
     pub fn new(host: &str, policy: &TrustPolicy) -> Result<Self, TlsError> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = crypto_provider();
         let server_name = ServerName::try_from(host.to_owned()).map_err(|_| {
             TlsError::Configuration(format!("`{host}` is neither a host name nor an address"))
         })?;
@@ -329,6 +329,13 @@ impl ServerCertVerifier for Verifier {
 /// Locks a mutex whose contents stay valid even if a holder panicked.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The cryptography every TLS connection of the program is made with, for
+/// whatever else in the program speaks TLS to use the same.
+#[must_use]
+pub fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 #[cfg(test)]

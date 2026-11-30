@@ -43,10 +43,6 @@ const EXTENSIONS: &[(&str, &str)] = &[
         "explicit consent before falling back to unencrypted FXP (C3)",
     ),
     (
-        "site.simultaneous_transfers",
-        "several transfers at once, which FlashFXP only does with more windows",
-    ),
-    (
         "site.kill_ghost_logins",
         "glftpd's `!user` login, asked for by glftpd users",
     ),

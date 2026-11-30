@@ -81,6 +81,13 @@ fn main() -> eframe::Result {
                 {
                     app.use_tray(Box::new(tray));
                 }
+                // The update check has the web to ask, and a browser to
+                // show the page of a new version in.
+                app.use_updates(
+                    lightfxp_gui::updates::fetch,
+                    lightfxp_gui::updates::RELEASES,
+                    open_page,
+                );
                 // What is deleted on this computer can go to its bin.
                 app.use_system_bin();
                 // And the clipboard is read, while the monitor is on.
@@ -122,6 +129,11 @@ fn watch_clipboard(mut feed: lightfxp_gui::clipboard::Feed, ctx: egui::Context) 
     let _ = std::thread::Builder::new()
         .name("clipboard".to_owned())
         .spawn(watching);
+}
+
+/// Opens a web page with the system's browser.
+fn open_page(address: &str) -> Result<(), String> {
+    lightfxp_gui::edits::Opener::System.launch(std::path::Path::new(address))
 }
 
 /// The way of drawing a name on the command line stands for.

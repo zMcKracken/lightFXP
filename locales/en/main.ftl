@@ -49,6 +49,13 @@ graph-now = Speed now: { $speed }. Top of the graph: { $top }.
 graph-hint = { $speed }, { $seconds } s ago
 menu-help = Help
 menu-help-about = About { -brand }
+menu-help-updates = Check for Updates…
+updates-title = Updates
+updates-checking = Looking for a newer version…
+updates-available = LightFXP { $version } is available. This is { $running }.
+updates-latest = This is the latest version ({ $running }).
+updates-failed = The check for updates could not be made: { $reason }
+updates-open = Open the download page
 
 ## Actions
 

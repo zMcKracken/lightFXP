@@ -315,6 +315,15 @@ pub struct App {
     /// Whether [`App::background`] already ran for the frame about to be
     /// drawn: the windowing does that before it asks for a drawing.
     background_ran: bool,
+    /// FlashFXP "Updates": what fetches the list of releases, from where,
+    /// and what opens the page of a new one. Only the real program has
+    /// these.
+    update_means: Option<crate::updates::Means>,
+    /// A check on its way: where its verdict will arrive, and whether a
+    /// person asked for it.
+    update_check: Option<(std::sync::mpsc::Receiver<crate::updates::Verdict>, bool)>,
+    /// What the window about updates says, while it is open.
+    pub update_notice: Option<UpdateNotice>,
     /// Whether the engine was given the system's bin to delete into.
     has_bin: bool,
     /// FlashFXP "Sounds": where the sound files that are due go.
@@ -453,6 +462,9 @@ impl App {
             log_view: model::LogView::Session,
             connecting: [false; 2],
             background_ran: false,
+            update_means: None,
+            update_check: None,
+            update_notice: None,
             has_bin: false,
             bell: crate::sounds::Bell::default(),
             tray: None,
@@ -1521,6 +1533,164 @@ impl App {
         match spec {
             Ok(spec) => self.connect_pane(pane, Box::new(spec)),
             Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// FlashFXP "Updates": from here on the program can ask whether a
+    /// newer version exists: `fetch` gets the list of releases at `feed`,
+    /// `open` shows a page to the user. Not called, no check is ever made.
+    pub fn use_updates(
+        &mut self,
+        fetch: crate::updates::Fetch,
+        feed: &str,
+        show: crate::updates::ShowPage,
+    ) {
+        self.update_means = Some(crate::updates::Means {
+            fetch,
+            feed: feed.to_owned(),
+            show,
+        });
+    }
+
+    /// Whether a check for updates can be made in this run.
+    #[must_use]
+    pub const fn can_check_for_updates(&self) -> bool {
+        self.update_means.is_some()
+    }
+
+    /// Asks, aside, whether a newer version exists. `asked` says a person
+    /// wants to know now: the answer is then shown whatever it is, while a
+    /// check the program makes by itself speaks up only for a new version.
+    pub fn check_for_updates(&mut self, asked: bool) {
+        let Some(crate::updates::Means { fetch, feed, .. }) = self.update_means.clone() else {
+            return;
+        };
+        if asked {
+            self.update_notice = Some(UpdateNotice::Checking);
+        }
+        if let Some((_, by_hand)) = &mut self.update_check {
+            // One on its way already: its answer will do for both.
+            *by_hand |= asked;
+            return;
+        }
+        let settings = &self.profile.settings.updates;
+        let password = self.profile.secret("updates/web-proxy");
+        let route = crate::updates::route(settings, password.as_deref());
+        let channel = settings.channel;
+        let (verdict, arrives) = std::sync::mpsc::channel();
+        let checking = std::thread::Builder::new()
+            .name("updates".to_owned())
+            .spawn(move || {
+                // Nobody waiting any more is no trouble.
+                let _ = verdict.send(crate::updates::check(fetch, &feed, &route, channel));
+            });
+        if checking.is_ok() {
+            self.update_check = Some((arrives, asked));
+            // Checked, as far as "every N days" goes, whatever comes of it.
+            self.profile.remembered.last_update_check = Some(crate::updates::now());
+            self.profile.save_remembered();
+        } else if asked {
+            self.update_notice = Some(UpdateNotice::Failed(
+                "the check could not be started".to_owned(),
+            ));
+        }
+    }
+
+    /// FlashFXP "Auto check for update every N days", and the verdict of
+    /// a check that has come back.
+    fn follow_updates(&mut self, ctx: &egui::Context) {
+        let settings = &self.profile.settings.updates;
+        let due = self.update_means.is_some()
+            && self.update_check.is_none()
+            && settings.check_automatically
+            && crate::updates::due(
+                self.profile.remembered.last_update_check,
+                crate::updates::now(),
+                settings.check_every_days,
+            );
+        if due {
+            self.check_for_updates(false);
+        }
+        let Some((arrives, asked)) = &self.update_check else {
+            return;
+        };
+        let asked = *asked;
+        let verdict = match arrives.try_recv() {
+            Ok(verdict) => verdict,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // Nothing else would look again when it comes.
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                crate::updates::Verdict::Failed("the check ended without an answer".to_owned())
+            }
+        };
+        self.update_check = None;
+        let notice = match verdict {
+            crate::updates::Verdict::Newer(version) => {
+                Some(UpdateNotice::Newer(version.to_string()))
+            }
+            crate::updates::Verdict::Latest => asked.then_some(UpdateNotice::Latest),
+            crate::updates::Verdict::Failed(reason) => {
+                asked.then_some(UpdateNotice::Failed(reason))
+            }
+        };
+        if notice.is_some() || asked {
+            self.update_notice = notice;
+        }
+    }
+
+    /// The window that says what a check for updates found.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        let Some(notice) = self.update_notice.clone() else {
+            return;
+        };
+        let running = crate::updates::running().to_string();
+        let said = match &notice {
+            UpdateNotice::Checking => self.i18n.t("updates-checking"),
+            UpdateNotice::Newer(version) => self.i18n.t_with(
+                "updates-available",
+                &[
+                    ("version", version.clone().into()),
+                    ("running", running.into()),
+                ],
+            ),
+            UpdateNotice::Latest => self
+                .i18n
+                .t_with("updates-latest", &[("running", running.into())]),
+            UpdateNotice::Failed(reason) => self
+                .i18n
+                .t_with("updates-failed", &[("reason", reason.clone().into())]),
+        };
+        let (mut open, mut close, mut show_page) = (true, false, false);
+        egui::Window::new(self.i18n.t("updates-title"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.label(said);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if matches!(notice, UpdateNotice::Newer(_)) {
+                        show_page = ui.button(self.i18n.t("updates-open")).clicked();
+                    }
+                    close = ui.button(self.i18n.t("action-close")).clicked();
+                });
+            });
+        if show_page {
+            // The page of the project's releases, never an address that
+            // came with the answer.
+            if let Some(means) = &self.update_means
+                && let Err(error) = (means.show)(crate::updates::DOWNLOADS)
+            {
+                self.notice = Some(error);
+            }
+            close = true;
+        }
+        if close || !open {
+            self.update_notice = None;
         }
     }
 
@@ -4294,6 +4464,7 @@ impl App {
         self.schedule_window(ctx);
         self.edit_windows(ctx);
         self.clipboard_window(ctx);
+        self.update_window(ctx);
     }
 
     fn edit_windows(&mut self, ctx: &egui::Context) {
@@ -4663,6 +4834,7 @@ impl App {
     pub fn background(&mut self, ctx: &egui::Context) {
         self.take_events();
         self.follow_clipboard();
+        self.follow_updates(ctx);
         self.follow_tray(ctx);
         self.follow_window(ctx);
         self.read_speed(ctx);
@@ -5297,6 +5469,7 @@ impl App {
         let mut open_space = false;
         let mut open_schedule = false;
         let mut open_edits = false;
+        let mut check_updates = false;
         let mut clipboard_monitor = None;
         let mut language = None;
         let mut theme = None;
@@ -5399,6 +5572,12 @@ impl App {
                 });
             });
             ui.menu_button(t("menu-help"), |ui| {
+                // FlashFXP "Help > Check for Updates": where there is a
+                // way to check.
+                let can_check = self.update_means.is_some();
+                check_updates |= ui
+                    .add_enabled(can_check, egui::Button::new(t("menu-help-updates")))
+                    .clicked();
                 open_about |= ui.button(t("menu-help-about")).clicked();
             });
         });
@@ -5444,6 +5623,9 @@ impl App {
         }
         if open_edits {
             self.edits_open = true;
+        }
+        if check_updates {
+            self.check_for_updates(true);
         }
         if let Some(on) = clipboard_monitor {
             self.set_clipboard_monitor(on);
@@ -5621,6 +5803,19 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+}
+
+/// What the window about updates says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateNotice {
+    /// A check a person asked for is on its way.
+    Checking,
+    /// This version is newer than the one running.
+    Newer(String),
+    /// Nothing newer than the one running.
+    Latest,
+    /// The check could not be made, and why.
+    Failed(String),
 }
 
 /// The file of an address copied, waited for in a pane.
