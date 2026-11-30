@@ -314,7 +314,17 @@ pub async fn run(
             target,
             size,
             ..
-        } => file(item, source, target, *size, ends, shared, report).await,
+        } => {
+            let outcome = file(item, source, target, *size, ends, shared, report).await;
+            if matches!(outcome, Ok(Outcome::Done(_))) {
+                // The folder it went to is not what a pane remembers of it.
+                if let Ok(link) = ends.site(&target.place) {
+                    link.arrived(target.path.as_bytes());
+                }
+                run_after(source, target, shared, report);
+            }
+            outcome
+        }
         Work::Delete {
             at,
             folder,
@@ -331,6 +341,68 @@ pub async fn run(
             .map(|()| Outcome::Done(0)),
     };
     result.unwrap_or_else(Outcome::Failed)
+}
+
+/// FlashFXP `[run]`: starts the program the preferences name after a file
+/// has been transferred, and does not wait for it. `%f` in its arguments
+/// is the file: where it is on this computer if either end is here, its
+/// path on the receiving site otherwise.
+fn run_after(source: &Location, target: &Location, shared: &Shared, report: &Report<'_>) {
+    let transfer = &shared.settings.transfer;
+    let program = transfer.run_after_transfer.trim();
+    if program.is_empty() {
+        return;
+    }
+    let file = match (&source.place, &target.place) {
+        (_, Place::Local) => local_path(&target.path).display().to_string(),
+        (Place::Local, _) => local_path(&source.path).display().to_string(),
+        _ => target.path.lossy(),
+    };
+    let started = std::process::Command::new(program)
+        .args(arguments(&transfer.run_after_transfer_arguments, &file))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match started {
+        // Waited for elsewhere, so that it does not linger once it ends.
+        Ok(mut child) => drop(tokio::task::spawn_blocking(move || child.wait())),
+        Err(error) => report.note(format!("{program} could not be started: {error}")),
+    }
+}
+
+/// Splits the arguments of the program to run: at spaces, except within
+/// double quotes. `%f` becomes the file afterwards, so that a name with
+/// spaces in it stays one argument.
+fn arguments(text: &str, file: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut current = String::new();
+    let (mut quoted, mut started) = (false, false);
+    for character in text.chars() {
+        match character {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            space if space.is_whitespace() && !quoted => {
+                if started {
+                    found.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            other => {
+                current.push(other);
+                started = true;
+            }
+        }
+    }
+    if started {
+        found.push(current);
+    }
+    found
+        .into_iter()
+        .map(|argument| argument.replace("%f", file))
+        .collect()
 }
 
 /// The site whose options govern a transfer: the remote end, and for a
@@ -1717,6 +1789,26 @@ mod tests {
         assert!(
             base.join("Sample/s.mkv").exists(),
             "the sub-folder was left alone"
+        );
+    }
+
+    #[test]
+    fn the_arguments_of_the_program_to_run_split_at_spaces_outside_quotes() {
+        let file = "/home/me/my file.bin";
+        assert_eq!(arguments("%f", file), [file]);
+        assert_eq!(
+            arguments("  --open   \"%f\"  -x ", file),
+            ["--open", file, "-x"]
+        );
+        assert_eq!(
+            arguments("--name=%f \"two words\" \"\"", file),
+            ["--name=/home/me/my file.bin", "two words", ""]
+        );
+        assert!(arguments("   ", file).is_empty());
+        // No shell is involved: what looks like one stays text.
+        assert_eq!(
+            arguments("%f;rm -rf $HOME", "a b"),
+            ["a b;rm", "-rf", "$HOME"]
         );
     }
 }

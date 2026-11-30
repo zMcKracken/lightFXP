@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lightfxp_config::SiteOptions;
 use lightfxp_config::choices::KeepAliveCommand;
@@ -119,6 +119,10 @@ pub struct Link {
     /// Directory listings fetched while working through the queue, so that
     /// a folder is listed once and not for every file in it.
     cache: HashMap<Vec<u8>, Vec<Entry>>,
+    /// FlashFXP "Cache directories": the folders shown in a pane, as they
+    /// were when last listed, so that going back to one does not ask the
+    /// site again.
+    visited: HashMap<Vec<u8>, (Instant, Vec<Entry>)>,
     /// A transfer was started on this connection and not seen through: the
     /// connection has to be settled, or replaced, before it is used again.
     pub unsettled: bool,
@@ -169,6 +173,43 @@ fn shown(path: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(path)
 }
 
+/// FlashFXP "Expire after N Minutes": whether a listing of that age may
+/// still be shown. Zero minutes never expires.
+fn still_good(age: Duration, expiry_minutes: u32) -> bool {
+    expiry_minutes == 0 || age < Duration::from_secs(u64::from(expiry_minutes) * 60)
+}
+
+/// Drops listings until what is left fits in `budget` bytes: those too
+/// large to fit at all, then the oldest.
+fn keep_within(visited: &mut HashMap<Vec<u8>, (Instant, Vec<Entry>)>, budget: usize) {
+    // One that would not fit even alone goes first, rather than pushing
+    // out everything else on its way.
+    visited.retain(|_, (_, kept)| weight(kept) <= budget);
+    while visited
+        .values()
+        .map(|(_, kept)| weight(kept))
+        .sum::<usize>()
+        > budget
+    {
+        let oldest = visited
+            .iter()
+            .min_by_key(|(_, (when, _))| *when)
+            .map(|(path, _)| path.clone());
+        match oldest {
+            Some(path) => visited.remove(&path),
+            None => break,
+        };
+    }
+}
+
+/// Roughly how many bytes a listing takes to keep.
+fn weight(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .map(|entry| entry.name.len() + std::mem::size_of::<Entry>())
+        .sum()
+}
+
 impl Link {
     /// Wraps a logged-in session.
     #[must_use]
@@ -182,6 +223,7 @@ impl Link {
             options,
             zone_minutes: 0,
             cache: HashMap::new(),
+            visited: HashMap::new(),
             unsettled: false,
             broken: false,
             binary_only,
@@ -215,6 +257,40 @@ impl Link {
     /// Remembers that a folder just made is empty.
     pub fn remember_empty(&mut self, directory: &[u8]) {
         self.cache.insert(directory.to_vec(), Vec::new());
+    }
+
+    /// The listing of a folder as it was when last shown, if the site's
+    /// options say to keep such listings and this one is not too old.
+    #[must_use]
+    pub fn visited(&self, directory: &[u8]) -> Option<Vec<Entry>> {
+        if !self.options.cache_directories {
+            return None;
+        }
+        let (when, entries) = self.visited.get(directory)?;
+        still_good(when.elapsed(), self.options.cache_expiry_minutes).then(|| entries.clone())
+    }
+
+    /// Keeps the listing of a folder just shown. `budget` is how many bytes
+    /// of listings may be kept for this site: the oldest go first, and a
+    /// listing larger than the budget is not kept at all.
+    pub fn remember_visit(&mut self, directory: &[u8], entries: &[Entry], budget: usize) {
+        if !self.options.cache_directories {
+            return;
+        }
+        self.visited
+            .insert(directory.to_vec(), (Instant::now(), entries.to_vec()));
+        keep_within(&mut self.visited, budget);
+    }
+
+    /// Forgets how a folder looked: something in it changed.
+    pub fn forget_visit(&mut self, directory: &[u8]) {
+        self.visited.remove(directory);
+    }
+
+    /// A file arrived in a folder of this site: how the folder looked
+    /// before is not how it looks now.
+    pub fn arrived(&mut self, path: &[u8]) {
+        self.forget_visit(parent(path));
     }
 
     /// Notes what an error means for the connection, and passes it on.
@@ -497,6 +573,7 @@ impl Link {
             Remote::Ftp(session) => session.mkdir(path).await.map_err(LinkError::from),
             Remote::Sftp { session, .. } => session.mkdir(path).await.map_err(LinkError::from),
         };
+        self.forget_visit(parent(path));
         made.map_err(|error| self.learn(error))
     }
 
@@ -507,6 +584,8 @@ impl Link {
             Remote::Ftp(session) => session.rmdir(path).await.map_err(LinkError::from),
             Remote::Sftp { session, .. } => session.rmdir(path).await.map_err(LinkError::from),
         };
+        self.forget_visit(path);
+        self.forget_visit(parent(path));
         removed.map_err(|error| self.learn(error))
     }
 
@@ -517,6 +596,8 @@ impl Link {
             Remote::Ftp(session) => session.delete(path).await.map_err(LinkError::from),
             Remote::Sftp { session, .. } => session.delete(path).await.map_err(LinkError::from),
         };
+        self.forget_visit(path);
+        self.forget_visit(parent(path));
         removed.map_err(|error| self.learn(error))
     }
 
@@ -527,6 +608,11 @@ impl Link {
             Remote::Ftp(session) => session.rename(from, to).await.map_err(LinkError::from),
             Remote::Sftp { session, .. } => session.rename(from, to).await.map_err(LinkError::from),
         };
+        // What was under the old name is under the new one now: nothing
+        // remembered about either place holds.
+        self.visited.retain(|kept, _| !kept.starts_with(from));
+        self.forget_visit(parent(from));
+        self.forget_visit(parent(to));
         renamed.map_err(|error| self.learn(error))
     }
 
@@ -692,6 +778,57 @@ pub(crate) async fn enter_sftp(session: &SftpSession, wanted: &[u8]) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remembered_listing_expires_after_the_minutes_of_the_site_or_never() {
+        let minutes = |count: u64| Duration::from_secs(count * 60);
+        assert!(still_good(minutes(29), 30));
+        assert!(!still_good(minutes(30), 30));
+        assert!(!still_good(minutes(600), 30));
+        assert!(still_good(Duration::from_secs(59), 1));
+        // Zero is "never expires".
+        assert!(still_good(minutes(100_000), 0));
+    }
+
+    #[test]
+    fn remembered_listings_stay_within_their_budget_and_the_oldest_go_first() {
+        let listing = |files: usize| -> Vec<Entry> {
+            (0..files)
+                .map(|index| Entry::new(format!("file-{index:04}").into_bytes(), EntryKind::File))
+                .collect()
+        };
+        let one = weight(&listing(10));
+        let start = Instant::now();
+        let mut visited = HashMap::new();
+        for (age, path) in [(3, "/old"), (2, "/middle"), (1, "/new")] {
+            // The larger the offset, the later it was listed.
+            let when = start + Duration::from_secs(10 - age);
+            visited.insert(path.as_bytes().to_vec(), (when, listing(10)));
+        }
+        // Room for all three: nothing goes.
+        keep_within(&mut visited, one * 3);
+        assert_eq!(visited.len(), 3);
+        // Room for two: the oldest goes.
+        keep_within(&mut visited, one * 2);
+        assert!(!visited.contains_key(b"/old".as_slice()));
+        assert_eq!(visited.len(), 2);
+        // Something larger than the whole budget is not kept, and takes
+        // nothing else with it.
+        visited.insert(
+            b"/huge".to_vec(),
+            (start + Duration::from_secs(60), listing(100)),
+        );
+        keep_within(&mut visited, one * 2);
+        assert!(!visited.contains_key(b"/huge".as_slice()));
+        assert_eq!(visited.len(), 2);
+        // No budget at all: nothing is remembered.
+        keep_within(&mut visited, 0);
+        assert!(visited.is_empty());
+        // An empty listing weighs nothing and is always worth keeping.
+        visited.insert(b"/empty".to_vec(), (start, Vec::new()));
+        keep_within(&mut visited, 0);
+        assert_eq!(visited.len(), 1);
+    }
 
     #[test]
     fn the_folder_a_path_is_in() {

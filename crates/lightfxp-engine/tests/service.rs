@@ -975,3 +975,296 @@ async fn folders_are_made_and_entries_renamed_moved_and_deleted_at_once() {
         assert!(path.ends_with("/entered"), "{pane:?}: {path}");
     }
 }
+
+/// An engine with a local pane on `local` and a site pane on the test
+/// server, both listed once.
+async fn two_panes(
+    settings: &Settings,
+    local: &std::path::Path,
+    spec: Box<ConnectionSpec>,
+) -> Engine {
+    let mut engine = service::start(Arc::new(|| {}));
+    engine
+        .requests
+        .send(Request::Configure {
+            settings: Box::new(settings.clone()),
+            autosave: None,
+        })
+        .unwrap();
+    engine
+        .requests
+        .send(Request::OpenLocal {
+            pane: PaneId::Left,
+            path: local.to_owned(),
+        })
+        .unwrap();
+    listing(&mut engine, PaneId::Left).await;
+    engine
+        .requests
+        .send(Request::Connect {
+            pane: PaneId::Right,
+            spec,
+        })
+        .unwrap();
+    listing(&mut engine, PaneId::Right).await;
+    engine
+}
+
+fn go(engine: &Engine, pane: PaneId, path: &str) {
+    engine
+        .requests
+        .send(Request::ChangeDirectory {
+            pane,
+            path: path.as_bytes().to_vec(),
+        })
+        .unwrap();
+}
+
+/// Transfers one file of the left pane to the right one and waits for the
+/// queue to end. Returns the listings of the right pane that arrived
+/// meanwhile, unasked for.
+async fn upload(engine: &mut Engine, name: &str) -> Vec<Vec<String>> {
+    engine
+        .requests
+        .send(Request::Transfer {
+            from: PaneId::Left,
+            names: vec![name.as_bytes().to_vec()],
+        })
+        .unwrap();
+    let mut shown = Vec::new();
+    wait_for(engine, |event| match event {
+        Event::Listing {
+            pane: PaneId::Right,
+            entries,
+            ..
+        } => {
+            shown.push(names(entries));
+            None
+        }
+        Event::QueueFinished { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    shown
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_gone_back_to_is_shown_as_it_was_unless_told_otherwise_or_changed_by_us() {
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("a")).unwrap();
+    std::fs::create_dir(remote.path().join("b")).unwrap();
+    std::fs::write(remote.path().join("a/x.bin"), b"x").unwrap();
+    std::fs::write(local.path().join("up.bin"), b"up").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let settings = settings();
+
+    // FlashFXP "Cache directories", on unless the site says otherwise.
+    let mut engine = two_panes(&settings, local.path(), spec(address)).await;
+    // Someone else adds a file at the top while we look elsewhere.
+    std::fs::write(remote.path().join("theirs.txt"), b"theirs").unwrap();
+    go(&engine, PaneId::Right, "a");
+    assert_eq!(listing(&mut engine, PaneId::Right).await, ["x.bin"]);
+    go(&engine, PaneId::Right, "..");
+    assert_eq!(
+        listing(&mut engine, PaneId::Right).await,
+        ["a", "b"],
+        "gone back to: shown as it was"
+    );
+    // Asking for a fresh listing always asks the site.
+    engine
+        .requests
+        .send(Request::Refresh {
+            pane: PaneId::Right,
+        })
+        .unwrap();
+    assert_eq!(
+        listing(&mut engine, PaneId::Right).await,
+        ["a", "b", "theirs.txt"]
+    );
+
+    // What we change ourselves is never shown as it was. A file moved
+    // from one folder to another: both are listed afresh.
+    go(&engine, PaneId::Right, "b");
+    assert!(listing(&mut engine, PaneId::Right).await.is_empty());
+    go(&engine, PaneId::Right, "/a");
+    assert_eq!(listing(&mut engine, PaneId::Right).await, ["x.bin"]);
+    engine
+        .requests
+        .send(Request::Rename {
+            pane: PaneId::Right,
+            from: b"x.bin".to_vec(),
+            to: b"/b/x.bin".to_vec(),
+        })
+        .unwrap();
+    assert!(listing(&mut engine, PaneId::Right).await.is_empty());
+    go(&engine, PaneId::Right, "/b");
+    assert_eq!(listing(&mut engine, PaneId::Right).await, ["x.bin"]);
+
+    // A file uploaded into the folder a pane shows: the pane is listed
+    // again when the queue ends, not before.
+    go(&engine, PaneId::Right, "/a");
+    assert!(listing(&mut engine, PaneId::Right).await.is_empty());
+    let unasked = upload(&mut engine, "up.bin").await;
+    assert!(unasked.is_empty(), "{unasked:?}");
+    assert_eq!(listing(&mut engine, PaneId::Right).await, ["up.bin"]);
+
+    // FlashFXP "Folder Cache: Refresh on file transfer": the pane that
+    // shows the folder lists it again as soon as the file is there.
+    let mut eager = spec(address);
+    eager.options.cache_refresh_on_transfer = true;
+    let mut engine = two_panes(&settings, local.path(), eager).await;
+    go(&engine, PaneId::Right, "b");
+    assert_eq!(listing(&mut engine, PaneId::Right).await, ["x.bin"]);
+    let unasked = upload(&mut engine, "up.bin").await;
+    assert_eq!(unasked, [["up.bin", "x.bin"]]);
+
+    // With the cache off every visit asks the site.
+    let mut uncached = spec(address);
+    uncached.options.cache_directories = false;
+    let mut engine = two_panes(&settings, local.path(), uncached).await;
+    std::fs::write(remote.path().join("later.txt"), b"later").unwrap();
+    go(&engine, PaneId::Right, "a");
+    listing(&mut engine, PaneId::Right).await;
+    go(&engine, PaneId::Right, "..");
+    assert_eq!(
+        listing(&mut engine, PaneId::Right).await,
+        ["a", "b", "later.txt", "theirs.txt"]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_left_empty_by_uploads_given_up_on_is_removed_if_the_preferences_say_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for remove in [false, true] {
+        let local = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("one.bin"), b"one").unwrap();
+        std::fs::write(local.path().join("two.bin"), b"two").unwrap();
+        // A folder nothing can be written into: every upload is refused.
+        let sealed = remote.path().join("sealed");
+        std::fs::create_dir(&sealed).unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let address = start_server(remote.path().to_owned()).await;
+        let mut settings = settings();
+        settings.transfer.remove_empty_folder_on_failure = remove;
+        settings.transfer.retry_uploads = 0;
+
+        let mut engine = two_panes(&settings, local.path(), spec(address)).await;
+        go(&engine, PaneId::Right, "sealed");
+        listing(&mut engine, PaneId::Right).await;
+        engine
+            .requests
+            .send(Request::Transfer {
+                from: PaneId::Left,
+                names: vec![b"one.bin".to_vec(), b"two.bin".to_vec()],
+            })
+            .unwrap();
+        let mut removals = 0;
+        let mut still_there_after_the_first = None;
+        let mut failures = 0;
+        wait_for(&mut engine, |event| match event {
+            Event::ItemState {
+                state: ItemState::Failed(_),
+                ..
+            } => {
+                failures += 1;
+                if failures == 1 {
+                    // The second file is still to be tried: not yet.
+                    still_there_after_the_first = Some(sealed.exists());
+                }
+                None
+            }
+            Event::Log { text, .. } if text.contains("nothing was uploaded into it") => {
+                removals += 1;
+                None
+            }
+            Event::QueueFinished { failed, .. } => {
+                assert_eq!(*failed, 2);
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        assert_eq!(still_there_after_the_first, Some(true));
+        // The removal follows the last failure: give it a moment.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sealed.exists(), !remove, "remove = {remove}");
+        if sealed.exists() {
+            std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ = removals;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_program_of_the_preferences_is_started_after_each_file_with_the_file_as_argument() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("my file.bin"), b"content").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    // A program that writes down what it was started with.
+    let seen = tools.path().join("seen.txt");
+    let program = tools.path().join("note.sh");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", seen.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut settings = settings();
+    settings.transfer.run_after_transfer = program.display().to_string();
+    settings.transfer.run_after_transfer_arguments = "--file %f \"two words\"".to_owned();
+    let mut engine = two_panes(&settings, local.path(), spec(address)).await;
+    upload(&mut engine, "my file.bin").await;
+    let told = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match std::fs::read_to_string(&seen) {
+                Ok(text) if text.lines().count() == 3 => return text,
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .await
+    .expect("the program ran");
+    // The file as it is on this computer, in one argument despite the space.
+    let file = local.path().join("my file.bin").display().to_string();
+    assert_eq!(
+        told.lines().collect::<Vec<_>>(),
+        ["--file", file.as_str(), "two words"]
+    );
+
+    // A program that is not there is said, and the transfer is still done.
+    std::fs::remove_file(remote.path().join("my file.bin")).unwrap();
+    settings.transfer.run_after_transfer = tools.path().join("missing").display().to_string();
+    let mut engine = two_panes(&settings, local.path(), spec(address)).await;
+    engine
+        .requests
+        .send(Request::Transfer {
+            from: PaneId::Left,
+            names: vec![b"my file.bin".to_vec()],
+        })
+        .unwrap();
+    let mut said = false;
+    wait_for(&mut engine, |event| match event {
+        Event::Log { text, .. } if text.contains("could not be started") => {
+            said = true;
+            None
+        }
+        Event::QueueFinished { done, failed, .. } => {
+            assert_eq!((*done, *failed), (1, 0));
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(said);
+    assert!(remote.path().join("my file.bin").exists());
+}

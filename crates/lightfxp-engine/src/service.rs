@@ -517,6 +517,8 @@ pub fn start(wake: Wake) -> Engine {
         },
         backlog: VecDeque::new(),
         deferred: Vec::new(),
+        given_up_upload: None,
+        arrived: None,
         queue: Queue::new(),
         settings: Arc::new(Settings::new()),
         mode: TransferMode::Auto,
@@ -683,6 +685,9 @@ enum View {
 #[derive(Default)]
 struct Slot {
     view: View,
+    /// The folder was just entered, not asked to be listed afresh: what
+    /// is remembered about it will do. Taken back at the next listing.
+    may_use_cache: bool,
     /// The connection. Absent while lent to the item being worked on, and
     /// after it was lost.
     link: Option<Link>,
@@ -729,6 +734,12 @@ struct Service {
     backlog: VecDeque<Request>,
     /// Requests that have to wait for the item being worked on to end.
     deferred: Vec<Request>,
+    /// Where the upload just given up on was going, when the preferences
+    /// say to remove the folder if that left it empty.
+    given_up_upload: Option<Location>,
+    /// Where the file just transferred went, when that is a site: a pane
+    /// that shows the folder may want to show the file at once.
+    arrived: Option<Location>,
     queue: Queue,
     settings: Arc<Settings>,
     mode: TransferMode,
@@ -780,7 +791,15 @@ impl Service {
                 continue;
             }
             tokio::select! {
-                end = Self::job_end(&mut self.job) => self.job_ended(end),
+                end = Self::job_end(&mut self.job) => {
+                    self.job_ended(end);
+                    if let Some(target) = self.given_up_upload.take() {
+                        self.remove_folder_left_empty(&target).await;
+                    }
+                    if let Some(target) = self.arrived.take() {
+                        self.show_arrival(&target, &mut requests).await;
+                    }
+                }
                 request = requests.recv() => match request {
                     Some(request) => self.handle(request, &mut requests).await,
                     None => return,
@@ -1658,7 +1677,10 @@ impl Service {
             _ => return,
         };
         match outcome {
-            Ok(()) => self.refresh(pane, requests).await,
+            Ok(()) => {
+                self.slot(pane).may_use_cache = true;
+                self.refresh(pane, requests).await;
+            }
             Err(message) => self.fail(Some(pane), message),
         }
     }
@@ -1667,7 +1689,10 @@ impl Service {
         if self.shows_site(pane) && !self.ensure_link(pane, requests).await {
             return;
         }
+        // `file_mem_cache`: megabytes of listings kept for a site.
+        let budget = (self.settings.connection.listing_cache_megabytes as usize) << 20;
         let slot = self.slot(pane);
+        let from_cache = std::mem::take(&mut slot.may_use_cache);
         let listed = match (&mut slot.view, &mut slot.link) {
             (View::Local { path, entries }, _) => match list_local(path) {
                 Ok(found) => {
@@ -1678,8 +1703,16 @@ impl Service {
             },
             (View::Remote { path, entries, .. }, Some(link)) => {
                 slot.used = Some(Instant::now());
-                match link.list_shown(path).await {
+                // FlashFXP "Cache directories": a folder gone back to is
+                // shown as it was. Asking for a refresh always asks the site.
+                let remembered = if from_cache { link.visited(path) } else { None };
+                let listed = match remembered {
+                    Some(listed) => Ok(listed),
+                    None => link.list_shown(path).await,
+                };
+                match listed {
                     Ok(listed) => {
+                        link.remember_visit(path, &listed, budget);
                         entries.clone_from(&listed);
                         Ok((path.clone(), listed))
                     }
@@ -2168,6 +2201,69 @@ impl Service {
         }
     }
 
+    /// FlashFXP "Folder Cache: Refresh on file transfer": a pane that shows
+    /// the folder a file just arrived in lists it again at once, if the
+    /// site's options say so. Otherwise the pane changes when it is next
+    /// refreshed, which the end of the queue does.
+    async fn show_arrival(&mut self, target: &Location, requests: &mut UnboundedReceiver<Request>) {
+        let folder = runner::parent_of(&target.path);
+        let shown = PaneId::BOTH.into_iter().find(|pane| {
+            self.slots.get(pane.index()).is_some_and(|slot| {
+                let there = matches!(&slot.view, View::Remote { key, path, .. }
+                    if Some(key.as_str()) == target.place.key() && path == folder.as_bytes());
+                let wanted = slot
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| link.options.cache_refresh_on_transfer && !link.broken);
+                there && wanted
+            })
+        });
+        if let Some(pane) = shown {
+            self.refresh(pane, requests).await;
+        }
+    }
+
+    /// FlashFXP "Remove empty folder on upload failure": the folder an
+    /// upload that was given up on was going to is removed if nothing is in
+    /// it. Not while other items of the queue are still going there, and
+    /// never the top of the site.
+    async fn remove_folder_left_empty(&mut self, target: &Location) {
+        let folder = runner::parent_of(&target.path);
+        if folder.as_bytes().len() <= 1 {
+            return;
+        }
+        let awaited = self.queue.items().iter().any(|item| {
+            matches!(item.state, State::Waiting | State::Active)
+                && matches!(&item.work, Work::Transfer { target: other, .. }
+                    if other.place.same_as(&target.place)
+                        && other.path.as_bytes().starts_with(folder.as_bytes()))
+        });
+        if awaited {
+            return;
+        }
+        let key = target.place.key().map(str::to_owned);
+        let events = self.events.clone();
+        let link = self
+            .slots
+            .iter_mut()
+            .filter_map(|slot| slot.link.as_mut())
+            .find(|link| Some(link.key.as_str()) == key.as_deref() && !link.broken);
+        let Some(link) = link else {
+            return;
+        };
+        link.forget(folder.as_bytes());
+        let empty =
+            matches!(link.listing(folder.as_bytes()).await, Ok(entries) if entries.is_empty());
+        if empty && link.rmdir(folder.as_bytes()).await.is_ok() {
+            link.forget(folder.as_bytes());
+            events.log(
+                None,
+                LogKind::Note,
+                format!("{folder}: removed, nothing was uploaded into it"),
+            );
+        }
+    }
+
     /// Removes from the queue what a site said it already has: the other
     /// files of the same folder named in its refusal.
     fn drop_dupes(&mut self, id: u64, item: Option<&Item>, dupes: &[String]) {
@@ -2263,6 +2359,15 @@ impl Service {
                     id,
                     state: ItemState::Done,
                 });
+                if let Some(Work::Transfer {
+                    folder: false,
+                    target,
+                    ..
+                }) = item.as_ref().map(|item| &item.work)
+                    && matches!(target.place, Place::Site { .. })
+                {
+                    self.arrived = Some(target.clone());
+                }
             }
             Some(Outcome::Skipped(skipped)) => {
                 self.queue.finish(id);
@@ -2320,6 +2425,17 @@ impl Service {
                     }
                 } else {
                     self.give_up(id, &format!("{label}: {}", failure.reason));
+                    // FlashFXP "Remove empty folder on upload failure".
+                    if self.settings.transfer.remove_empty_folder_on_failure
+                        && let Some(Work::Transfer {
+                            folder: false,
+                            target,
+                            ..
+                        }) = item.as_ref().map(|item| &item.work)
+                        && matches!(target.place, Place::Site { .. })
+                    {
+                        self.given_up_upload = Some(target.clone());
+                    }
                 }
             }
         }

@@ -57,7 +57,7 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **100 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **93 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
@@ -68,13 +68,13 @@ Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salva
 | `Updates` | 7 di 7 | `check_automatically`, `check_every_days`, `channel`, `web_proxy`, `web_proxy_address`, `web_proxy_port`, `web_proxy_user` |
 | `Sounds` | 10 di 14 | `connection_lost`, `queue_complete`, `file_exists`, `keep_alive_sent`, `transfer_error`, `schedule_start`, `schedule_end`, `search_completed`, `space_calculated`, `edit_uploaded` |
 | `ViewEdit` | 8 di 8 | `viewer`, `editor`, `on_save`, `show_active_edits`, `remember_history`, `history_includes_uploads`, `backup_before_upload`, `temporary_folder` |
-| `Connection` | 3 di 8 | `quality_of_service`, `listing_cache_megabytes`, `nat_workaround` |
-| `Transfer` | 9 di 25 | `confirm_completion_action`, `remove_empty_folder_on_failure`, `close_unused_connections`, `disk_buffer_kilobytes`, `measure_local_folders`, `run_after_transfer`, `run_after_transfer_arguments`, `caption_transfer`, `caption_site_to_site` |
+| `Connection` | 2 di 8 | `quality_of_service`, `nat_workaround` |
+| `Transfer` | 6 di 25 | `confirm_completion_action`, `close_unused_connections`, `disk_buffer_kilobytes`, `measure_local_folders`, `caption_transfer`, `caption_site_to_site` |
 | `Interface` | 10 di 18 | `panes`, `queue_and_status`, `folder_tree`, `queue_position`, `graph_position`, `list_style`, `break_menu_at`, `show_left_tree`, `show_right_tree`, `show_graph` |
 | `Colours` | 4 di 16 | `log_queue_completed`, `log_url`, `progress_existing`, `progress_blend` |
 | `FileBrowser` | 8 di 16 | `autosize_file_columns`, `autosize_queue_columns`, `full_row_select`, `grid_lines`, `tree_auto_expand`, `tree_double_click`, `folders_in_selection_size`, `delete_to_bin` |
 | `Fonts` | 4 di 5 | `application`, `file_list`, `status`, `graph` |
 | `Graph` | 12 di 13 | `clear_on_connect`, `monitor`, `scale`, `no_hint`, `grid`, `maximum_kbps`, `colour_transfer`, `colour_text`, `colour_grid`, `colour_border`, `colour_graph_background`, `colour_background` |
-| `SiteOptions` | 10 di 61 | `cache_directories`, `cache_refresh_on_transfer`, `cache_expiry_minutes`, `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `sftp_version` |
+| `SiteOptions` | 7 di 61 | `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `sftp_version` |
 
 Come leggerlo: molte sono aspetti dell'interfaccia (colori, caratteri, grafico, albero delle cartelle, barra di sistema), altre sono intere funzioni ancora da scrivere (suoni, visualizza e modifica, aggiornamenti, monitor degli appunti, cache delle cartelle, trasferimenti simultanei, `CCC`, NOOP durante il trasferimento, programma da eseguire dopo un trasferimento). `sftp_version` e `tls_compression` non avranno effetto per scelta (vedi T11 e la fase 8).
