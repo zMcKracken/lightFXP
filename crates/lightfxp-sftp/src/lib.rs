@@ -161,6 +161,10 @@ pub enum SftpError {
     /// The proxy did not give us the connection.
     #[error(transparent)]
     Proxy(#[from] ProxyError),
+    /// What the data was being read from, or written to, on this side
+    /// failed: a file of this computer, usually.
+    #[error("{0}")]
+    Local(std::io::Error),
 }
 
 impl SftpError {
@@ -168,6 +172,13 @@ impl SftpError {
     /// opposed to the site's considered answer.
     #[must_use]
     pub const fn is_transient(&self) -> bool {
+        matches!(self, Self::Io(_) | Self::Timeout { .. } | Self::Ssh(_))
+    }
+
+    /// Whether the connection is of no use after this: the network failed,
+    /// as opposed to the site saying no.
+    #[must_use]
+    pub const fn breaks_connection(&self) -> bool {
         matches!(self, Self::Io(_) | Self::Timeout { .. } | Self::Ssh(_))
     }
 }
@@ -249,6 +260,7 @@ pub struct SftpSession {
     sftp: Subsystem,
     home: Vec<u8>,
     host_key: (String, String),
+    peer: Option<IpAddr>,
     options: SftpOptions,
 }
 
@@ -256,8 +268,33 @@ fn ssh(error: impl std::fmt::Display) -> SftpError {
     SftpError::Ssh(error.to_string())
 }
 
-fn refused(what: &str, path: &[u8], error: impl std::fmt::Display) -> SftpError {
-    SftpError::Refused(format!("{what} {}: {error}", String::from_utf8_lossy(path)))
+/// What an answer other than "done" means: the site's refusal, or a
+/// connection that no longer works.
+fn refused(what: &str, path: &[u8], error: russh_sftp::client::error::Error) -> SftpError {
+    let path = String::from_utf8_lossy(path);
+    match error {
+        russh_sftp::client::error::Error::Status(status) => {
+            let said = if status.error_message.trim().is_empty() {
+                status.status_code.to_string()
+            } else {
+                status.error_message
+            };
+            SftpError::Refused(format!("{what} {path}: {said}"))
+        }
+        other => SftpError::Ssh(format!("{what} {path}: {other}")),
+    }
+}
+
+/// The same for an error met in the middle of a file.
+fn remote_io(what: &str, path: &[u8], error: std::io::Error) -> SftpError {
+    let inner = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<russh_sftp::client::error::Error>())
+        .cloned();
+    match inner {
+        Some(inner) => refused(what, path, inner),
+        None => SftpError::Io(error),
+    }
 }
 
 /// Whether a name means "no protection at all": never offered, whatever
@@ -386,6 +423,12 @@ impl SftpSession {
             }
         };
         stream.set_nodelay(true)?;
+        // Through a proxy the site's own address is known only when it was
+        // given as one.
+        let peer = match &options.proxy {
+            Some(_) => host.parse().ok(),
+            None => stream.peer_addr().ok().map(|address| address.ip()),
+        };
 
         let presented = Arc::new(Mutex::new(None));
         let verifier = Verifier {
@@ -444,6 +487,8 @@ impl SftpSession {
                 })?;
         }
         let sftp = Subsystem::new(channel.into_stream()).await.map_err(ssh)?;
+        // How long one answer may take: the same patience as for data.
+        sftp.set_timeout(options.idle_timeout.as_secs().max(1));
         let home = sftp.canonicalize(".").await.map_or_else(
             |_| b"/".to_vec(),
             russh_sftp::protocol::SftpString::into_bytes,
@@ -453,6 +498,7 @@ impl SftpSession {
             sftp,
             home,
             host_key,
+            peer,
             options,
         })
     }
@@ -467,6 +513,13 @@ impl SftpSession {
     #[must_use]
     pub fn host_key(&self) -> (&str, &str) {
         (&self.host_key.0, &self.host_key.1)
+    }
+
+    /// The site's address, when known: through a proxy it is known only if
+    /// the site was given by address.
+    #[must_use]
+    pub const fn peer(&self) -> Option<IpAddr> {
+        self.peer
     }
 
     /// Whether the connection is still up.
@@ -537,9 +590,17 @@ impl SftpSession {
             .await
             .map_err(|error| refused("cannot open", path, error))?;
         if offset > 0 {
-            file.seek(std::io::SeekFrom::Start(offset)).await?;
+            file.seek(std::io::SeekFrom::Start(offset))
+                .await
+                .map_err(|error| remote_io("cannot read", path, error))?;
         }
-        copy(&mut file, sink, self.options.idle_timeout).await
+        copy(&mut file, sink, self.options.idle_timeout)
+            .await
+            .map_err(|failure| match failure {
+                CopyError::Stalled => stalled(self.options.idle_timeout),
+                CopyError::Reading(error) => remote_io("cannot read", path, error),
+                CopyError::Writing(error) => SftpError::Local(error),
+            })
     }
 
     /// Uploads `source` to a file, starting at `offset`: zero replaces the
@@ -560,11 +621,21 @@ impl SftpSession {
             .await
             .map_err(|error| refused("cannot write", path, error))?;
         if offset > 0 {
-            file.seek(std::io::SeekFrom::Start(offset)).await?;
+            file.seek(std::io::SeekFrom::Start(offset))
+                .await
+                .map_err(|error| remote_io("cannot write", path, error))?;
         }
-        let sent = copy(source, &mut file, self.options.idle_timeout).await?;
+        let sent = copy(source, &mut file, self.options.idle_timeout)
+            .await
+            .map_err(|failure| match failure {
+                CopyError::Stalled => stalled(self.options.idle_timeout),
+                CopyError::Reading(error) => SftpError::Local(error),
+                CopyError::Writing(error) => remote_io("cannot write", path, error),
+            })?;
         // Closing is what tells us whether the last writes arrived.
-        file.shutdown().await?;
+        file.shutdown()
+            .await
+            .map_err(|error| remote_io("cannot write", path, error))?;
         Ok(sent)
     }
 
@@ -623,15 +694,22 @@ impl SftpSession {
     pub async fn execute(&self, command: &str) -> Result<(String, Option<u32>), SftpError> {
         let mut channel = self.handle.channel_open_session().await.map_err(ssh)?;
         channel.exec(true, command).await.map_err(ssh)?;
+        // Nothing will be typed at the command: one that reads its input,
+        // as the SFTP server of a site that allows nothing else does, ends
+        // at once instead of waiting for ever.
+        channel.eof().await.map_err(ssh)?;
         let mut output = Vec::new();
         let mut status = None;
         let limit = self.options.idle_timeout;
         loop {
+            // A command that goes quiet is the command's doing: the
+            // connection is as good as before.
             let message = tokio::time::timeout(limit, channel.wait())
                 .await
-                .map_err(|_| SftpError::Timeout {
-                    doing: "waiting for the command",
-                    after: limit,
+                .map_err(|_| {
+                    SftpError::Refused(format!(
+                        "{command}: nothing was heard from the command for {limit:?}"
+                    ))
                 })?;
             match message {
                 Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
@@ -639,6 +717,11 @@ impl SftpSession {
                     output.extend_from_slice(&data);
                 }
                 Some(russh::ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
+                Some(russh::ChannelMsg::Failure) => {
+                    return Err(SftpError::Refused(format!(
+                        "{command}: the site does not run commands"
+                    )));
+                }
                 Some(_) => {}
                 None => break,
             }
@@ -894,31 +977,44 @@ fn entry(name: Vec<u8>, file_type: FileType, attributes: &FileAttributes) -> Ent
     entry
 }
 
+fn stalled(after: Duration) -> SftpError {
+    SftpError::Timeout {
+        doing: "transferring data",
+        after,
+    }
+}
+
+/// Which side of a copy failed.
+enum CopyError {
+    Stalled,
+    Reading(std::io::Error),
+    Writing(std::io::Error),
+}
+
 async fn copy(
     from: &mut (impl AsyncRead + Unpin),
     to: &mut (impl AsyncWrite + Unpin),
     idle: Duration,
-) -> Result<u64, SftpError> {
-    let stalled = || SftpError::Timeout {
-        doing: "transferring data",
-        after: idle,
-    };
+) -> Result<u64, CopyError> {
     let mut buffer = vec![0u8; 128 * 1024];
     let mut total = 0u64;
     loop {
         let read = tokio::time::timeout(idle, from.read(&mut buffer))
             .await
-            .map_err(|_| stalled())??;
+            .map_err(|_| CopyError::Stalled)?
+            .map_err(CopyError::Reading)?;
         if read == 0 {
             tokio::time::timeout(idle, to.flush())
                 .await
-                .map_err(|_| stalled())??;
+                .map_err(|_| CopyError::Stalled)?
+                .map_err(CopyError::Writing)?;
             return Ok(total);
         }
         let chunk = buffer.get(..read).unwrap_or(&[]);
         tokio::time::timeout(idle, to.write_all(chunk))
             .await
-            .map_err(|_| stalled())??;
+            .map_err(|_| CopyError::Stalled)?
+            .map_err(CopyError::Writing)?;
         total += read as u64;
     }
 }

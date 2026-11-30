@@ -147,6 +147,14 @@ enum QueueAction {
         /// What to do about a file that exists when the rules say to ask.
         #[arg(long, value_enum, default_value = "skip")]
         when_asked: WhenAsked,
+        /// An SSH host key to accept, as "ALGORITHM FINGERPRINT" (what a
+        /// refused connection prints). May be repeated.
+        #[arg(long = "host-key", value_name = "KEY")]
+        host_keys: Vec<String>,
+        /// A private key file to log in to SFTP sites with. Its passphrase,
+        /// if it has one, is read from the variable `LIGHTFXP_KEY_PASSPHRASE`.
+        #[arg(long, value_name = "FILE")]
+        key: Option<PathBuf>,
     },
 }
 
@@ -242,6 +250,8 @@ async fn run(arguments: &Arguments) -> Result<(), String> {
                     sites,
                     data_folder,
                     when_asked,
+                    host_keys,
+                    key,
                 },
         } => {
             queue::run(queue::Options {
@@ -256,6 +266,8 @@ async fn run(arguments: &Arguments) -> Result<(), String> {
                 },
                 verbose: arguments.verbose,
                 trust: &policy,
+                host_keys,
+                key: key.as_deref(),
             })
             .await
         }
@@ -293,6 +305,12 @@ async fn open(arguments: &Arguments, policy: &TrustPolicy, site: &Site) -> Resul
         Scheme::Plain => Security::None,
         Scheme::ExplicitTls => secure(Some(AuthMechanism::Tls))?,
         Scheme::ImplicitTls => secure(None)?,
+        Scheme::Sftp => {
+            return Err(
+                "this command speaks FTP only: an SFTP site is used through `lightfxp queue run`"
+                    .to_owned(),
+            );
+        }
     };
     let options = SessionOptions {
         list_method: match arguments.list {

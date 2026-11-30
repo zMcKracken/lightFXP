@@ -6,6 +6,7 @@
 //! ftp://user:password@host:port/path      no encryption
 //! ftpes://user@host/path                  explicit TLS (AUTH TLS)
 //! ftps://user@host:990/path               implicit TLS
+//! sftp://user@host/path                   SFTP over SSH
 //! ```
 
 use std::fmt;
@@ -19,6 +20,8 @@ pub enum Scheme {
     ExplicitTls,
     /// `ftps://`: implicit TLS.
     ImplicitTls,
+    /// `sftp://`: SFTP over SSH.
+    Sftp,
 }
 
 impl Scheme {
@@ -28,6 +31,7 @@ impl Scheme {
         match self {
             Self::Plain | Self::ExplicitTls => 21,
             Self::ImplicitTls => 990,
+            Self::Sftp => 22,
         }
     }
 }
@@ -68,7 +72,7 @@ impl fmt::Debug for Site {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SiteError {
     /// The scheme is missing or unknown.
-    #[error("the address must start with ftp://, ftpes:// or ftps://")]
+    #[error("the address must start with ftp://, ftpes://, ftps:// or sftp://")]
     Scheme,
     /// There is no host.
     #[error("the address has no host name")]
@@ -87,6 +91,7 @@ impl Site {
         let (scheme, rest) = [
             ("ftpes://", Scheme::ExplicitTls),
             ("ftps://", Scheme::ImplicitTls),
+            ("sftp://", Scheme::Sftp),
             ("ftp://", Scheme::Plain),
         ]
         .into_iter()
@@ -139,6 +144,7 @@ impl Site {
             Scheme::Plain => "ftp",
             Scheme::ExplicitTls => "ftpes",
             Scheme::ImplicitTls => "ftps",
+            Scheme::Sftp => "sftp",
         };
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)
@@ -262,6 +268,23 @@ mod tests {
             Site::parse("ftp://user@example.org").unwrap().password,
             None
         );
+    }
+
+    #[test]
+    fn sftp_addresses() {
+        let site = Site::parse("sftp://me:secret@ssh.example.org/home/me/").unwrap();
+        assert_eq!(site.scheme, Scheme::Sftp);
+        assert_eq!((site.host.as_str(), site.port), ("ssh.example.org", 22));
+        assert_eq!(site.password.as_deref(), Some("secret"));
+        assert_eq!(
+            site.without_password(),
+            "sftp://me@ssh.example.org/home/me/"
+        );
+        assert_eq!(
+            Site::parse("SFTP://me@ssh.example.org:2222").unwrap().port,
+            2222
+        );
+        assert_eq!(Scheme::Sftp.default_port(), 22);
     }
 
     #[test]

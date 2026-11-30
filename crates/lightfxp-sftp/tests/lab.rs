@@ -927,6 +927,29 @@ async fn a_shell_command_gives_its_output_and_its_exit_status() {
 
 #[tokio::test]
 #[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_command_on_a_site_that_allows_only_sftp_ends_at_once_and_harms_nothing() {
+    // This user is given the SFTP server whatever is asked for.
+    let session = connect().await;
+    let started = std::time::Instant::now();
+    let outcome = session.execute("echo never-printed").await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "no waiting for a command that will never speak: {:?}",
+        started.elapsed()
+    );
+    match outcome {
+        Ok((output, _)) => assert!(!output.contains("never-printed"), "{output}"),
+        Err(error) => assert!(!error.breaks_connection(), "{error}"),
+    }
+    assert!(
+        session.list(b"/upload").await.is_ok(),
+        "still an SFTP session"
+    );
+    session.quit().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
 async fn a_custom_sftp_server_is_started_in_place_of_the_subsystem() {
     let shell = Login::Password("shell".to_owned());
     let options = SftpOptions {

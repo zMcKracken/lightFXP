@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, Align, Layout, RichText};
-use lightfxp_config::choices::{FileAction, LoginType, OnComplete, ProxyChoice};
+use lightfxp_config::choices::{ConnectionType, FileAction, LoginType, OnComplete, ProxyChoice};
 use lightfxp_config::{Site, SiteEntry};
 use lightfxp_engine::service::{
     Event, ItemState, LogKind as EngineLogKind, PaneId, PaneSecurity, Request, TransferKind,
@@ -37,6 +37,17 @@ struct CertificatePrompt {
     host: String,
     fingerprint: Fingerprint,
     reason: String,
+}
+
+/// An SSH host key the user is being told about.
+struct HostKeyPrompt {
+    pane: PaneId,
+    spec: Box<ConnectionSpec>,
+    host: String,
+    algorithm: String,
+    fingerprint: String,
+    /// Another key was accepted for the site before: not a question.
+    changed: bool,
 }
 
 /// The master password being asked for, to unlock the vault or create it.
@@ -113,6 +124,7 @@ pub struct App {
     /// Certificates the user approved during this run.
     trusted: Vec<Fingerprint>,
     certificate: Option<CertificatePrompt>,
+    host_key: Option<HostKeyPrompt>,
     vault_prompt: Option<VaultPrompt>,
     password_prompt: Option<PasswordPrompt>,
     ask: Option<AskPrompt>,
@@ -147,6 +159,7 @@ impl App {
             live: None,
             trusted: Vec::new(),
             certificate: None,
+            host_key: None,
             vault_prompt: None,
             password_prompt: None,
             ask: None,
@@ -313,6 +326,23 @@ impl App {
                     host,
                     fingerprint,
                     reason,
+                });
+            }
+            Event::HostKeyRefused {
+                pane,
+                spec,
+                host,
+                algorithm,
+                fingerprint,
+                changed,
+            } => {
+                self.host_key = Some(HostKeyPrompt {
+                    pane,
+                    spec,
+                    host,
+                    algorithm,
+                    fingerprint,
+                    changed,
                 });
             }
             Event::QueueAdded { at, items } => {
@@ -492,7 +522,11 @@ impl App {
             return;
         };
         self.notice = None;
-        let needs_password = entry.login != LoginType::Anonymous;
+        // Over SSH a key, or the agent, is enough: a stored password is
+        // used to fall back on, and none is asked for.
+        let key_based = entry.connection == ConnectionType::Sftp
+            && matches!(entry.login, LoginType::Key | LoginType::Agent);
+        let needs_password = entry.login != LoginType::Anonymous && !key_based;
         let password = self.session_passwords.get(id).cloned().or_else(|| {
             self.profile
                 .password_of(&entry)
@@ -540,6 +574,9 @@ impl App {
         if credentials.proxy_password.is_none() {
             credentials.proxy_password = self.proxy_password(&entry.proxy);
         }
+        if entry.login == LoginType::Key && credentials.private_key.is_none() {
+            credentials.private_key = self.private_key_of(entry);
+        }
         let options = self
             .profile
             .book
@@ -568,6 +605,15 @@ impl App {
             Err(SpecError::NoPassword | SpecError::NoUser) => self.ask_password(pane, entry),
             Err(error) => self.notice = Some(error.to_string()),
         }
+    }
+
+    /// The private key a site logs in with: from the vault, where the key
+    /// manager keeps them by name, or from the file the site names.
+    fn private_key_of(&self, entry: &SiteEntry) -> Option<String> {
+        entry
+            .private_key_secret()
+            .and_then(|name| self.profile.secret(&name))
+            .or_else(|| std::fs::read_to_string(entry.private_key.trim()).ok())
     }
 
     /// Answers the question about a site's password: `None` gives up.
@@ -889,6 +935,7 @@ impl App {
             }
         }
         self.certificate_window(&ctx);
+        self.host_key_window(&ctx);
         self.vault_window(&ctx);
         self.password_window(&ctx);
         self.ask_window(&ctx);
@@ -1092,6 +1139,104 @@ impl App {
         if let Some(trust) = decision {
             self.answer_certificate(trust);
         }
+    }
+
+    /// Asks whether to trust an SSH host key never seen before; says, and
+    /// only says, when a site's key is not the one accepted before.
+    fn host_key_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &self.host_key else {
+            return;
+        };
+        let palette = self.theme.palette();
+        let host = [("host", prompt.host.clone().into())];
+        let (title, text) = if prompt.changed {
+            ("hostkey-changed-title", "hostkey-changed-text")
+        } else {
+            ("hostkey-title", "hostkey-question")
+        };
+        let mut decision = None;
+        egui::Window::new(self.i18n.t(title))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.horizontal_wrapped(|ui| {
+                    icons::show(ui, Icon::Warning, palette.insecure);
+                    ui.label(self.i18n.t_with(text, &host));
+                });
+                ui.add_space(6.0);
+                ui.label(self.i18n.t("certificate-fingerprint"));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{} {}", prompt.algorithm, prompt.fingerprint))
+                            .monospace(),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // A changed key is not something to click through.
+                    if prompt.changed {
+                        if ui.button(self.i18n.t("action-close")).clicked() {
+                            decision = Some(false);
+                        }
+                        return;
+                    }
+                    if ui.button(self.i18n.t("certificate-trust")).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(self.i18n.t("action-cancel")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+
+        if let Some(trust) = decision {
+            self.answer_host_key(trust);
+        }
+    }
+
+    /// The host key the user is being told about, if any: the key as
+    /// `algorithm fingerprint`, and whether it replaces one accepted before.
+    #[must_use]
+    pub fn pending_host_key(&self) -> Option<(String, bool)> {
+        self.host_key.as_ref().map(|prompt| {
+            (
+                format!("{} {}", prompt.algorithm, prompt.fingerprint),
+                prompt.changed,
+            )
+        })
+    }
+
+    /// Answers the host key question: trusting a key never seen before
+    /// keeps it with the site and connects again. A key that replaces one
+    /// accepted before is never trusted from here, whatever the answer.
+    pub fn answer_host_key(&mut self, trust: bool) {
+        let Some(mut prompt) = self.host_key.take() else {
+            return;
+        };
+        if !trust || prompt.changed {
+            return;
+        }
+        let key = format!("{} {}", prompt.algorithm, prompt.fingerprint);
+        if let Some(site) = prompt
+            .spec
+            .site_id
+            .as_deref()
+            .and_then(|id| self.profile.book.site_mut(id))
+        {
+            site.trusted_host_keys.push(key.clone());
+            if let Err(error) = self.profile.save_sites() {
+                self.notice = Some(error.to_string());
+            }
+        }
+        if let Some(sftp) = &mut prompt.spec.sftp {
+            sftp.host_keys.push(key);
+        }
+        self.send(Request::Connect {
+            pane: prompt.pane,
+            spec: prompt.spec,
+        });
     }
 
     /// The fingerprint of the certificate the user is being asked about, if any.

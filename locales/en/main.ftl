@@ -104,6 +104,10 @@ certificate-question = The server { $host } presented a certificate that is not 
 certificate-reason = Reason: { $reason }
 certificate-fingerprint = SHA-256 fingerprint
 certificate-trust = Trust and connect
+hostkey-title = Unknown host key
+hostkey-question = The SFTP server { $host } presented a host key that has not been seen before.
+hostkey-changed-title = Host key changed
+hostkey-changed-text = The host key of { $host } is not the one accepted before. Someone may be intercepting the connection, so nothing was sent. If the site really changed its key, forget the old one in the Site Manager and connect again.
 status-address-invalid = Not a site address: { $reason }
 
 menu-queue-stop = Stop after current transfer

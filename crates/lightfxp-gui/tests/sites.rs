@@ -802,3 +802,86 @@ fn a_system_that_cannot_remember_still_unlocks_and_says_why() {
     let mut harness = harness_for(app);
     harness.run_steps(2);
 }
+
+#[test]
+fn an_sftp_site_shows_its_private_key_and_its_host_keys_and_can_forget_them() {
+    use egui_kittest::kittest::Queryable;
+
+    for language in Language::ALL {
+        let mut app = App::demo(language);
+        app.profile = Profile::in_memory();
+        app.profile.kdf = QUICK;
+        app.site_manager.open = true;
+        app.site_manager.new_site(&app.i18n);
+        {
+            let draft = app.site_manager.draft.as_mut().unwrap();
+            draft.entry.name = "box".to_owned();
+            draft.entry.connection = ConnectionType::Sftp;
+            draft.addresses = "ssh.example.org".to_owned();
+            draft.entry.user = "me".to_owned();
+            draft.entry.login = LoginType::Key;
+            draft.entry.private_key = "work".to_owned();
+            draft.entry.trusted_host_keys = vec![
+                "ssh-ed25519 SHA256:one".to_owned(),
+                "ssh-rsa SHA256:two".to_owned(),
+            ];
+        }
+        let private_key = app.i18n.t("sites-field-private-key");
+        let host_keys = app.i18n.t("sites-field-host-keys");
+        let certificates = app.i18n.t("sites-field-certificates");
+        let mut harness = harness_for(app);
+
+        // The key is asked for only by the login type that uses one.
+        harness.state_mut().site_manager.section = Section::General;
+        harness.run_steps(3);
+        assert!(
+            harness.query_by_label(&private_key).is_some(),
+            "{language:?}"
+        );
+        harness
+            .state_mut()
+            .site_manager
+            .draft
+            .as_mut()
+            .unwrap()
+            .entry
+            .login = LoginType::Normal;
+        harness.run_steps(3);
+        assert!(
+            harness.query_by_label(&private_key).is_none(),
+            "{language:?}"
+        );
+
+        // Where an FTP site has its certificate, an SFTP site has its host keys.
+        harness.state_mut().site_manager.section = Section::Tls;
+        harness.run_steps(3);
+        assert!(harness.query_by_label(&host_keys).is_some(), "{language:?}");
+        assert!(
+            harness.query_by_label(&certificates).is_none(),
+            "{language:?}"
+        );
+        // The button is named after its row: "Host key", saying "Forget".
+        harness.get_by_label(&host_keys).click();
+        harness.run_steps(3);
+        let draft = harness.state().site_manager.draft.as_ref().unwrap();
+        assert!(
+            draft.entry.trusted_host_keys.is_empty(),
+            "{language:?}: forgetting is how a site whose key changed is reached again"
+        );
+
+        harness
+            .state_mut()
+            .site_manager
+            .draft
+            .as_mut()
+            .unwrap()
+            .entry
+            .connection = ConnectionType::FtpExplicitTls;
+        harness.run_steps(3);
+        assert!(harness.query_by_label(&host_keys).is_none(), "{language:?}");
+        assert!(
+            harness.query_by_label(&certificates).is_some(),
+            "{language:?}"
+        );
+    }
+}

@@ -1142,7 +1142,7 @@ impl Session {
     ) -> Result<SocketAddrV4, FtpError> {
         self.announce(upcoming).await?;
         let command = Command::new(if as_tls_client { "CPSV" } else { "PASV" });
-        let reply = self.complete(&command).await?;
+        let reply = self.ask_to_listen(&command).await?;
         Ok(pasv_from_reply(&reply)?)
     }
 
@@ -1254,10 +1254,10 @@ impl Session {
         let extended =
             self.options.extended_passive == ExtendedPassive::Always || self.peer.is_ipv6();
         let (host, port) = if extended {
-            let reply = self.complete(&Command::new("EPSV")).await?;
+            let reply = self.ask_to_listen(&Command::new("EPSV")).await?;
             (self.control_host(), epsv_from_reply(&reply)?)
         } else {
-            let reply = self.complete(&Command::new("PASV")).await?;
+            let reply = self.ask_to_listen(&Command::new("PASV")).await?;
             let announced = pasv_from_reply(&reply)?;
             (
                 self.passive_target(IpAddr::V4(*announced.ip())),
@@ -1275,6 +1275,28 @@ impl Session {
         )
         .await?;
         Ok(Pending::Connected(stream))
+    }
+
+    /// Asks the server to listen for a data connection (`PASV`, `EPSV`,
+    /// `CPSV`). A server whose range of ports is small and busy answers 425
+    /// for a moment (glftpd: "Can't open passive connection: Address already
+    /// in use") and the next port it tries is usually free: the question is
+    /// put again a few times before the answer is taken as final.
+    async fn ask_to_listen(&mut self, command: &Command) -> Result<Reply, FtpError> {
+        const PAUSES_MS: [u64; 5] = [200, 400, 800, 1500, 3000];
+        let mut pauses = PAUSES_MS.iter();
+        loop {
+            let reply = self.control.execute(command).await?;
+            if reply.is_positive_completion() {
+                return Ok(reply);
+            }
+            match pauses.next() {
+                Some(pause) if reply.code().get() == 425 => {
+                    tokio::time::sleep(Duration::from_millis(*pause)).await;
+                }
+                _ => return Err(FtpError::rejected(&command.display(), &reply)),
+            }
+        }
     }
 
     /// Where the control connection goes, as a data connection should be

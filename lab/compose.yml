@@ -18,7 +18,7 @@ x-gl: &gl
   healthcheck: { <<: *hc, test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/1337"] }
 
 services:
-  # glftpd 2.17, stock behaviour. FTP+AUTH TLS on 1337, implicit FTPS on 990, PASV 50100-50149.
+  # glftpd 2.17, stock behaviour. FTP+AUTH TLS on 1337, implicit FTPS on 990, PASV 51000-51999 (wide on purpose: see NOTES.md section 9).
   # users: tester/tester (siteop, flag 1), glftpd/glftpd (stock account, 2 logins max)
   gl1:
     <<: *gl
@@ -26,13 +26,13 @@ services:
     environment:
       GL_CERT: gl1
       GL_IDENT_ARGS: "${GL_IDENT_ARGS--I 0 -n 0}"       # ident off, DNS off: without these the banner takes ~19 s
-      GL_PASV_PORTS: "50100-50149"
+      GL_PASV_PORTS: "51000-51999"
       GL_TESTER_HASH: "$$0a0b0c0d$$934f9072c78085ba6ab2b1876aba6bc9bd22a822"   # PBKDF2-SHA1 of "tester"
       GL_TESTER_FLAGS: "1"
       GL_EXTRA_CONF: "${GL1_EXTRA-deny_fxp_private no *\\ndeny_fxp_loopback no *}"
     networks: { lab: { ipv4_address: 10.213.77.11 } }
 
-  # glftpd 2.17 with SSL_CLEAN_SHUTDOWN 1 (does not truncate TLS FXP uploads to ProFTPD/vsftpd). PASV 50150-50199.
+  # glftpd 2.17 with SSL_CLEAN_SHUTDOWN 1 (does not truncate TLS FXP uploads to ProFTPD/vsftpd). PASV 52000-52999.
   # users: tester/tester (ordinary user, flag 3), glftpd/glftpd
   gl2:
     <<: *gl
@@ -40,7 +40,7 @@ services:
     environment:
       GL_CERT: gl2
       GL_IDENT_ARGS: "${GL_IDENT_ARGS--I 0 -n 0}"
-      GL_PASV_PORTS: "50150-50199"
+      GL_PASV_PORTS: "52000-52999"
       GL_TESTER_HASH: "$$0a0b0c0d$$934f9072c78085ba6ab2b1876aba6bc9bd22a822"
       GL_TESTER_FLAGS: "3"
       GL_EXTRA_CONF: "${GL2_EXTRA-deny_fxp_private no *\\ndeny_fxp_loopback no *\\nSSL_CLEAN_SHUTDOWN 1}"

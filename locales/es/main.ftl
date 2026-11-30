@@ -103,6 +103,10 @@ certificate-question = El servidor { $host } ha presentado un certificado que no
 certificate-reason = Motivo: { $reason }
 certificate-fingerprint = Huella SHA-256
 certificate-trust = Confiar y conectar
+hostkey-title = Clave de host desconocida
+hostkey-question = El servidor SFTP { $host } ha presentado una clave de host que no se había visto antes.
+hostkey-changed-title = La clave de host ha cambiado
+hostkey-changed-text = La clave de host de { $host } no es la que se aceptó antes. Alguien podría estar interceptando la conexión, así que no se ha enviado nada. Si el sitio realmente cambió su clave, olvida la anterior en el Gestor de sitios y vuelve a conectar.
 status-address-invalid = Dirección del sitio no válida: { $reason }
 
 menu-queue-stop = Detener tras la transferencia actual

@@ -849,7 +849,11 @@ fn section_rows(
         match section {
             Section::General => return general(fields, draft, vault),
             Section::Tls => {
-                certificates(fields, &mut draft.entry);
+                if draft.entry.connection == ConnectionType::Sftp {
+                    host_keys(fields, &mut draft.entry);
+                } else {
+                    certificates(fields, &mut draft.entry);
+                }
                 options(fields, section, &mut draft.entry.options, inherited);
             }
             _ => options(fields, section, &mut draft.entry.options, inherited),
@@ -1057,6 +1061,11 @@ fn general(
     if draft.entry.login != LoginType::Anonymous {
         fields.text("sites-field-user", &mut draft.entry.user);
     }
+    // FlashFXP "Private Key": the name of a key in the key manager. Until
+    // there is one, the path of a key file does as well.
+    if draft.entry.login == LoginType::Key {
+        fields.text("sites-field-private-key", &mut draft.entry.private_key);
+    }
     if draft.entry.stores_password() {
         fields.row("sites-field-password", |ui, label| {
             if vault_open {
@@ -1098,6 +1107,26 @@ fn certificates(fields: &mut Fields<'_>, entry: &mut SiteEntry) {
             ui.add_enabled_ui(count > 0, |ui| {
                 if ui.button(reset).labelled_by(label).clicked() {
                     entry.trusted_certificates.clear();
+                }
+            });
+        });
+    });
+}
+
+/// The SSH host keys accepted for an SFTP site, and "Forget": the only way
+/// to connect again to a site whose key changed.
+fn host_keys(fields: &mut Fields<'_>, entry: &mut SiteEntry) {
+    let count = entry.trusted_host_keys.len();
+    let text = fields
+        .i18n
+        .t_with("sites-certificates-count", &[("count", count.into())]);
+    let reset = fields.i18n.t("sites-certificates-reset");
+    fields.row("sites-field-host-keys", |ui, label| {
+        ui.horizontal(|ui| {
+            ui.label(text);
+            ui.add_enabled_ui(count > 0, |ui| {
+                if ui.button(reset).labelled_by(label).clicked() {
+                    entry.trusted_host_keys.clear();
                 }
             });
         });

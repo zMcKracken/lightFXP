@@ -150,6 +150,7 @@ impl SiteEntry {
             Scheme::Plain => ConnectionType::Ftp,
             Scheme::ExplicitTls => ConnectionType::FtpExplicitTls,
             Scheme::ImplicitTls => ConnectionType::FtpImplicit,
+            Scheme::Sftp => ConnectionType::Sftp,
         };
         let host = if site.host.contains(':') {
             format!("[{}]", site.host)
@@ -211,6 +212,15 @@ impl SiteEntry {
     #[must_use]
     pub fn password_key(&self) -> String {
         format!("{}password", self.secret_prefix())
+    }
+
+    /// The name in the vault of the private key this site logs in with:
+    /// keys belong to the key manager, not to one site, so that several
+    /// sites can share one.
+    #[must_use]
+    pub fn private_key_secret(&self) -> Option<String> {
+        let name = self.private_key.trim();
+        (!name.is_empty()).then(|| format!("key/{name}"))
     }
 
     /// What the names of all this site's secrets start with.
@@ -992,6 +1002,19 @@ mod tests {
         assert_eq!(entry.user, "u");
         assert_eq!(entry.remote_path, "/x");
         assert_eq!(password.as_deref(), Some("p"));
+
+        let (entry, password) =
+            SiteEntry::from_address(&Site::parse("sftp://u:p@ssh.example.org/home/u/").unwrap());
+        assert_eq!(entry.connection, ConnectionType::Sftp);
+        assert_eq!(entry.port, 0);
+        assert_eq!(entry.endpoints(), [("ssh.example.org".to_owned(), 22)]);
+        assert_eq!(password.as_deref(), Some("p"));
+
+        // A private key is kept by name, apart from the site: several sites share one.
+        assert_eq!(entry.private_key_secret(), None);
+        let mut keyed = entry;
+        keyed.private_key = " work ".to_owned();
+        assert_eq!(keyed.private_key_secret().as_deref(), Some("key/work"));
     }
 
     #[test]

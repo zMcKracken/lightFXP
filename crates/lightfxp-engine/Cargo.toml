@@ -16,6 +16,7 @@ lightfxp-ftp = { version = "0.1.0", path = "../lightfxp-ftp" }
 lightfxp-legacy-tls = { version = "0.1.0", path = "../lightfxp-legacy-tls", optional = true }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+lightfxp-sftp = { version = "0.1.0", path = "../lightfxp-sftp" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1.54.1", features = ["time", "macros", "rt", "sync", "fs", "io-util"] }

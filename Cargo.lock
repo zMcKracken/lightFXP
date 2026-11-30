@@ -3180,6 +3180,7 @@ dependencies = [
  "lightfxp-legacy-tls",
  "lightfxp-net",
  "lightfxp-proto",
+ "lightfxp-sftp",
  "serde",
  "tempfile",
  "thiserror 2.0.21",

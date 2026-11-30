@@ -17,16 +17,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lightfxp_config::Settings;
-use lightfxp_config::choices::{KeepAliveCommand, OnComplete, TransferMode};
+use lightfxp_config::choices::{OnComplete, TransferMode};
 use lightfxp_ftp::{Destination, FtpError, Observer, Security, Session};
 use lightfxp_net::{Fingerprint, IdentServer, Identity, RustlsSession, TlsError, TlsSession};
 use lightfxp_proto::{Entry, EntryKind, ListingTime, Reply};
+use lightfxp_sftp::{SftpError, SftpSession};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::decide::{Facts, retries};
-use crate::limit::Limiter;
+use crate::limit::{Limiter, is_local_network};
+use crate::link::{LinkError, Remote, enter_sftp};
 use crate::queue::{
     Direction, Item, Location, Move, Name, Next, Place, Position, Queue, State, Synchronization,
     Work,
@@ -342,6 +344,26 @@ pub enum Event {
         /// Why it was refused.
         reason: String,
     },
+    /// An SFTP site presented a host key that is not among the ones
+    /// accepted for it. When no key was ever accepted (`changed` is false),
+    /// connecting again with the key among the spec's host keys accepts it.
+    /// When another key was accepted before, this is what an interception
+    /// looks like: the connection stays refused until someone removes the
+    /// old key from the site on purpose.
+    HostKeyRefused {
+        /// The pane that was connecting.
+        pane: PaneId,
+        /// The connection that was being made.
+        spec: Box<ConnectionSpec>,
+        /// The host that presented the key.
+        host: String,
+        /// The key's algorithm, such as `ssh-ed25519`.
+        algorithm: String,
+        /// SHA-256 of the key, as OpenSSH prints it.
+        fingerprint: String,
+        /// Whether another key had been accepted for the site before.
+        changed: bool,
+    },
     /// A request could not be carried out.
     Failed {
         /// The pane it concerned, if any.
@@ -547,6 +569,14 @@ fn worth_retrying(error: &FtpError) -> bool {
         FtpError::Io(_) | FtpError::Timeout { .. } | FtpError::Closed => true,
         FtpError::Rejected { code, .. } => *code == 421,
         _ => false,
+    }
+}
+
+/// The same for either kind of site.
+fn worth_another_attempt(error: &LinkError) -> bool {
+    match error {
+        LinkError::Ftp(error) => worth_retrying(error),
+        LinkError::Sftp(error) => error.is_transient(),
     }
 }
 
@@ -856,7 +886,7 @@ impl Service {
         slot.view = View::Empty;
         slot.spec = None;
         if let Some(link) = slot.link.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(5), link.session.quit()).await;
+            link.quit().await;
         }
     }
 
@@ -872,18 +902,17 @@ impl Service {
     ) {
         self.close(pane).await;
         match self.establish(pane, &spec, requests).await {
-            Ok((session, path)) => {
-                let security = match session.control_tls() {
-                    Some(info) => PaneSecurity::Encrypted(info.protocol.clone()),
-                    None => PaneSecurity::Clear,
+            Ok((remote, path)) => {
+                let security = match &remote {
+                    Remote::Ftp(session) => match session.control_tls() {
+                        Some(info) => PaneSecurity::Encrypted(info.protocol.clone()),
+                        None => PaneSecurity::Clear,
+                    },
+                    Remote::Sftp { .. } => PaneSecurity::Encrypted("SSH".to_owned()),
                 };
                 let key = key_of(&spec);
-                let mut link = Link::new(
-                    key.clone(),
-                    spec.name.clone(),
-                    session,
-                    spec.options.clone(),
-                );
+                let mut link =
+                    Link::new(key.clone(), spec.name.clone(), remote, spec.options.clone());
                 link.zone_minutes = spec.zone_minutes;
                 let title = spec.name.clone();
                 let slot = self.slot(pane);
@@ -920,6 +949,26 @@ impl Service {
                     host,
                     fingerprint,
                     reason,
+                });
+            }
+            Err(Refusal::HostKey {
+                host,
+                algorithm,
+                fingerprint,
+                changed,
+            }) => {
+                self.events.log(
+                    Some(pane),
+                    LogKind::Error,
+                    host_key_message(&host, &algorithm, &fingerprint, changed),
+                );
+                self.events.send(Event::HostKeyRefused {
+                    pane,
+                    spec,
+                    host,
+                    algorithm,
+                    fingerprint,
+                    changed,
                 });
             }
             Err(Refusal::Stopped) => {}
@@ -969,7 +1018,7 @@ impl Service {
         pane: PaneId,
         spec: &ConnectionSpec,
         requests: &mut UnboundedReceiver<Request>,
-    ) -> Result<(Session, Vec<u8>), Refusal> {
+    ) -> Result<(Remote, Vec<u8>), Refusal> {
         let ident = self.settings.ident.clone();
         if ident.enabled {
             self.start_ident().await;
@@ -995,7 +1044,7 @@ impl Service {
         pane: PaneId,
         spec: &ConnectionSpec,
         requests: &mut UnboundedReceiver<Request>,
-    ) -> Result<(Session, Vec<u8>), Refusal> {
+    ) -> Result<(Remote, Vec<u8>), Refusal> {
         if spec.endpoints.is_empty() {
             return Err(Refusal::Failed("The site has no address.".to_owned()));
         }
@@ -1027,18 +1076,40 @@ impl Service {
                 let attempt = Self::open_session(self.events.clone(), pane, spec, host, *port);
                 match attempt.await {
                     Ok(opened) => return Ok(opened),
-                    Err(FtpError::Tls(TlsError::UntrustedCertificate {
+                    Err(LinkError::Ftp(FtpError::Tls(TlsError::UntrustedCertificate {
                         fingerprint,
                         reason,
                         ..
-                    })) => {
+                    }))) => {
                         return Err(Refusal::Certificate {
                             host: host.clone(),
                             fingerprint,
                             reason,
                         });
                     }
-                    Err(error) if !worth_retrying(&error) => {
+                    Err(LinkError::Sftp(SftpError::UnknownHostKey {
+                        algorithm,
+                        fingerprint,
+                    })) => {
+                        return Err(Refusal::HostKey {
+                            host: host.clone(),
+                            algorithm,
+                            fingerprint,
+                            changed: false,
+                        });
+                    }
+                    Err(LinkError::Sftp(SftpError::ChangedHostKey {
+                        algorithm,
+                        fingerprint,
+                    })) => {
+                        return Err(Refusal::HostKey {
+                            host: host.clone(),
+                            algorithm,
+                            fingerprint,
+                            changed: true,
+                        });
+                    }
+                    Err(error) if !worth_another_attempt(&error) => {
                         return Err(Refusal::Failed(error.to_string()));
                     }
                     Err(error) => {
@@ -1096,8 +1167,89 @@ impl Service {
         spec: &ConnectionSpec,
         host: &str,
         port: u16,
-    ) -> Result<(Session, Vec<u8>), FtpError> {
+    ) -> Result<(Remote, Vec<u8>), LinkError> {
         let observer = Arc::new(PaneObserver { pane, events });
+        if spec.sftp.is_some() {
+            return Self::open_sftp(observer, spec, host, port).await;
+        }
+        let (session, path) = Self::open_ftp(observer, spec, host, port).await?;
+        Ok((Remote::Ftp(Box::new(session)), path))
+    }
+
+    /// The same for an SFTP site: connect, check the host key, log in, and
+    /// find the directory to start in.
+    async fn open_sftp(
+        observer: Arc<PaneObserver>,
+        spec: &ConnectionSpec,
+        host: &str,
+        port: u16,
+    ) -> Result<(Remote, Vec<u8>), LinkError> {
+        let (Some(sftp), Some(mut options)) = (&spec.sftp, spec.sftp_options()) else {
+            return Err(SftpError::Ssh("not an SFTP site".to_owned()).into());
+        };
+        // FlashFXP "SFTP: Disable for local network transfers".
+        if options.compression && sftp.no_compression_on_local_network {
+            let address = match host.parse() {
+                Ok(address) => Some(address),
+                Err(_) if options.proxy.is_none() => tokio::net::lookup_host((host, port))
+                    .await
+                    .ok()
+                    .and_then(|mut addresses| addresses.next())
+                    .map(|address| address.ip()),
+                Err(_) => None,
+            };
+            if address.is_some_and(is_local_network) {
+                options.compression = false;
+            }
+        }
+        if options.proxy.is_some() {
+            observer.note(&format!("Connecting to {host}:{port} through the proxy"));
+        }
+        let session = SftpSession::connect(
+            host,
+            port,
+            &spec.user,
+            &sftp.login,
+            &sftp.host_keys,
+            options,
+        )
+        .await?;
+        let (algorithm, fingerprint) = session.host_key();
+        observer.note(&format!("Host key: {algorithm} {fingerprint}"));
+        observer.note(&format!("Logged in as {}", spec.user));
+        for command in &spec.login_commands {
+            let command = command.trim();
+            // Over SSH the commands sent after login are for the shell. One
+            // that fails is shown in the log and no more.
+            if command.is_empty() {
+                continue;
+            }
+            observer.command(&format!("exec {command}"));
+            match session.execute(command).await {
+                Ok((output, _)) => output.lines().for_each(|line| observer.note(line)),
+                Err(error) => observer.note(&error.to_string()),
+            }
+        }
+        let path = if spec.remote_path.is_empty() {
+            session.home().to_vec()
+        } else {
+            enter_sftp(&session, &spec.remote_path).await?
+        };
+        Ok((
+            Remote::Sftp {
+                session: Box::new(session),
+                observer,
+            },
+            path,
+        ))
+    }
+
+    async fn open_ftp(
+        observer: Arc<PaneObserver>,
+        spec: &ConnectionSpec,
+        host: &str,
+        port: u16,
+    ) -> Result<(Session, Vec<u8>), FtpError> {
         let security = match spec.protection {
             Protection::None => Security::None,
             Protection::Explicit(mechanism) => Security::Explicit {
@@ -1183,16 +1335,16 @@ impl Service {
             format!("Connecting to {} again", spec.name),
         );
         match self.establish(pane, &spec, requests).await {
-            Ok((mut session, _)) => {
-                // Back to where the pane was.
-                let _ = session.cwd(&path).await;
+            Ok((remote, _)) => {
                 let mut link = Link::new(
                     key_of(&spec),
                     spec.name.clone(),
-                    session,
+                    remote,
                     spec.options.clone(),
                 );
                 link.zone_minutes = spec.zone_minutes;
+                // Back to where the pane was.
+                link.return_to(&path).await;
                 let slot = self.slot(pane);
                 slot.link = Some(link);
                 slot.used = Some(Instant::now());
@@ -1203,6 +1355,18 @@ impl Service {
                 self.fail(
                     Some(pane),
                     format!("The server's certificate is not trusted: {reason}"),
+                );
+                false
+            }
+            Err(Refusal::HostKey {
+                host,
+                algorithm,
+                fingerprint,
+                changed,
+            }) => {
+                self.fail(
+                    Some(pane),
+                    host_key_message(&host, &algorithm, &fingerprint, changed),
                 );
                 false
             }
@@ -1246,18 +1410,11 @@ impl Service {
             (View::Remote { path, .. }, Some(link)) => {
                 slot.used = Some(Instant::now());
                 slot.idle_since = None;
-                let moved = if target == b".." {
-                    link.session.cdup().await
-                } else {
-                    link.session.cwd(target).await
-                };
-                match moved {
-                    Ok(()) => link
-                        .session
-                        .pwd()
-                        .await
-                        .map(|current| *path = current)
-                        .map_err(|error| error.to_string()),
+                match link.enter(path, target).await {
+                    Ok(current) => {
+                        *path = current;
+                        Ok(())
+                    }
                     Err(error) => Err(error.to_string()),
                 }
             }
@@ -1284,17 +1441,12 @@ impl Service {
             },
             (View::Remote { path, entries, .. }, Some(link)) => {
                 slot.used = Some(Instant::now());
-                match link.session.list(None).await {
-                    Ok(listing) => {
-                        entries.clone_from(&listing.entries);
-                        Ok((path.clone(), listing.entries))
+                match link.list_shown(path).await {
+                    Ok(listed) => {
+                        entries.clone_from(&listed);
+                        Ok((path.clone(), listed))
                     }
-                    Err(error) => {
-                        if worth_retrying(&error) {
-                            link.broken = true;
-                        }
-                        Err(error.to_string())
-                    }
+                    Err(error) => Err(error.to_string()),
                 }
             }
             _ => return,
@@ -1334,9 +1486,17 @@ impl Service {
             .map(|line| line.trim())
             .filter(|line| !line.is_empty())
         {
-            if let Err(error) = link.session.raw(line).await {
-                failure = Some(error.to_string());
-                break;
+            match link.command(line).await {
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                // An FTP server's "no" is in the log already, as its reply.
+                Ok(Some(refusal)) if !link.is_ftp() => {
+                    failure = Some(refusal);
+                    break;
+                }
+                Ok(_) => {}
             }
         }
         if let Some(message) = failure {
@@ -1374,23 +1534,19 @@ impl Service {
                 continue;
             }
             slot.used = Some(now);
-            let sent = match options.keep_alive_command {
-                KeepAliveCommand::Noop => link.session.noop().await,
-                KeepAliveCommand::Pwd => link.session.pwd().await.map(drop),
-                KeepAliveCommand::Cwd => link.session.cwd(&*path).await,
-                KeepAliveCommand::List => link.session.list(None).await.map(drop),
-                KeepAliveCommand::Refresh => match link.session.list(None).await {
-                    Ok(listing) => {
-                        entries.clone_from(&listing.entries);
-                        events.send(Event::Listing {
-                            pane,
-                            path: path.clone(),
-                            entries: listing.entries,
-                        });
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                },
+            let command = options.keep_alive_command;
+            let sent = match link.keep_alive(command, path).await {
+                Ok(Some(listed)) => {
+                    entries.clone_from(&listed);
+                    events.send(Event::Listing {
+                        pane,
+                        path: path.clone(),
+                        entries: listed,
+                    });
+                    Ok(())
+                }
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
             };
             if let Err(error) = sent {
                 link.broken = true;
@@ -1923,10 +2079,31 @@ enum Refusal {
         fingerprint: Fingerprint,
         reason: String,
     },
+    /// The SSH host key is not one accepted for the site.
+    HostKey {
+        host: String,
+        algorithm: String,
+        fingerprint: String,
+        changed: bool,
+    },
     /// Asked to stop trying.
     Stopped,
     /// Anything else.
     Failed(String),
+}
+
+/// What to say about a host key that was not accepted.
+fn host_key_message(host: &str, algorithm: &str, fingerprint: &str, changed: bool) -> String {
+    if changed {
+        format!(
+            "THE HOST KEY OF {host} HAS CHANGED. It is now {algorithm} {fingerprint}, which is \
+             not the key accepted before. Someone may be intercepting the connection: nothing \
+             was sent. If the site really changed its key, remove the old one from the site's \
+             trusted host keys and connect again."
+        )
+    } else {
+        format!("The host key of {host} is not known yet: {algorithm} {fingerprint}")
+    }
 }
 
 /// Lists a local directory in the same shape as a remote listing.

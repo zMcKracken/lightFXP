@@ -103,6 +103,10 @@ certificate-question = Der Server { $host } hat ein nicht vertrauenswürdiges Ze
 certificate-reason = Grund: { $reason }
 certificate-fingerprint = SHA-256-Fingerabdruck
 certificate-trust = Vertrauen und verbinden
+hostkey-title = Unbekannter Host-Schlüssel
+hostkey-question = Der SFTP-Server { $host } hat einen Host-Schlüssel vorgelegt, der bisher nicht bekannt war.
+hostkey-changed-title = Host-Schlüssel geändert
+hostkey-changed-text = Der Host-Schlüssel von { $host } ist nicht der zuvor akzeptierte. Möglicherweise wird die Verbindung abgefangen, daher wurde nichts gesendet. Falls die Site ihren Schlüssel wirklich geändert hat, den alten in der Site-Verwaltung vergessen und erneut verbinden.
 status-address-invalid = Ungültige Serveradresse: { $reason }
 
 menu-queue-stop = Nach aktueller Übertragung anhalten

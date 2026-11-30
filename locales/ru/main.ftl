@@ -104,6 +104,10 @@ certificate-question = Сервер { $host } предъявил сертифи�
 certificate-reason = Причина: { $reason }
 certificate-fingerprint = Отпечаток SHA-256
 certificate-trust = Доверять и подключиться
+hostkey-title = Неизвестный ключ хоста
+hostkey-question = SFTP-сервер { $host } предъявил ключ хоста, который раньше не встречался.
+hostkey-changed-title = Ключ хоста изменился
+hostkey-changed-text = Ключ хоста { $host } не совпадает с принятым ранее. Возможно, соединение перехватывают, поэтому ничего не было отправлено. Если сайт действительно сменил ключ, забудьте старый в менеджере сайтов и подключитесь снова.
 status-address-invalid = Неверный адрес сайта: { $reason }
 
 menu-queue-stop = Остановить после текущей передачи

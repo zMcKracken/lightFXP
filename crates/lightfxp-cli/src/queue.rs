@@ -30,6 +30,19 @@ pub(crate) struct Options<'a> {
     pub(crate) verbose: bool,
     /// Certificates accepted in addition to the sites' own.
     pub(crate) trust: &'a TrustPolicy,
+    /// SSH host keys accepted in addition to the sites' own, as
+    /// `algorithm fingerprint`.
+    pub(crate) host_keys: &'a [String],
+    /// A private key file for the SFTP sites given by address.
+    pub(crate) key: Option<&'a Path>,
+}
+
+/// The variable the passphrase of a locked private key is read from.
+pub(crate) const KEY_PASSPHRASE_VARIABLE: &str = "LIGHTFXP_KEY_PASSPHRASE";
+
+/// The text of a private key file.
+fn read_key(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The sites a queue involves, in order of appearance: key and name.
@@ -64,11 +77,23 @@ fn spec_for(
     settings: &Settings,
     book: &SiteBook,
     vault: Option<&Vault>,
-    trust: &TrustPolicy,
+    options: &Options<'_>,
 ) -> Result<ConnectionSpec, String> {
+    let trust = options.trust;
+    let passphrase = std::env::var(KEY_PASSPHRASE_VARIABLE).ok();
     let mut spec = if let Some(address) = given.get(key).or_else(|| given.get(name)) {
         let site = Site::parse(address).map_err(|error| format!("{address}: {error}"))?;
-        ConnectionSpec::from_address(&site, settings, &[])
+        let mut spec = ConnectionSpec::from_address(&site, settings, &[]);
+        // With --key an SFTP site given by address logs in with that key,
+        // and falls back on the password of the address if it has one.
+        if let (Some(sftp), Some(path)) = (&mut spec.sftp, options.key) {
+            sftp.login = lightfxp_engine::Login::Key {
+                key: read_key(path)?,
+                passphrase,
+                password: site.password.clone(),
+            };
+        }
+        spec
     } else {
         let entry = book
             .sites
@@ -78,11 +103,26 @@ fn spec_for(
                 format!("the queue names the site `{name}` ({key}): say where it is with --site {key}=ADDRESS")
             })?;
         let secret = |name: &str| vault.and_then(|vault| vault.get(name)).map(str::to_owned);
+        // The site's key: from the vault, where the key manager keeps
+        // them, or from the file the site names, or from --key.
+        let from_vault = entry.private_key_secret().and_then(|name| secret(&name));
+        let private_key = if from_vault.is_some() {
+            from_vault
+        } else {
+            let named = Path::new(entry.private_key.trim());
+            match (named.is_file(), options.key) {
+                (true, _) => Some(read_key(named)?),
+                (false, Some(path)) => Some(read_key(path)?),
+                (false, None) => None,
+            }
+        };
         let credentials = Credentials {
             user: None,
             password: secret(&entry.password_key()),
             proxy_password: ConnectionSpec::proxy_profile(settings, &entry.proxy)
                 .and_then(|name| secret(&format!("proxy/{name}"))),
+            private_key,
+            key_passphrase: passphrase,
         };
         let options = book.options_for(&settings.site, entry);
         ConnectionSpec::from_site(entry, options, settings, credentials, &[]).map_err(|error| {
@@ -99,6 +139,9 @@ fn spec_for(
         .extra_roots
         .extend(trust.extra_roots.iter().cloned());
     spec.trust.pinned.extend(trust.pinned.iter().copied());
+    if let Some(sftp) = &mut spec.sftp {
+        sftp.host_keys.extend(options.host_keys.iter().cloned());
+    }
     Ok(spec)
 }
 
@@ -170,7 +213,7 @@ pub(crate) async fn run(options: Options<'_>) -> Result<(), String> {
             &settings,
             &book,
             vault.as_ref(),
-            options.trust,
+            &options,
         )?;
         send(Request::Connect {
             pane,
@@ -205,6 +248,26 @@ pub(crate) async fn run(options: Options<'_>) -> Result<(), String> {
                 return Err(format!(
                     "{host}: the certificate is not trusted ({reason}); to accept it: --trust {fingerprint}"
                 ));
+            }
+            Event::HostKeyRefused {
+                host,
+                algorithm,
+                fingerprint,
+                changed,
+                ..
+            } => {
+                return Err(if changed {
+                    format!(
+                        "{host}: THE HOST KEY HAS CHANGED. It is now {algorithm} {fingerprint}, \
+                         which is not the key accepted before. Someone may be intercepting the \
+                         connection: nothing was sent."
+                    )
+                } else {
+                    format!(
+                        "{host}: the host key is not known ({algorithm} {fingerprint}); to \
+                         accept it: --host-key \"{algorithm} {fingerprint}\""
+                    )
+                });
             }
             Event::Log { kind, text, .. } => match kind {
                 LogKind::Command if options.verbose => eprintln!("> {text}"),

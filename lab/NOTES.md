@@ -1017,3 +1017,14 @@ only ones accepted, and the user `shell`/`shell` has a shell and no chroot.
 - A custom SFTP server (`/usr/lib/openssh/sftp-server` started as a command) works for a user with
   a shell; a user under `ForceCommand internal-sftp` gets the built-in one whatever is asked.
 - 40 MB go up in about half a second and down in under a second (debug build, same machine).
+- **glftpd runs out of passive ports.** After a download or a listing the port it listened on stays
+  unusable for a minute (the connection it closed is in `TIME_WAIT`, and glftpd binds without
+  `SO_REUSEADDR`), and `PASV` answers `425 Can't open passive connection: Address already in use`.
+  With `pasv_ports 50100-50149` three runs of the SFTP tests within a minute used all fifty: every
+  `PASV` failed for the rest of that minute, however often it was asked. The two glftpd of the lab
+  now have a thousand ports each (51000-51999 and 52000-52999). The session asks again a few times
+  on 425, which helps when only the port just tried is busy, and cannot help a site that has
+  really run out.
+- **A relay whose target gives up must close its end at once.** Otherwise the source goes on
+  writing into a pipe nobody reads and only its idle timeout (60 s) ends the transfer, with the
+  source's connection declared lost.

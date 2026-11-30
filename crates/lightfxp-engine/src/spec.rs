@@ -22,6 +22,7 @@ use lightfxp_ftp::{
     PassiveAddress as SessionPassive, Pret as SessionPret, SessionOptions, UploadResume,
 };
 use lightfxp_net::{Fingerprint, TlsVersion, TrustPolicy, Tunnel, TunnelKind};
+use lightfxp_sftp::{Login, SftpOptions};
 
 /// How a control connection is protected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,9 +59,12 @@ pub enum SpecError {
     /// The password has to be asked: the login type says so, or none is stored.
     #[error("the site needs a password")]
     NoPassword,
-    /// SFTP sites are not handled by this build yet.
-    #[error("SFTP is not available in this version")]
-    Sftp,
+    /// The site logs in with a private key, and the key was not given.
+    #[error("the private key `{0}` of the site is not available")]
+    NoKey(String),
+    /// The proxy chosen speaks FTP: it cannot carry SFTP.
+    #[error("the proxy `{0}` is an FTP proxy and cannot carry an SFTP connection")]
+    FtpProxyForSftp(String),
     /// The site asks for TLS below 1.2, TLS compression or a cipher list,
     /// which only the legacy backend provides.
     #[error("this site needs the legacy TLS backend, which this build was made without")]
@@ -71,6 +75,21 @@ pub enum SpecError {
     /// The proxy profile says to ask for its password, and none was given.
     #[error("the proxy `{0}` needs a password")]
     NoProxyPassword(String),
+}
+
+/// What an SFTP site needs beyond what every site does.
+#[derive(Debug, Clone)]
+pub struct SftpSpec {
+    /// How to prove who we are.
+    pub login: Login,
+    /// The host keys accepted for the site, as `algorithm fingerprint`.
+    pub host_keys: Vec<String>,
+    /// The options of the SSH connection. The proxy, the local address and
+    /// the buffer sizes are those of [`ConnectionSpec::session`].
+    pub options: SftpOptions,
+    /// FlashFXP "SFTP: Disable for local network transfers": no
+    /// compression when the site turns out to be on the local network.
+    pub no_compression_on_local_network: bool,
 }
 
 /// Everything needed to connect to a site.
@@ -107,6 +126,8 @@ pub struct ConnectionSpec {
     pub ftp_proxy: Option<FtpProxy>,
     /// Set for a site that needs the legacy TLS backend: how old it may go.
     pub legacy: Option<LegacyTls>,
+    /// Set for an SFTP site.
+    pub sftp: Option<SftpSpec>,
     /// How far east of UTC the site's clock is, in minutes: what turns the
     /// dates of its listings into moments in time.
     pub zone_minutes: i32,
@@ -137,6 +158,10 @@ pub struct Credentials {
     pub password: Option<String>,
     /// The password of the proxy the site goes through: from the vault, or typed.
     pub proxy_password: Option<String>,
+    /// The site's private key, as the text of an OpenSSH key file.
+    pub private_key: Option<String>,
+    /// What unlocks the private key, if it is locked.
+    pub key_passphrase: Option<String>,
 }
 
 impl ConnectionSpec {
@@ -151,6 +176,9 @@ impl ConnectionSpec {
         spec.user.clone_from(&site.user);
         // An address without a password logs in with an empty one.
         spec.password = password.unwrap_or_default();
+        if let Some(sftp) = &mut spec.sftp {
+            sftp.login = Login::Password(spec.password.clone());
+        }
         spec
     }
 
@@ -164,9 +192,6 @@ impl ConnectionSpec {
         credentials: Credentials,
         approved: &[Fingerprint],
     ) -> Result<Self, SpecError> {
-        if entry.connection == ConnectionType::Sftp {
-            return Err(SpecError::Sftp);
-        }
         let legacy =
             (entry.connection.is_encrypted() && options.needs_legacy_tls()).then(|| LegacyTls {
                 oldest: options.tls_minimum_version,
@@ -192,8 +217,30 @@ impl ConnectionSpec {
                     (true, Some(user)) if !user.is_empty() => user,
                     (true, _) => return Err(SpecError::NoUser),
                 };
-                spec.password = credentials.password.ok_or(SpecError::NoPassword)?;
+                // Over SSH a key or the agent is enough: a password, when
+                // there is one, is only what to fall back on.
+                let key_based = matches!(entry.login, LoginType::Key | LoginType::Agent);
+                spec.password = match credentials.password {
+                    Some(password) => password,
+                    None if spec.sftp.is_some() && key_based => String::new(),
+                    None => return Err(SpecError::NoPassword),
+                };
             }
+        }
+        if let Some(sftp) = &mut spec.sftp {
+            sftp.login = match entry.login {
+                LoginType::Key => Login::Key {
+                    key: credentials
+                        .private_key
+                        .ok_or_else(|| SpecError::NoKey(entry.private_key.clone()))?,
+                    passphrase: credentials.key_passphrase,
+                    password: (!spec.password.is_empty()).then(|| spec.password.clone()),
+                },
+                LoginType::Agent => Login::Agent { socket: None },
+                LoginType::Anonymous | LoginType::Normal | LoginType::Prompt => {
+                    Login::Password(spec.password.clone())
+                }
+            };
         }
         spec.through(
             settings,
@@ -250,6 +297,9 @@ impl ConnectionSpec {
             2 => self.session.proxy = Some(tunnel(TunnelKind::Socks4a)),
             3 => self.session.proxy = Some(tunnel(TunnelKind::Socks5)),
             4 => self.session.proxy = Some(tunnel(TunnelKind::Http)),
+            _ if self.sftp.is_some() => {
+                return Err(SpecError::FtpProxyForSftp(name.to_owned()));
+            }
             number => {
                 let kind = FtpProxyKind::from_number(number)
                     .ok_or_else(|| SpecError::NoSuchProxy(format!("{name} (type {number})")))?;
@@ -336,9 +386,52 @@ impl ConnectionSpec {
             },
             ftp_proxy: None,
             legacy: None,
+            sftp: (entry.connection == ConnectionType::Sftp).then(|| SftpSpec {
+                login: Login::Password(String::new()),
+                host_keys: entry.trusted_host_keys.clone(),
+                options: sftp_options(&options, settings),
+                no_compression_on_local_network: settings.sftp.no_compression_on_local_network,
+            }),
             endpoints,
             options,
         }
+    }
+
+    /// The options of the SSH connection as it is about to be made: those
+    /// of the site, with the proxy, local address and buffer sizes that
+    /// every kind of connection shares.
+    #[must_use]
+    pub fn sftp_options(&self) -> Option<SftpOptions> {
+        let sftp = self.sftp.as_ref()?;
+        Some(SftpOptions {
+            proxy: self.session.proxy.clone(),
+            bind_address: self.session.bind_address,
+            send_buffer: self.session.send_buffer,
+            receive_buffer: self.session.receive_buffer,
+            connect_timeout: self.session.connect_timeout,
+            idle_timeout: self.session.data_idle_timeout,
+            ..sftp.options.clone()
+        })
+    }
+}
+
+/// The options of the SSH connection that come from the site and the
+/// preferences alone.
+fn sftp_options(options: &SiteOptions, settings: &Settings) -> SftpOptions {
+    // FlashFXP "Encryption: Use global settings / Use custom settings".
+    let or_global = |own: &[String], global: &[String]| {
+        if own.is_empty() {
+            global.to_vec()
+        } else {
+            own.to_vec()
+        }
+    };
+    SftpOptions {
+        compression: options.sftp_compression,
+        ciphers: or_global(&options.sftp_ciphers, &settings.sftp.ciphers),
+        macs: or_global(&options.sftp_macs, &settings.sftp.macs),
+        server: options.sftp_server.trim().to_owned(),
+        ..SftpOptions::default()
     }
 }
 
@@ -420,7 +513,7 @@ pub const fn scheme_of(connection: ConnectionType) -> Option<Scheme> {
             Some(Scheme::ExplicitTls)
         }
         ConnectionType::FtpImplicit => Some(Scheme::ImplicitTls),
-        ConnectionType::Sftp => None,
+        ConnectionType::Sftp => Some(Scheme::Sftp),
     }
 }
 
@@ -496,7 +589,7 @@ mod tests {
                 Ok(Protection::Explicit(AuthMechanism::Ssl)),
             ),
             (ConnectionType::FtpImplicit, Ok(Protection::Implicit)),
-            (ConnectionType::Sftp, Err(SpecError::Sftp)),
+            (ConnectionType::Sftp, Ok(Protection::None)),
         ] {
             entry.connection = connection;
             let got = spec(&entry, SiteOptions::default()).map(|spec| spec.protection);
@@ -564,6 +657,259 @@ mod tests {
         assert_eq!(build(&entry, typed.clone()), pair("typed", "pw"));
         entry.user = "stored".to_owned();
         assert_eq!(build(&entry, typed), pair("stored", "pw"));
+    }
+
+    fn sftp_entry() -> SiteEntry {
+        SiteEntry {
+            connection: ConnectionType::Sftp,
+            addresses: vec!["ssh.example.org".to_owned()],
+            user: "me".to_owned(),
+            trusted_host_keys: vec!["ssh-ed25519 SHA256:abc".to_owned()],
+            ..SiteEntry::named("shell")
+        }
+    }
+
+    #[test]
+    fn an_sftp_site_becomes_an_ssh_connection() {
+        let settings = Settings::new();
+        let spec = ConnectionSpec::from_site(
+            &sftp_entry(),
+            SiteOptions::default(),
+            &settings,
+            password("secret"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(spec.endpoints, [("ssh.example.org".to_owned(), 22)]);
+        assert_eq!(spec.protection, Protection::None);
+        assert!(spec.legacy.is_none() && spec.ftp_proxy.is_none());
+        let sftp = spec.sftp.as_ref().unwrap();
+        assert_eq!(sftp.host_keys, ["ssh-ed25519 SHA256:abc"]);
+        assert!(matches!(&sftp.login, Login::Password(password) if password == "secret"));
+        // FlashFXP "Encryption: Use global settings".
+        assert_eq!(sftp.options.ciphers, settings.sftp.ciphers);
+        assert_eq!(sftp.options.macs, settings.sftp.macs);
+        assert!(!sftp.options.compression);
+        assert!(sftp.options.server.is_empty());
+        assert!(sftp.no_compression_on_local_network);
+
+        // An FTP site has none of this.
+        let ftp = ConnectionSpec::from_site(
+            &entry(),
+            SiteOptions::default(),
+            &settings,
+            password("secret"),
+            &[],
+        )
+        .unwrap();
+        assert!(ftp.sftp.is_none() && ftp.sftp_options().is_none());
+    }
+
+    #[test]
+    fn an_sftp_site_uses_its_own_ciphers_compression_and_server_when_it_has_them() {
+        let mut settings = Settings::new();
+        settings.sftp.no_compression_on_local_network = false;
+        let options = SiteOptions {
+            sftp_compression: true,
+            sftp_ciphers: vec!["aes256-ctr".to_owned()],
+            sftp_macs: vec!["hmac-sha2-512".to_owned()],
+            sftp_server: " /usr/lib/sftp-server ".to_owned(),
+            connect_timeout_seconds: 7,
+            bind_address: "192.0.2.7".to_owned(),
+            send_buffer: BufferSize::Kilobytes(64),
+            receive_buffer: BufferSize::Kilobytes(128),
+            ..SiteOptions::default()
+        };
+        let spec =
+            ConnectionSpec::from_site(&sftp_entry(), options, &settings, password("pw"), &[])
+                .unwrap();
+        let sftp = spec.sftp.as_ref().unwrap();
+        assert!(sftp.options.compression);
+        assert!(!sftp.no_compression_on_local_network);
+        assert_eq!(sftp.options.ciphers, ["aes256-ctr"]);
+        assert_eq!(sftp.options.macs, ["hmac-sha2-512"]);
+        assert_eq!(sftp.options.server, "/usr/lib/sftp-server");
+
+        // What every kind of connection shares reaches the SSH one too.
+        let ready = spec.sftp_options().unwrap();
+        assert_eq!(ready.connect_timeout, Duration::from_secs(7));
+        assert_eq!(ready.bind_address, Some("192.0.2.7".parse().unwrap()));
+        assert_eq!(ready.send_buffer, Some(64 * 1024));
+        assert_eq!(ready.receive_buffer, Some(128 * 1024));
+        assert_eq!(ready.ciphers, ["aes256-ctr"]);
+        assert!(ready.compression && ready.proxy.is_none());
+
+        // Only one of the two lists set: the other is the global one.
+        let options = SiteOptions {
+            sftp_macs: vec!["hmac-sha1".to_owned()],
+            ..SiteOptions::default()
+        };
+        let spec =
+            ConnectionSpec::from_site(&sftp_entry(), options, &settings, password("pw"), &[])
+                .unwrap();
+        let sftp = spec.sftp.unwrap();
+        assert_eq!(sftp.options.ciphers, settings.sftp.ciphers);
+        assert_eq!(sftp.options.macs, ["hmac-sha1"]);
+    }
+
+    #[test]
+    fn every_login_type_over_ssh() {
+        let mut settings = Settings::new();
+        settings.general.anonymous_email = "guest@example.org".to_owned();
+        let build = |entry: &SiteEntry, credentials: Credentials| {
+            ConnectionSpec::from_site(entry, SiteOptions::default(), &settings, credentials, &[])
+                .map(|spec| spec.sftp.unwrap().login)
+        };
+        let key = || Credentials {
+            private_key: Some("KEY TEXT".to_owned()),
+            ..Credentials::default()
+        };
+        let mut entry = sftp_entry();
+
+        entry.login = LoginType::Anonymous;
+        assert!(matches!(
+            build(&entry, Credentials::default()),
+            Ok(Login::Password(password)) if password == "guest@example.org"
+        ));
+
+        for login in [LoginType::Normal, LoginType::Prompt] {
+            entry.login = login;
+            assert!(matches!(
+                build(&entry, password("pw")),
+                Ok(Login::Password(password)) if password == "pw"
+            ));
+            assert!(
+                matches!(build(&entry, key()), Err(SpecError::NoPassword)),
+                "{login:?}: a key is not what this site logs in with"
+            );
+        }
+
+        // A key is enough; a password, when there is one, is the way back.
+        entry.login = LoginType::Key;
+        entry.private_key = "work".to_owned();
+        assert!(matches!(
+            build(&entry, key()),
+            Ok(Login::Key { key, passphrase: None, password: None }) if key == "KEY TEXT"
+        ));
+        let everything = Credentials {
+            password: Some("pw".to_owned()),
+            key_passphrase: Some("open".to_owned()),
+            ..key()
+        };
+        assert!(matches!(
+            build(&entry, everything),
+            Ok(Login::Key { passphrase: Some(passphrase), password: Some(password), .. })
+                if passphrase == "open" && password == "pw"
+        ));
+        assert!(
+            matches!(build(&entry, password("pw")), Err(SpecError::NoKey(name)) if name == "work"),
+            "the key the site names has to be there"
+        );
+
+        // The agent holds the keys: nothing is needed from here.
+        entry.login = LoginType::Agent;
+        assert!(matches!(
+            build(&entry, Credentials::default()),
+            Ok(Login::Agent { socket: None })
+        ));
+
+        // The user name is asked for as with any site.
+        entry.user.clear();
+        assert!(matches!(
+            build(&entry, Credentials::default()),
+            Err(SpecError::NoUser)
+        ));
+    }
+
+    #[test]
+    fn an_sftp_site_goes_through_proxies_that_carry_anything_and_not_through_ftp_ones() {
+        use lightfxp_config::settings::Proxy;
+        let mut settings = Settings::new();
+        let profile = |name: &str, kind: u8| Proxy {
+            name: name.to_owned(),
+            kind,
+            host: "proxy.example.org".to_owned(),
+            port: 1080,
+            user: "pu".to_owned(),
+            prompt_for_password: false,
+        };
+        settings.proxies.profiles = vec![
+            profile("socks4", 1),
+            profile("socks4a", 2),
+            profile("socks5", 3),
+            profile("http", 4),
+            profile("ftp-user-at-host", 5),
+            profile("ftp-open", 12),
+        ];
+        let build = |name: &str| {
+            let mut entry = sftp_entry();
+            entry.proxy = ProxyChoice::Named(name.to_owned());
+            let credentials = Credentials {
+                proxy_password: Some("pp".to_owned()),
+                ..password("pw")
+            };
+            ConnectionSpec::from_site(&entry, SiteOptions::default(), &settings, credentials, &[])
+        };
+        for (name, kind) in [
+            ("socks4", TunnelKind::Socks4),
+            ("socks4a", TunnelKind::Socks4a),
+            ("socks5", TunnelKind::Socks5),
+            ("http", TunnelKind::Http),
+        ] {
+            let spec = build(name).unwrap();
+            let tunnel = spec.sftp_options().unwrap().proxy.unwrap();
+            assert_eq!(tunnel.kind, kind, "{name}");
+            assert_eq!(
+                (
+                    tunnel.host.as_str(),
+                    tunnel.port,
+                    tunnel.user.as_str(),
+                    tunnel.password.as_str()
+                ),
+                ("proxy.example.org", 1080, "pu", "pp")
+            );
+        }
+        for name in ["ftp-user-at-host", "ftp-open"] {
+            assert!(
+                matches!(build(name), Err(SpecError::FtpProxyForSftp(refused)) if refused == name),
+                "{name}: an FTP proxy cannot carry SSH"
+            );
+        }
+        // The same profiles still serve an FTP site.
+        let mut ftp = entry();
+        ftp.proxy = ProxyChoice::Named("ftp-open".to_owned());
+        let spec =
+            ConnectionSpec::from_site(&ftp, SiteOptions::default(), &settings, password("pw"), &[])
+                .unwrap();
+        assert!(spec.ftp_proxy.is_some());
+    }
+
+    #[test]
+    fn an_sftp_address_typed_by_hand() {
+        let settings = Settings::new();
+        let site = Site::parse("sftp://me:secret@ssh.example.org/home/me/").unwrap();
+        let spec = ConnectionSpec::from_address(&site, &settings, &[]);
+        assert_eq!(spec.endpoints, [("ssh.example.org".to_owned(), 22)]);
+        assert_eq!(spec.remote_path, b"/home/me/");
+        let sftp = spec.sftp.as_ref().unwrap();
+        assert!(matches!(&sftp.login, Login::Password(password) if password == "secret"));
+        assert!(
+            sftp.host_keys.is_empty(),
+            "nothing is trusted before it is seen"
+        );
+
+        let other_port = Site::parse("sftp://me@ssh.example.org:2222").unwrap();
+        let spec = ConnectionSpec::from_address(&other_port, &settings, &[]);
+        assert_eq!(spec.endpoints, [("ssh.example.org".to_owned(), 2222)]);
+        assert!(
+            ConnectionSpec::from_address(
+                &Site::parse("ftp://me@ftp.example.org").unwrap(),
+                &settings,
+                &[]
+            )
+            .sftp
+            .is_none()
+        );
     }
 
     #[test]
@@ -952,7 +1298,7 @@ mod tests {
             scheme_of(ConnectionType::FtpImplicit),
             Some(Scheme::ImplicitTls)
         );
-        assert_eq!(scheme_of(ConnectionType::Sftp), None);
+        assert_eq!(scheme_of(ConnectionType::Sftp), Some(Scheme::Sftp));
     }
 
     #[test]

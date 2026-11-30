@@ -7,20 +7,20 @@
 //! moves the bytes, and reports what happened. It never touches the queue
 //! itself: the outcome goes back to the service, which owns it.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use lightfxp_config::choices::SiteToSiteMethod;
 use lightfxp_config::choices::{CaseConversion, TransferMode};
 use lightfxp_config::rules::{RuleAction, SelectiveSet, SkipCandidate, TransferRules};
 use lightfxp_config::{Settings, SiteOptions};
-use lightfxp_ftp::{FtpError, Session, TransferType};
+use lightfxp_ftp::FtpError;
 use lightfxp_proto::xdupe::dupe_names_in_text;
-use lightfxp_proto::{Entry, EntryKind, ListingTime, Precision};
-use tokio::io::{AsyncRead, AsyncSeekExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use lightfxp_proto::{Entry, EntryKind, Precision};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::ascii;
@@ -30,88 +30,10 @@ use crate::decide::{
 };
 use crate::fxp::{self, FxpError, FxpOptions, Side, Unprotectable};
 use crate::limit::{Limiter, Throttled, is_local_network};
+pub use crate::link::Link;
+use crate::link::LinkError;
 use crate::queue::{Direction, Item, Location, Name, Place, Synchronization, Work, order_children};
 use crate::service::{Event, Events, LogKind};
-
-/// A connection to a site, and what the runner needs to know about the site.
-pub struct Link {
-    /// What identifies the site in queue items.
-    pub key: String,
-    /// What to call it.
-    pub name: String,
-    /// The connection.
-    pub session: Session,
-    /// The site's options.
-    pub options: SiteOptions,
-    /// How far east of UTC the site's clock is, in minutes.
-    pub zone_minutes: i32,
-    /// Directory listings fetched while working through the queue, so that
-    /// a folder is listed once and not for every file in it.
-    cache: HashMap<Vec<u8>, Vec<Entry>>,
-    /// A transfer was started on this connection and not seen through: the
-    /// connection has to be settled, or replaced, before it is used again.
-    pub unsettled: bool,
-    /// The connection failed in a way that makes it unusable.
-    pub broken: bool,
-    /// The site refused a text transfer: files go as they are from now on.
-    pub binary_only: bool,
-}
-
-impl Link {
-    /// Wraps a logged-in session.
-    #[must_use]
-    pub fn new(key: String, name: String, session: Session, options: SiteOptions) -> Self {
-        Self {
-            key,
-            name,
-            session,
-            options,
-            zone_minutes: 0,
-            cache: HashMap::new(),
-            unsettled: false,
-            broken: false,
-            binary_only: false,
-        }
-    }
-
-    /// Forgets the listings kept while working: the next run looks afresh.
-    pub fn forget_listings(&mut self) {
-        self.cache.clear();
-    }
-
-    /// Notes what an error means for the connection.
-    fn learn(&mut self, error: &FtpError) {
-        if matches!(
-            error,
-            FtpError::Io(_)
-                | FtpError::Closed
-                | FtpError::Timeout { .. }
-                | FtpError::InvalidReply(_)
-        ) {
-            self.broken = true;
-        }
-    }
-
-    /// The entries of a directory, from memory when it was listed before.
-    async fn listing(&mut self, path: &[u8]) -> Result<&[Entry], FtpError> {
-        if !self.cache.contains_key(path) {
-            let listed = self.session.list(Some(path)).await;
-            let entries = match listed {
-                Ok(listing) => listing.entries,
-                Err(error) => {
-                    self.learn(&error);
-                    return Err(error);
-                }
-            };
-            self.cache.insert(path.to_vec(), entries);
-        }
-        Ok(self.cache.get(path).map_or(&[], Vec::as_slice))
-    }
-
-    fn forget(&mut self, directory: &[u8]) {
-        self.cache.remove(directory);
-    }
-}
 
 /// The two connections a job may use: what the two panes are connected to.
 pub struct Ends<'a> {
@@ -266,14 +188,6 @@ pub enum Outcome {
     Failed(Failure),
 }
 
-/// Today's date, to give a year to listing dates that have none.
-fn today() -> (u16, u8, u8) {
-    let now = now_unix();
-    ListingTime::from_unix_seconds(now).map_or((1970, 1, 1), |time| {
-        (time.year.unwrap_or(1970), time.month, time.day)
-    })
-}
-
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -306,15 +220,6 @@ fn parent_of(path: &Name) -> Name {
     }
 }
 
-fn facts_of_entry(entry: &Entry, zone_minutes: i32) -> Facts {
-    Facts {
-        size: entry.size,
-        modified: entry
-            .modified
-            .and_then(|time| time.to_unix_seconds(today(), zone_minutes)),
-    }
-}
-
 fn local_facts(path: &std::path::Path) -> Option<Facts> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata
@@ -329,47 +234,6 @@ fn local_facts(path: &std::path::Path) -> Option<Facts> {
     })
 }
 
-/// What a site says about a file: from the listing of its folder, or, with
-/// "Request size/date prior to transfer", from `SIZE` and `MDTM` just now.
-async fn remote_facts(
-    link: &mut Link,
-    path: &Name,
-    fresh: bool,
-) -> Result<Option<Facts>, FtpError> {
-    if fresh && link.session.features().size() {
-        let size = match link.session.size(path.as_bytes()).await {
-            Ok(size) => size,
-            // Refused: there is no such file.
-            Err(FtpError::Rejected { .. }) => return Ok(None),
-            Err(error) => {
-                link.learn(&error);
-                return Err(error);
-            }
-        };
-        let zone = link.zone_minutes;
-        let modified = match link.session.modification_time(path.as_bytes()).await {
-            Ok(time) => time.to_unix_seconds(today(), zone),
-            Err(_) => None,
-        };
-        return Ok(Some(Facts {
-            size: Some(size),
-            modified,
-        }));
-    }
-    let name = path.file_name().to_vec();
-    let zone = link.zone_minutes;
-    let parent = parent_of(path);
-    match link.listing(parent.as_bytes()).await {
-        Ok(entries) => Ok(entries
-            .iter()
-            .find(|entry| entry.name == name)
-            .map(|entry| facts_of_entry(entry, zone))),
-        // A folder that cannot be listed holds no such file as far as we know.
-        Err(FtpError::Rejected { .. }) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 /// The transfer rules in force: the site's own when it has any, otherwise
 /// the global ones.
 fn rules_for<'a>(settings: &'a Settings, site: Option<&'a SiteOptions>) -> &'a TransferRules {
@@ -381,18 +245,22 @@ fn rules_for<'a>(settings: &'a Settings, site: Option<&'a SiteOptions>) -> &'a T
     }
 }
 
-fn ftp_failure(link: &mut Link, error: &FtpError) -> Failure {
-    link.learn(error);
-    let dupes = match error {
-        FtpError::Rejected { text, .. } => dupe_names_in_text(text),
-        _ => Vec::new(),
-    };
+/// What a site's error means for the item. What it means for the connection
+/// the link has noted already.
+fn site_failure(link: &Link, error: &LinkError) -> Failure {
     Failure {
         reason: format!("{}: {error}", link.name),
-        // A refusal is the server's considered answer; anything else may pass.
-        retry: !matches!(error, FtpError::Rejected { code, .. } if *code >= 500),
-        dupes,
+        retry: error.worth_retrying(),
+        dupes: error.dupes(),
     }
+}
+
+/// Whether an FTP error leaves the control connection unusable.
+const fn ftp_breaks(error: &FtpError) -> bool {
+    matches!(
+        error,
+        FtpError::Io(_) | FtpError::Closed | FtpError::Timeout { .. } | FtpError::InvalidReply(_)
+    )
 }
 
 fn fxp_failure(source: &mut Link, target: &mut Link, error: &FxpError) -> Failure {
@@ -404,7 +272,9 @@ fn fxp_failure(source: &mut Link, target: &mut Link, error: &FxpError) -> Failur
             } else {
                 target
             };
-            link.learn(error);
+            if ftp_breaks(error) {
+                link.broken = true;
+            }
             if let FtpError::Rejected { text, .. } = error {
                 dupes = dupe_names_in_text(text);
             }
@@ -596,9 +466,9 @@ async fn file(
         Place::Site { .. } => {
             let link = ends.site(&source.place)?;
             let known = if fresh {
-                remote_facts(link, &source.path, true)
+                link.facts(&source.path, true)
                     .await
-                    .map_err(|error| ftp_failure(link, &error))?
+                    .map_err(|error| site_failure(link, &error))?
             } else {
                 None
             };
@@ -617,9 +487,9 @@ async fn file(
         Place::Local => local_facts(&local_path(&target.path)),
         Place::Site { .. } => {
             let link = ends.site(&target.place)?;
-            remote_facts(link, &target.path, fresh)
+            link.facts(&target.path, fresh)
                 .await
-                .map_err(|error| ftp_failure(link, &error))?
+                .map_err(|error| site_failure(link, &error))?
         }
     };
 
@@ -632,24 +502,15 @@ async fn file(
     let wanted = preserve || (target_facts.is_some() && rules_need_dates(&rules));
     if source_facts.modified.is_none() && wanted && source.place != Place::Local {
         let link = ends.site(&source.place)?;
-        let zone = link.zone_minutes;
-        let from_listing = remote_facts(link, &source.path, false)
+        let from_listing = link
+            .facts(&source.path, false)
             .await
             .ok()
             .flatten()
             .and_then(|facts| facts.modified);
         source_facts.modified = match from_listing {
             Some(exact @ (_, Precision::Seconds)) => Some(exact),
-            vaguer => match link.session.features().mdtm().then_some(()) {
-                Some(()) => link
-                    .session
-                    .modification_time(source.path.as_bytes())
-                    .await
-                    .ok()
-                    .and_then(|time| time.to_unix_seconds(today(), zone))
-                    .or(vaguer),
-                None => vaguer,
-            },
+            vaguer => link.exact_date(source.path.as_bytes()).await.or(vaguer),
         };
     }
 
@@ -663,11 +524,7 @@ async fn file(
                 .iter()
                 .flatten()
                 .find(|link| link.key == key)
-                .is_none_or(|link| {
-                    let features = link.session.features();
-                    // A server that was not asked, or did not say, is given the benefit of the doubt.
-                    features.is_empty() || features.rest_stream()
-                })
+                .is_none_or(Link::can_restart)
         });
         can_resume(options.resume_support, server_says)
     };
@@ -756,7 +613,7 @@ async fn file(
                 ends.links
                     .iter()
                     .flatten()
-                    .any(|link| link.key == key && link.session.is_compressed())
+                    .any(|link| link.key == key && link.is_compressed())
             })
     };
     let mut ascii = ascii && !refuses_text(ends);
@@ -795,7 +652,7 @@ async fn file(
                 ));
                 for place in [&source.place, &target.place] {
                     if let Ok(link) = ends.site(place) {
-                        link.session.give_up_compression();
+                        link.give_up_compression();
                     }
                 }
             }
@@ -849,18 +706,13 @@ async fn move_bytes(
         target,
         offset,
         ascii,
-        total,
+        ..
     } = movement;
     let settings = &shared.settings;
-    let transfer_type = if ascii {
-        TransferType::Ascii
-    } else {
-        TransferType::Binary
-    };
     let progress = Progress::new(report.id, report.events.clone(), offset);
     let limit_for = |limiter: &Limiter, link: &Link| {
         let exempt = settings.transfer.no_speed_limit_on_local_network
-            && is_local_network(link.session.peer().ip());
+            && link.peer_ip().is_some_and(is_local_network);
         if exempt {
             Limiter::new(0)
         } else {
@@ -901,15 +753,11 @@ async fn move_bytes(
             } else {
                 Box::new(counted)
             };
-            link.session.set_file_type(transfer_type);
-            link.unsettled = true;
             let received = link
-                .session
-                .retrieve(source.path.as_bytes(), offset, &mut sink)
+                .download(source.path.as_bytes(), offset, &mut sink, ascii)
                 .await;
-            link.unsettled = false;
             let flushed = sink.shutdown().await;
-            let bytes = received.map_err(|error| ftp_failure(link, &error))?;
+            let bytes = received.map_err(|error| site_failure(link, &error))?;
             flushed.map_err(|error| Failure::of_local(&path, &error))?;
             bytes
         }
@@ -934,65 +782,27 @@ async fn move_bytes(
             } else {
                 Box::new(counted)
             };
-            link.session.set_file_type(transfer_type);
-            link.unsettled = true;
             let sent = link
-                .session
-                .store(target.path.as_bytes(), offset, &mut reader)
+                .upload(target.path.as_bytes(), offset, &mut reader, ascii)
                 .await;
-            link.unsettled = false;
-            link.forget(parent_of(&target.path).as_bytes());
-            sent.map_err(|error| ftp_failure(link, &error))?
+            sent.map_err(|error| site_failure(link, &error))?
         }
         Direction::SiteToSite => {
             let (from, to) = ends.pair(&source.place, &target.place)?;
-            let allow_clear =
-                from.options.allow_clear_site_to_site && to.options.allow_clear_site_to_site;
-            let options = FxpOptions {
-                protect: from.session.is_secure()
-                    && to.session.is_secure()
-                    && from.options.secure_site_to_site
-                    && to.options.secure_site_to_site,
-                when_unprotectable: if allow_clear {
-                    Unprotectable::Clear
-                } else {
-                    Unprotectable::Fail
-                },
-                // FlashFXP: the source listens, unless either site's box says otherwise.
-                passive: if from.options.source_uses_active_mode
-                    || to.options.target_uses_passive_mode
-                {
-                    Side::Destination
-                } else {
-                    Side::Source
-                },
-                offset,
-                // FlashFXP "Compression (MODE Z): FXP", when both sites ask for it.
-                compress: from.options.mode_z_site_to_site && to.options.mode_z_site_to_site,
-                ..FxpOptions::default()
-            };
-            from.unsettled = true;
-            to.unsettled = true;
-            let done = fxp::transfer(
-                &mut from.session,
-                &mut to.session,
-                source.path.as_bytes(),
-                target.path.as_bytes(),
-                &options,
-            )
-            .await;
-            from.unsettled = false;
-            to.unsettled = false;
-            to.forget(parent_of(&target.path).as_bytes());
-            let outcome = done.map_err(|error| fxp_failure(from, to, &error))?;
-            // Nothing passed through here to count: report the whole at once.
-            let total = outcome.size.or(total).unwrap_or(0);
-            report.events.send(Event::Progress {
-                id: report.id,
-                bytes: total,
-                bytes_per_second: 0,
-            });
-            total.saturating_sub(offset)
+            // FlashFXP "Site to site method": straight from one server to
+            // the other where both speak FTP and neither site says
+            // otherwise; through this computer for everything else.
+            let indirect = from.options.site_to_site_method == SiteToSiteMethod::Indirect
+                || to.options.site_to_site_method == SiteToSiteMethod::Indirect;
+            if indirect || !from.is_ftp() || !to.is_ftp() {
+                let limits = (
+                    limit_for(&shared.download, from),
+                    limit_for(&shared.upload, to),
+                );
+                relay(movement, from, to, limits, progress).await?
+            } else {
+                direct(movement, from, to, report).await?
+            }
         }
         Direction::LocalCopy => {
             let (from, to) = (local_path(&source.path), local_path(&target.path));
@@ -1006,6 +816,176 @@ async fn move_bytes(
         }
     };
     Ok(moved)
+}
+
+/// A transfer straight from one FTP server to the other (FXP).
+async fn direct(
+    movement: Movement<'_>,
+    from: &mut Link,
+    to: &mut Link,
+    report: &Report<'_>,
+) -> Result<u64, Failure> {
+    let Movement {
+        source,
+        target,
+        offset,
+        total,
+        ..
+    } = movement;
+    let allow_clear = from.options.allow_clear_site_to_site && to.options.allow_clear_site_to_site;
+    let secure = from.options.secure_site_to_site && to.options.secure_site_to_site;
+    // FlashFXP: the source listens, unless either site's box says otherwise.
+    let passive = if from.options.source_uses_active_mode || to.options.target_uses_passive_mode {
+        Side::Destination
+    } else {
+        Side::Source
+    };
+    // FlashFXP "Compression (MODE Z): FXP", when both sites ask for it.
+    let compress = from.options.mode_z_site_to_site && to.options.mode_z_site_to_site;
+    let (Some(source_session), Some(target_session)) = (from.ftp(), to.ftp()) else {
+        return Err(Failure::fatal("not two FTP sites"));
+    };
+    let options = FxpOptions {
+        protect: source_session.is_secure() && target_session.is_secure() && secure,
+        when_unprotectable: if allow_clear {
+            Unprotectable::Clear
+        } else {
+            Unprotectable::Fail
+        },
+        passive,
+        offset,
+        compress,
+        ..FxpOptions::default()
+    };
+    let done = fxp::transfer(
+        source_session,
+        target_session,
+        source.path.as_bytes(),
+        target.path.as_bytes(),
+        &options,
+    )
+    .await;
+    to.forget(parent_of(&target.path).as_bytes());
+    let outcome = done.map_err(|error| fxp_failure(from, to, &error))?;
+    // Nothing passed through here to count: report the whole at once.
+    let total = outcome.size.or(total).unwrap_or(0);
+    report.events.send(Event::Progress {
+        id: report.id,
+        bytes: total,
+        bytes_per_second: 0,
+    });
+    Ok(total.saturating_sub(offset))
+}
+
+/// A transfer from one site to another through this computer: what one
+/// sends is passed to the other as it arrives, and nothing is kept here.
+/// It is how sites that cannot talk to each other exchange files: SFTP on
+/// either side, or FlashFXP's "Indirect" method.
+async fn relay(
+    movement: Movement<'_>,
+    from: &mut Link,
+    to: &mut Link,
+    limits: (Limiter, Limiter),
+    progress: Progress,
+) -> Result<u64, Failure> {
+    let Movement {
+        source,
+        target,
+        offset,
+        ascii,
+        total,
+        ..
+    } = movement;
+    let (from_name, to_name) = (from.name.clone(), to.name.clone());
+    let failed = |name: &str, error: &LinkError| Failure {
+        reason: format!("{name}: {error}"),
+        retry: error.worth_retrying(),
+        dupes: error.dupes(),
+    };
+    let (received, sent) = {
+        let (near, mut far) = tokio::io::duplex(256 * 1024);
+        let mut sink = Throttled::new(near, limits.0);
+        let fetching = async {
+            let received = from
+                .download(source.path.as_bytes(), offset, &mut sink, ascii)
+                .await;
+            // Closing our end is what tells the upload that this is all there is.
+            let _ = sink.shutdown().await;
+            drop(sink);
+            received
+        };
+        tokio::pin!(fetching);
+        // Nothing is asked of the target until the source has given
+        // something, or has finished: a source that refuses leaves no
+        // empty file behind at the other end.
+        let mut head = vec![0u8; 64 * 1024];
+        let (early, got) = tokio::select! {
+            biased;
+            done = &mut fetching => (Some(done), 0),
+            read = far.read(&mut head) => (None, read.unwrap_or(0)),
+        };
+        if let Some(Err(error)) = &early {
+            return Err(failed(&from_name, error));
+        }
+        head.truncate(got);
+        let mut reader = Counting {
+            inner: Throttled::new(std::io::Cursor::new(head).chain(far), limits.1),
+            progress,
+        };
+        let sending = async {
+            let sent = to
+                .upload(target.path.as_bytes(), offset, &mut reader, ascii)
+                .await;
+            // A target that gave up must not leave the source writing into
+            // a pipe nobody reads.
+            drop(reader);
+            sent
+        };
+        if let Some(received) = early {
+            (received, sending.await)
+        } else {
+            tokio::join!(fetching, sending)
+        }
+    };
+    // The side that failed first says why; the other only saw the pipe close.
+    let failure = match (&received, &sent) {
+        (_, Err(error)) if !is_broken_pipe(error) => Some(failed(&to_name, error)),
+        (Err(error), _) => Some(failed(&from_name, error)),
+        (Ok(_), Err(error)) => Some(failed(&to_name, error)),
+        (Ok(_), Ok(_)) => None,
+    };
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let (received, sent) = (received.unwrap_or(0), sent.unwrap_or(0));
+    if received != sent {
+        return Err(Failure::again(format!(
+            "{}: {received} bytes left {from_name} and {sent} reached {to_name}",
+            source.path
+        )));
+    }
+    if !ascii
+        && let Some(expected) = total
+        && offset + sent != expected
+    {
+        return Err(Failure::again(format!(
+            "{}: {} bytes arrived of {expected}",
+            source.path,
+            offset + sent
+        )));
+    }
+    Ok(sent)
+}
+
+/// Whether an error is only the other half of the pipe having gone away.
+fn is_broken_pipe(error: &LinkError) -> bool {
+    use lightfxp_sftp::SftpError;
+    let (LinkError::Ftp(FtpError::Io(error))
+    | LinkError::Sftp(SftpError::Local(error) | SftpError::Io(error))) = error
+    else {
+        return false;
+    };
+    error.kind() == std::io::ErrorKind::BrokenPipe
 }
 
 /// Gives the destination the source's date. Failing to is worth a line in
@@ -1032,32 +1012,12 @@ async fn keep_date(target: &Location, seconds: i64, ends: &mut Ends<'_>, report:
             let Ok(link) = ends.site(&target.place) else {
                 return;
             };
-            if !link.session.features().mfmt() {
-                return;
-            }
-            let Some(time) = ListingTime::from_unix_seconds(unsigned) else {
-                return;
-            };
-            let clock = time.time;
-            let stamp = format!(
-                "{:04}{:02}{:02}{:02}{:02}{:02}",
-                time.year.unwrap_or(1970),
-                time.month,
-                time.day,
-                clock.map_or(0, |clock| clock.hour),
-                clock.map_or(0, |clock| clock.minute),
-                clock.and_then(|clock| clock.second).unwrap_or(0)
-            );
-            if let Err(error) = link
-                .session
-                .set_modification_time(target.path.as_bytes(), &stamp)
-                .await
-            {
-                link.learn(&error);
-                report.note(format!(
+            match link.set_date(target.path.as_bytes(), unsigned).await {
+                Ok(_) => {}
+                Err(error) => report.note(format!(
                     "{}: the date could not be set: {error}",
                     target.path
-                ));
+                )),
             }
         }
     }
@@ -1168,7 +1128,7 @@ async fn children_of(
                 .listing(at.path.as_bytes())
                 .await
                 .map(|entries| remote_children(entries, follow_links));
-            listed.map_err(|error| ftp_failure(link, &error))
+            listed.map_err(|error| site_failure(link, &error))
         }
     }
 }
@@ -1188,20 +1148,20 @@ async fn ensure_folder(at: &Location, ends: &mut Ends<'_>) -> Result<Vec<Child>,
             // Making it is the only reliable way to learn whether it was
             // there: asked to list a folder that does not exist, most
             // servers answer with an empty listing rather than an error.
-            match link.session.mkdir(at.path.as_bytes()).await {
+            match link.mkdir(at.path.as_bytes()).await {
                 Ok(()) => {
-                    link.cache.insert(at.path.as_bytes().to_vec(), Vec::new());
+                    link.remember_empty(at.path.as_bytes());
                     Ok(Vec::new())
                 }
-                Err(refused @ FtpError::Rejected { .. }) => {
+                Err(refused) if refused.is_refusal() => {
                     // Refused: usually because it is there already, and then
                     // what it holds matters.
                     match link.listing(at.path.as_bytes()).await {
                         Ok(entries) => Ok(remote_children(entries, true)),
-                        Err(_) => Err(ftp_failure(link, &refused)),
+                        Err(_) => Err(site_failure(link, &refused)),
                     }
                 }
-                Err(error) => Err(ftp_failure(link, &error)),
+                Err(error) => Err(site_failure(link, &error)),
             }
         }
     }
@@ -1320,8 +1280,8 @@ async fn delete(
             let link = ends.site(&at.place)?;
             link.forget(parent_of(&at.path).as_bytes());
             if !is_folder {
-                let removed = link.session.delete(at.path.as_bytes()).await;
-                return removed.map_err(|error| ftp_failure(link, &error));
+                let removed = link.delete(at.path.as_bytes()).await;
+                return removed.map_err(|error| site_failure(link, &error));
             }
             // Folders are emptied from the deepest up: `stack` holds those
             // still to look into, `emptied` those to remove afterwards.
@@ -1330,7 +1290,7 @@ async fn delete(
             while let Some(folder) = stack.pop() {
                 link.forget(folder.as_bytes());
                 let listed = link.listing(folder.as_bytes()).await.map(<[Entry]>::to_vec);
-                let entries = listed.map_err(|error| ftp_failure(link, &error))?;
+                let entries = listed.map_err(|error| site_failure(link, &error))?;
                 for entry in entries.iter().filter(|entry| !entry.is_dot_entry()) {
                     let path = folder.join(&entry.name);
                     if entry.kind == EntryKind::Directory {
@@ -1338,21 +1298,21 @@ async fn delete(
                             stack.push(path);
                         }
                     } else if deletion_matches(mask, &String::from_utf8_lossy(&entry.name)) {
-                        let removed = link.session.delete(path.as_bytes()).await;
-                        removed.map_err(|error| ftp_failure(link, &error))?;
+                        let removed = link.delete(path.as_bytes()).await;
+                        removed.map_err(|error| site_failure(link, &error))?;
                     }
                 }
                 link.forget(folder.as_bytes());
                 emptied.push(folder);
             }
             for folder in emptied.iter().rev() {
-                let removed = link.session.rmdir(folder.as_bytes()).await;
+                let removed = link.rmdir(folder.as_bytes()).await;
                 // With a mask, a folder that still holds other files stays.
                 if let Err(error) = removed
                     && everything
                     && include_subfolders
                 {
-                    return Err(ftp_failure(link, &error));
+                    return Err(site_failure(link, &error));
                 }
             }
             Ok(())
@@ -1408,8 +1368,8 @@ async fn rename(place: &Place, from: &Name, to: &Name, ends: &mut Ends<'_>) -> R
             let link = ends.site(place)?;
             link.forget(parent_of(from).as_bytes());
             link.forget(parent_of(to).as_bytes());
-            let renamed = link.session.rename(from.as_bytes(), to.as_bytes()).await;
-            renamed.map_err(|error| ftp_failure(link, &error))
+            let renamed = link.rename(from.as_bytes(), to.as_bytes()).await;
+            renamed.map_err(|error| site_failure(link, &error))
         }
     }
 }
@@ -1432,14 +1392,9 @@ async fn command(
         .map(str::trim)
         .filter(|line| !line.is_empty())
     {
-        let reply = link.session.raw(line).await;
-        let reply = reply.map_err(|error| ftp_failure(link, &error))?;
-        if reply.is_negative() {
-            return Err(Failure::fatal(&format!(
-                "{line}: {} {}",
-                reply.code(),
-                reply.text_lossy()
-            )));
+        let answered = link.command(line).await;
+        if let Some(refusal) = answered.map_err(|error| site_failure(link, &error))? {
+            return Err(Failure::fatal(&refusal));
         }
     }
     link.forget_listings();
@@ -1449,13 +1404,8 @@ async fn command(
 /// Tries to bring back to order the connections a cancelled job left in the
 /// middle of a transfer. One that cannot be is marked as broken.
 pub async fn settle(links: &mut [Option<Link>; 2]) {
-    for link in links.iter_mut().flatten().filter(|link| link.unsettled) {
-        let settled = tokio::time::timeout(Duration::from_secs(8), link.session.abort()).await;
-        link.unsettled = false;
-        link.forget_listings();
-        if !matches!(settled, Ok(Ok(()))) {
-            link.broken = true;
-        }
+    for link in links.iter_mut().flatten() {
+        link.settle().await;
     }
 }
 
