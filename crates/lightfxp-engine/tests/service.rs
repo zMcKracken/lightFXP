@@ -2325,3 +2325,186 @@ async fn moving_copies_and_then_removes_and_removes_nothing_that_was_not_copied(
     );
     assert!(!to.path().join("stays.txt").exists());
 }
+
+/// Waits until the left pane is listed with exactly these names.
+async fn shows(engine: &mut Engine, wanted: &[&str]) {
+    wait_for(engine, |event| match event {
+        Event::Listing {
+            pane: PaneId::Left,
+            entries,
+            ..
+        } if names(entries) == wanted => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
+/// A bin for the tests: the thing is put aside under another name, next
+/// to where it was. One thing it refuses, as a bin on a disk without one
+/// would.
+fn bin_beside(path: &std::path::Path) -> Result<(), String> {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    if name.starts_with("no-bin") {
+        return Err(format!("{name} cannot go to the bin here"));
+    }
+    std::fs::rename(path, path.with_file_name(format!("binned-{name}")))
+        .map_err(|error| error.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_deleted_on_this_computer_goes_to_the_bin_if_there_is_one_and_it_is_wanted() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let fill = || {
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::create_dir_all(root.join("full/inner")).unwrap();
+        std::fs::write(root.join("full/inner/deep.txt"), b"deep").unwrap();
+    };
+    fill();
+    let mut engine = service::start(Arc::new(|| {}));
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    let delete = |engine: &Engine, names: &[&str]| {
+        send(
+            engine,
+            Request::Delete {
+                pane: PaneId::Left,
+                names: names.iter().map(|name| name.as_bytes().to_vec()).collect(),
+            },
+        );
+    };
+    send(
+        &engine,
+        Request::OpenLocal {
+            pane: PaneId::Left,
+            path: root.to_owned(),
+        },
+    );
+    assert_eq!(listing(&mut engine, PaneId::Left).await, ["a.txt", "full"]);
+
+    // Wanted by default, but nobody gave the engine a bin: removed for good.
+    assert!(Settings::new().file_browser.delete_to_bin);
+    delete(&engine, &["a.txt", "full"]);
+    assert!(listing(&mut engine, PaneId::Left).await.is_empty());
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+
+    // With a bin: a file, and a folder whole with what is in it.
+    fill();
+    send(&engine, Request::UseBin(Some(bin_beside)));
+    send(&engine, Request::Refresh { pane: PaneId::Left });
+    assert_eq!(listing(&mut engine, PaneId::Left).await, ["a.txt", "full"]);
+    delete(&engine, &["a.txt", "full"]);
+    assert_eq!(
+        listing(&mut engine, PaneId::Left).await,
+        ["binned-a.txt", "binned-full"]
+    );
+    assert_eq!(std::fs::read(root.join("binned-a.txt")).unwrap(), b"a");
+    assert_eq!(
+        std::fs::read(root.join("binned-full/inner/deep.txt")).unwrap(),
+        b"deep"
+    );
+
+    // A bin that cannot take something says so, and the thing stays.
+    std::fs::write(root.join("no-bin.txt"), b"stays").unwrap();
+    send(&engine, Request::Refresh { pane: PaneId::Left });
+    shows(&mut engine, &["binned-a.txt", "binned-full", "no-bin.txt"]).await;
+    delete(&engine, &["no-bin.txt"]);
+    let said = wait_for(&mut engine, |event| match event {
+        Event::Failed {
+            pane: Some(PaneId::Left),
+            message,
+        } => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(said.contains("cannot go to the bin here"), "{said}");
+    assert_eq!(std::fs::read(root.join("no-bin.txt")).unwrap(), b"stays");
+
+    // Not wanted: removed for good, bin or no bin.
+    let mut settings = settings();
+    settings.file_browser.delete_to_bin = false;
+    send(
+        &engine,
+        Request::Configure {
+            settings: Box::new(settings),
+            autosave: None,
+        },
+    );
+    delete(&engine, &["no-bin.txt", "binned-full"]);
+    shows(&mut engine, &["binned-a.txt"]).await;
+    assert!(!root.join("no-bin.txt").exists() && !root.join("binned-full").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_this_computer_in_the_queue_is_weighed_if_the_preferences_say_so() {
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(from.path().join("release/sub")).unwrap();
+    std::fs::write(from.path().join("release/a.bin"), vec![0u8; 3000]).unwrap();
+    std::fs::write(from.path().join("release/sub/b.bin"), vec![0u8; 456]).unwrap();
+    std::fs::write(from.path().join("single.bin"), vec![0u8; 77]).unwrap();
+    let mut engine = service::start(Arc::new(|| {}));
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    for (pane, path) in [(PaneId::Left, from.path()), (PaneId::Right, to.path())] {
+        send(
+            &engine,
+            Request::OpenLocal {
+                pane,
+                path: path.to_owned(),
+            },
+        );
+        listing(&mut engine, pane).await;
+    }
+    let queue = |engine: &Engine| {
+        send(
+            engine,
+            Request::Enqueue {
+                from: PaneId::Left,
+                names: vec![b"release".to_vec(), b"single.bin".to_vec()],
+            },
+        );
+    };
+    let added = |event: &Event| match event {
+        Event::QueueAdded { items, .. } => Some(
+            items
+                .iter()
+                .map(|item| (item.id, item.name.clone(), item.size))
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    };
+
+    // On by default: the folder's weight follows it into the queue; a
+    // file has its own from the start.
+    assert!(Settings::new().transfer.measure_local_folders);
+    queue(&engine);
+    let items = wait_for(&mut engine, added).await;
+    let folder = items.iter().find(|(_, name, _)| name == "release").unwrap();
+    assert_ne!(folder.2, Some(3456), "not known yet when queued");
+    assert!(items.contains(&(folder.0 + 1, "single.bin".to_owned(), Some(77))));
+    let weighed = wait_for(&mut engine, |event| match event {
+        Event::ItemSize { id, size } => Some((*id, *size)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(weighed, (folder.0, 3456));
+
+    // Off: queued the same, and never weighed.
+    let mut settings = settings();
+    settings.transfer.measure_local_folders = false;
+    send(
+        &engine,
+        Request::Configure {
+            settings: Box::new(settings),
+            autosave: None,
+        },
+    );
+    queue(&engine);
+    wait_for(&mut engine, added).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    while let Ok(event) = engine.events.try_recv() {
+        assert!(
+            !matches!(event, Event::ItemSize { .. }),
+            "weighed although turned off"
+        );
+    }
+}

@@ -69,6 +69,8 @@ fn main() -> eframe::Result {
                 );
                 // A real run: "On Transfer Complete" may turn the computer off.
                 app.allow_power_actions();
+                // What is deleted on this computer can go to its bin.
+                app.use_system_bin();
                 // And the clipboard is read, while the monitor is on.
                 watch_clipboard(app.watch_clipboard(), creation.egui_ctx.clone());
                 app

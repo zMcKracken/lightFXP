@@ -69,9 +69,18 @@ impl PaneId {
     pub const BOTH: [Self; 2] = [Self::Left, Self::Right];
 }
 
+/// Something that moves a file or a folder of this computer to the
+/// system's bin, or says why it could not.
+pub type Bin = fn(&std::path::Path) -> Result<(), String>;
+
 /// What the interface asks of the engine.
 #[derive(Debug)]
 pub enum Request {
+    /// FlashFXP `app.browser.delete.recycle`: what to move things to the
+    /// bin with, when the preferences say that is where local deletions
+    /// go. Until one is given they are removed for good: only the program
+    /// a person runs has the person's bin to put things in.
+    UseBin(Option<Bin>),
     /// Connect a pane to a site.
     Connect {
         /// The pane to connect.
@@ -603,6 +612,14 @@ pub enum Event {
         /// The identifiers, in order.
         ids: Vec<u64>,
     },
+    /// FlashFXP `DirSizeWorker`: how much a folder of this computer that
+    /// waits in the queue holds.
+    ItemSize {
+        /// The item.
+        id: u64,
+        /// The total size of the files under the folder, in bytes.
+        size: u64,
+    },
     /// An item changed state.
     ItemState {
         /// The item.
@@ -669,6 +686,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub fn start(wake: Wake) -> Engine {
     let (requests, incoming) = unbounded_channel();
     let (outgoing, events) = unbounded_channel();
+    let (measured, measures) = unbounded_channel();
     let service = Service {
         slots: [Slot::default(), Slot::default()],
         events: Events {
@@ -681,6 +699,9 @@ pub fn start(wake: Wake) -> Engine {
         scheduled_run: None,
         given_up_upload: None,
         arrived: None,
+        bin: None,
+        measured,
+        measures,
         queue: Queue::new(),
         settings: Arc::new(Settings::new()),
         mode: TransferMode::Auto,
@@ -904,6 +925,12 @@ struct Service {
     /// Where the upload just given up on was going, when the preferences
     /// say to remove the folder if that left it empty.
     given_up_upload: Option<Location>,
+    /// What moves local files to the system's bin, when there is one.
+    bin: Option<Bin>,
+    /// Where the sizes of local folders arrive once worked out: the item
+    /// and the bytes.
+    measured: UnboundedSender<(u64, u64)>,
+    measures: UnboundedReceiver<(u64, u64)>,
     /// Where the file just transferred went, when that is a site: a pane
     /// that shows the folder may want to show the file at once.
     arrived: Option<Location>,
@@ -978,6 +1005,11 @@ impl Service {
                     Some(request) => self.handle(request, &mut requests).await,
                     None => return,
                 },
+                Some((id, size)) = self.measures.recv() => {
+                    if self.queue.set_folder_size(id, size) {
+                        self.events.send(Event::ItemSize { id, size });
+                    }
+                }
                 _ = tick.tick() => {
                     self.follow_schedule(now_unix());
                     self.save_if_changed();
@@ -1097,6 +1129,7 @@ impl Service {
             }
             Request::Refresh { pane } => self.refresh(pane, requests).await,
             Request::Raw { pane, line } => self.raw(pane, &line, requests).await,
+            Request::UseBin(bin) => self.bin = bin,
             Request::Delete { pane, names } => {
                 self.operate(pane, Operation::Delete(names), requests).await;
             }
@@ -2357,6 +2390,9 @@ impl Service {
             self.slot(PaneId::Right).link.take(),
         ];
         let mut enter = None;
+        let bin = self
+            .bin
+            .filter(|_| self.settings.file_browser.delete_to_bin);
         let outcome = {
             let mut ends = Ends { links: &mut links };
             match &operation {
@@ -2367,7 +2403,7 @@ impl Service {
                             place: place.clone(),
                             path: within(name),
                         };
-                        outcome = runner::delete_now(&at, is_folder, &mut ends).await;
+                        outcome = runner::delete_now(&at, is_folder, &mut ends, bin).await;
                         if outcome.is_err() {
                             break;
                         }
@@ -2629,6 +2665,42 @@ impl Service {
             .collect();
         self.events.send(Event::QueueAdded { at, items: views });
         self.unsaved = true;
+        self.measure(&ids);
+    }
+
+    /// FlashFXP `DirSizeWorker`: has the folders of this computer among
+    /// these items weighed, aside, so that the queue can say how much is
+    /// left before they are opened.
+    fn measure(&self, ids: &[u64]) {
+        if !self.settings.transfer.measure_local_folders {
+            return;
+        }
+        let follow_links = self.settings.transfer.follow_symbolic_links;
+        for id in ids {
+            let Some(Item {
+                work:
+                    Work::Transfer {
+                        folder: true,
+                        source:
+                            Location {
+                                place: Place::Local,
+                                path,
+                            },
+                        ..
+                    },
+                ..
+            }) = self.queue.get(*id)
+            else {
+                continue;
+            };
+            let (id, folder, measured) = (*id, runner::local_path(path), self.measured.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Some(size) = crate::measure::folder_size(&folder, follow_links) {
+                    // The engine gone is nobody to tell.
+                    let _ = measured.send((id, size));
+                }
+            });
+        }
     }
 
     fn removed(&mut self, ids: Vec<u64>) {

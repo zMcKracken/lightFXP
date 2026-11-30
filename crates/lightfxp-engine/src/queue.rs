@@ -519,6 +519,24 @@ impl Queue {
     // ---- States ------------------------------------------------------------
 
     /// Marks an item as being worked on and counts the attempt.
+    /// Gives a folder that waits to be transferred the size of what is in
+    /// it. Returns whether there was such a folder to give it to.
+    pub fn set_folder_size(&mut self, id: u64, bytes: u64) -> bool {
+        match self.get_mut(id) {
+            Some(Item {
+                work: Work::Transfer {
+                    folder: true, size, ..
+                },
+                state: State::Waiting,
+                ..
+            }) => {
+                *size = Some(bytes);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn start(&mut self, id: u64) {
         if let Some(item) = self.get_mut(id) {
             item.state = State::Active;

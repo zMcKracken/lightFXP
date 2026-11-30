@@ -1511,7 +1511,17 @@ async fn command(
 
 /// Deletes a file, or a folder with all it holds, at once: what a pane is
 /// asked to do, as opposed to an item of the queue.
-pub async fn delete_now(at: &Location, is_folder: bool, ends: &mut Ends<'_>) -> Result<(), String> {
+pub async fn delete_now(
+    at: &Location,
+    is_folder: bool,
+    ends: &mut Ends<'_>,
+    bin: Option<crate::service::Bin>,
+) -> Result<(), String> {
+    // FlashFXP `app.browser.delete.recycle`: what is deleted on this
+    // computer goes to the system's bin, whole, when there is one to use.
+    if let (Place::Local, Some(bin)) = (&at.place, bin) {
+        return bin(&local_path(&at.path));
+    }
     delete(at, is_folder, true, "", ends)
         .await
         .map_err(|failure| failure.reason)

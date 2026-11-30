@@ -6,6 +6,7 @@
 //! window: [`App::show`] draws the whole main window into any `egui::Ui`.
 
 pub mod app;
+pub mod bin;
 pub mod caption;
 pub mod clipboard;
 pub mod demo;

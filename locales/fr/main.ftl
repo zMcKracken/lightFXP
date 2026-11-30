@@ -126,6 +126,7 @@ about-licence = Logiciel libre : vous pouvez le redistribuer et le modifier selo
 files-delete-one = Supprimer { $name } ?
 files-delete-many = Supprimer les { $count } éléments sélectionnés ?
 files-delete-note = Les dossiers sont supprimés avec tout leur contenu.
+files-delete-bin = Ils vont dans la corbeille de cet ordinateur.
 files-rename-label = Nouveau nom
 files-new-folder-label = Nom du dossier
 raw-command-hint = Commande directe pour le panneau actif

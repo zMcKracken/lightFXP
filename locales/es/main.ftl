@@ -126,6 +126,7 @@ about-licence = Software libre: puedes redistribuirlo y modificarlo según los t
 files-delete-one = ¿Eliminar { $name }?
 files-delete-many = ¿Eliminar los { $count } elementos seleccionados?
 files-delete-note = Las carpetas se eliminan con todo su contenido.
+files-delete-bin = Van a la papelera de este equipo.
 files-rename-label = Nuevo nombre
 files-new-folder-label = Nombre de la carpeta
 raw-command-hint = Comando directo para el panel activo

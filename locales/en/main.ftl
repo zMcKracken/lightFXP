@@ -127,6 +127,7 @@ about-licence = Free software: you may redistribute and modify it under the term
 files-delete-one = Delete { $name }?
 files-delete-many = Delete the { $count } selected items?
 files-delete-note = Folders are deleted with everything in them.
+files-delete-bin = They go to the bin of this computer.
 files-rename-label = New name
 files-new-folder-label = Folder name
 raw-command-hint = Raw command for the active pane

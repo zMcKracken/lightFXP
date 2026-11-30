@@ -126,6 +126,7 @@ about-licence = Freie Software: Sie dürfen sie unter den Bedingungen der GNU Ge
 files-delete-one = { $name } löschen?
 files-delete-many = Die { $count } ausgewählten Elemente löschen?
 files-delete-note = Ordner werden mit ihrem gesamten Inhalt gelöscht.
+files-delete-bin = Sie kommen in den Papierkorb dieses Computers.
 files-rename-label = Neuer Name
 files-new-folder-label = Ordnername
 raw-command-hint = Direkter Befehl für das aktive Fenster

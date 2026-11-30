@@ -7,6 +7,7 @@ pub mod decide;
 pub mod fxp;
 pub mod limit;
 pub mod link;
+pub mod measure;
 pub mod queue;
 pub mod runner;
 pub mod search;

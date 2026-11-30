@@ -127,6 +127,7 @@ about-licence = Свободное программное обеспечение
 files-delete-one = Удалить { $name }?
 files-delete-many = Удалить выбранные элементы ({ $count })?
 files-delete-note = Папки удаляются вместе со всем содержимым.
+files-delete-bin = Они попадут в корзину этого компьютера.
 files-rename-label = Новое имя
 files-new-folder-label = Имя папки
 raw-command-hint = Прямая команда для активной панели

@@ -43,6 +43,8 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
 toml = "1.2"
 unic-langid = "0.9.6"
+# The system's bin, for local deletions (the program itself, never its tests).
+trash = "5.4.0"
 
 [build-dependencies]
 # Embeds the icon in the Windows executable; does nothing for other systems.

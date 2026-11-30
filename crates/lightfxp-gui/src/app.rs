@@ -312,6 +312,8 @@ pub struct App {
     pub log_view: model::LogView,
     /// The panes a connection is being made for, left then right.
     connecting: [bool; 2],
+    /// Whether the engine was given the system's bin to delete into.
+    has_bin: bool,
     /// FlashFXP "URL Clipboard Monitor": where the addresses copied on
     /// this computer arrive, once something feeds it.
     clipboard: Option<crate::clipboard::Watch>,
@@ -440,6 +442,7 @@ impl App {
             pane_areas: [egui::Rect::NOTHING; 2],
             log_view: model::LogView::Session,
             connecting: [false; 2],
+            has_bin: false,
             clipboard: None,
             // The demonstration watches nothing.
             clipboard_on: false,
@@ -1370,6 +1373,12 @@ impl App {
                 self.queue
                     .sort_by_key(|item| position(item).map_or(0, |index| index + 1));
             }
+            Event::ItemSize { id, size } => {
+                // A folder of this computer, weighed while it waits.
+                if let Some(item) = self.queue.iter_mut().find(|item| item.id == id) {
+                    item.size = Some(size);
+                }
+            }
             Event::ItemState { id, state } => {
                 self.log_item_state(id, &state);
                 let opened_folder = state == ItemState::Done
@@ -1490,6 +1499,21 @@ impl App {
             Ok(spec) => self.connect_pane(pane, Box::new(spec)),
             Err(error) => self.notice = Some(error.to_string()),
         }
+    }
+
+    /// FlashFXP `app.browser.delete.recycle`: from here on what is deleted
+    /// on this computer goes to the system's bin, while the preferences
+    /// say so. Not called, deletions are for good: a test must never fill
+    /// the bin of whoever runs it.
+    pub fn use_system_bin(&mut self) {
+        self.use_bin(crate::bin::system);
+    }
+
+    /// The same with something else for a bin: what a test deletes goes
+    /// where the test says.
+    pub fn use_bin(&mut self, bin: lightfxp_engine::service::Bin) {
+        self.has_bin = true;
+        self.send(Request::UseBin(Some(bin)));
     }
 
     /// FlashFXP "URL Clipboard Monitor": starts taking up the addresses
@@ -2960,6 +2984,12 @@ impl App {
             return;
         };
         let i18n = &self.i18n;
+        // What is deleted on this computer goes to the bin, or for good.
+        let to_bin = self.has_bin && self.profile.settings.file_browser.delete_to_bin;
+        let (left_local, right_local) = (
+            self.left.security == Security::Local,
+            self.right.security == Security::Local,
+        );
         let (title, go, label) = match prompt {
             FilePrompt::Delete { .. } => ("action-delete", "action-delete", ""),
             FilePrompt::Rename { .. } => ("action-rename", "action-rename", "files-rename-label"),
@@ -2975,7 +3005,11 @@ impl App {
                 ui.set_max_width(440.0);
                 let mut entered = false;
                 match prompt {
-                    FilePrompt::Delete { names, .. } => {
+                    FilePrompt::Delete { names, pane } => {
+                        let local = match pane {
+                            PaneId::Left => left_local,
+                            PaneId::Right => right_local,
+                        };
                         let question =
                             match names.as_slice() {
                                 [(_, only)] => i18n
@@ -2984,7 +3018,11 @@ impl App {
                                     .t_with("files-delete-many", &[("count", many.len().into())]),
                             };
                         ui.label(question);
-                        ui.weak(i18n.t("files-delete-note"));
+                        ui.weak(i18n.t(if local && to_bin {
+                            "files-delete-bin"
+                        } else {
+                            "files-delete-note"
+                        }));
                     }
                     FilePrompt::Rename { to: text, .. }
                     | FilePrompt::NewFolder { name: text, .. } => {

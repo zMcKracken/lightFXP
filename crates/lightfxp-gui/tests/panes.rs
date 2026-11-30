@@ -2106,3 +2106,125 @@ fn the_address_of_a_file_copied_on_this_computer_is_queued_or_transferred() {
         "the password is never written in the log"
     );
 }
+
+#[test]
+fn a_folder_of_this_computer_shows_its_weight_while_it_waits_in_the_queue() {
+    let data = tempfile::tempdir().unwrap();
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(from.path().join("release/sub")).unwrap();
+    std::fs::write(from.path().join("release/a.bin"), vec![0u8; 2_000_000]).unwrap();
+    std::fs::write(from.path().join("release/sub/b.bin"), vec![0u8; 500_000]).unwrap();
+
+    let mut harness = harness_for(app_at(data.path()));
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, from.path().to_owned());
+    harness
+        .state_mut()
+        .open_local(PaneId::Right, to.path().to_owned());
+    wait_until(&mut harness, "both folders", |app| {
+        names(app, PaneId::Left) == ["release"] && app.right.security == Security::Local
+    });
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Left;
+        app.left.selected = [0].into();
+        app.queue_selection();
+    }
+    // `DirSizeWorker`: worked out aside, it arrives after the item.
+    wait_until(&mut harness, "the weight of the folder", |app| {
+        app.queue.len() == 1 && app.queue[0].size == Some(2_500_000)
+    });
+    harness.run();
+    assert!(harness.state().queue[0].folder);
+    assert!(
+        harness.query_by_label_contains("2.38 MB").is_some(),
+        "shown in the queue"
+    );
+    assert!(!to.path().join("release").exists(), "nothing started");
+}
+
+/// A bin for the test: the thing is put aside under another name.
+fn bin_beside(path: &Path) -> Result<(), String> {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    std::fs::rename(path, path.with_file_name(format!("binned-{name}")))
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn what_is_deleted_on_this_computer_goes_to_the_bin_and_the_question_says_so() {
+    let data = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("a.txt"), b"a").unwrap();
+    std::fs::write(local.path().join("b.txt"), b"b").unwrap();
+    let mut harness = harness_for(app_at(data.path()));
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    wait_until(&mut harness, "the local listing", |app| {
+        names(app, PaneId::Left) == ["a.txt", "b.txt"]
+    });
+    let ask = |harness: &mut Harness<'_, App>, row: usize| {
+        let app = harness.state_mut();
+        app.left.selected = [row].into();
+        app.ask_delete(PaneId::Left);
+        harness.run_steps(3);
+    };
+    let confirm = |harness: &mut Harness<'_, App>| {
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Delete")
+            .click();
+    };
+
+    // A run that was given no bin (every test) deletes for good, and says so.
+    ask(&mut harness, 0);
+    assert!(harness.query_by_label_contains("go to the bin").is_none());
+    assert!(
+        harness
+            .query_by_label_contains("deleted with everything in them")
+            .is_some()
+    );
+    confirm(&mut harness);
+    wait_until(&mut harness, "the file gone", |app| {
+        names(app, PaneId::Left) == ["b.txt"]
+    });
+    assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 1);
+
+    // With a bin, as the real program has: said in the question, in
+    // every language, and done.
+    harness.state_mut().use_bin(bin_beside);
+    ask(&mut harness, 0);
+    assert!(harness.query_by_label_contains("go to the bin").is_some());
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(3);
+        harness.render().unwrap();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run_steps(3);
+    confirm(&mut harness);
+    wait_until(&mut harness, "the file in the bin", |app| {
+        names(app, PaneId::Left) == ["binned-b.txt"]
+    });
+    assert_eq!(
+        std::fs::read(local.path().join("binned-b.txt")).unwrap(),
+        b"b"
+    );
+
+    // The preference off: for good again.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .file_browser
+        .delete_to_bin = false;
+    harness.state_mut().apply_settings();
+    ask(&mut harness, 0);
+    assert!(harness.query_by_label_contains("go to the bin").is_none());
+    confirm(&mut harness);
+    wait_until(&mut harness, "nothing left", |app| {
+        names(app, PaneId::Left).is_empty()
+    });
+    assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 0);
+}
