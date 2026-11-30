@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Align, Layout, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
+use lightfxp_config::choices::ListStyle;
 
 use crate::format;
 use crate::i18n::I18n;
@@ -141,6 +142,12 @@ pub struct Look<'a> {
     /// FlashFXP `CDiT`: the sizes folders are listed with count in the
     /// total of what is selected.
     pub folders_in_selection_size: bool,
+    /// FlashFXP "Display: List Icons": every column, or the names alone,
+    /// in rows of the usual height or taller ones.
+    pub list_style: lightfxp_config::choices::ListStyle,
+    /// FlashFXP "Display: Break Menu at (lines)": how many entries a menu
+    /// of sites shows before the rest go under "More". Zero never breaks.
+    pub break_menu_at: usize,
 }
 
 /// Draws a pane and returns what the user did in it. `id` distinguishes the
@@ -161,7 +168,13 @@ pub fn show(
         ..
     } = *look;
     let mut actions = Vec::new();
-    header(ui, pane, active, (i18n, palette, sites), &mut actions);
+    header(
+        ui,
+        pane,
+        active,
+        (i18n, palette, sites, look.break_menu_at),
+        &mut actions,
+    );
 
     let path = ui.add(
         egui::TextEdit::singleline(&mut pane.path)
@@ -230,7 +243,7 @@ fn header(
     ui: &mut egui::Ui,
     pane: &Pane,
     active: bool,
-    (i18n, palette, sites): (&I18n, &Palette, &[SiteChoice]),
+    (i18n, palette, sites, break_menu_at): (&I18n, &Palette, &[SiteChoice], usize),
     actions: &mut Vec<PaneAction>,
 ) {
     ui.horizontal(|ui| {
@@ -299,7 +312,7 @@ fn header(
             let connect = icons::button(ui, Icon::Bolt, &i18n.t("pane-connect"), palette.accent)
                 .on_hover_text(i18n.t("pane-connect-hint"));
             egui::Popup::menu(&connect).show(|ui| {
-                if let Some(action) = connect_menu(ui, pane, i18n, sites) {
+                if let Some(action) = connect_menu(ui, pane, i18n, (sites, break_menu_at)) {
                     actions.push(PaneAction::Activate);
                     actions.push(action);
                 }
@@ -308,12 +321,48 @@ fn header(
     });
 }
 
+/// FlashFXP "Break Menu at (lines)": where a list of that many entries is
+/// cut so that no part of the menu is longer than `at`. Zero never cuts.
+#[must_use]
+pub fn menu_break(entries: usize, at: usize) -> Option<usize> {
+    (at > 0 && entries > at).then_some(at)
+}
+
+/// The entries of a menu of sites, the ones past the break under "More",
+/// and those past the next break under the "More" of that. Returns the
+/// identifier of the site chosen.
+fn site_entries(
+    ui: &mut egui::Ui,
+    sites: &[&SiteChoice],
+    break_at: usize,
+    more: &str,
+) -> Option<String> {
+    let mut chosen = None;
+    let (shown, rest) = match menu_break(sites.len(), break_at) {
+        Some(at) => sites.split_at(at),
+        None => (sites, &[][..]),
+    };
+    for site in shown {
+        if ui.button(&site.name).clicked() {
+            chosen = Some(site.id.clone());
+        }
+    }
+    if !rest.is_empty() {
+        ui.menu_button(more, |ui| {
+            if let Some(id) = site_entries(ui, rest, break_at, more) {
+                chosen = Some(id);
+            }
+        });
+    }
+    chosen
+}
+
 /// The menu that says what a pane shows. Returns what was chosen.
 fn connect_menu(
     ui: &mut egui::Ui,
     pane: &Pane,
     i18n: &I18n,
-    sites: &[SiteChoice],
+    (sites, break_menu_at): (&[SiteChoice], usize),
 ) -> Option<PaneAction> {
     let mut chosen = None;
     let local = pane.security == Security::Local;
@@ -335,25 +384,24 @@ fn connect_menu(
         ui.weak(i18n.t("pane-no-sites"));
     }
     // Sites outside any group first, then one submenu for each group.
-    for site in sites.iter().filter(|site| site.group.is_empty()) {
-        if ui.button(&site.name).clicked() {
-            chosen = Some(PaneAction::Connect(site.id.clone()));
-        }
+    let more = i18n.t("menu-more");
+    let loose: Vec<&SiteChoice> = sites.iter().filter(|site| site.group.is_empty()).collect();
+    if let Some(id) = site_entries(ui, &loose, break_menu_at, &more) {
+        chosen = Some(PaneAction::Connect(id));
     }
     let mut groups: Vec<&str> = sites
         .iter()
         .map(|site| site.group.as_str())
         .filter(|group| !group.is_empty())
         .collect();
-    groups.dedup();
     let mut seen = std::collections::BTreeSet::new();
     groups.retain(|group| seen.insert(*group));
     for group in groups {
         ui.menu_button(group, |ui| {
-            for site in sites.iter().filter(|site| site.group == group) {
-                if ui.button(&site.name).clicked() {
-                    chosen = Some(PaneAction::Connect(site.id.clone()));
-                }
+            let inside: Vec<&SiteChoice> =
+                sites.iter().filter(|site| site.group == group).collect();
+            if let Some(id) = site_entries(ui, &inside, break_menu_at, &more) {
+                chosen = Some(PaneAction::Connect(id));
             }
         });
     }
@@ -454,8 +502,13 @@ fn table(
         full_row_select,
         list_text_size: text_size,
         autosize_columns: autosize,
+        list_style,
         ..
     } = *look;
+    // FlashFXP "Display: List Icons": all that is known of each entry, or
+    // its name alone; with large icons, in taller rows.
+    let details = list_style == ListStyle::Details;
+    let roomy = list_style == ListStyle::LargeIcons;
     let mut clicked = None;
     let mut opened = None;
     let mut context = None;
@@ -474,7 +527,8 @@ fn table(
     // The space the rows leave empty has a menu too: with nothing in the
     // folder there would be no other way to the folder's commands.
     let around = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
-        let row_height = crate::theme::list_text_size(ui, text_size, ROW_HEIGHT);
+        let row_height = crate::theme::list_text_size(ui, text_size, ROW_HEIGHT)
+            + if roomy { 12.0 } else { 0.0 };
         let column = |width: f32| {
             if autosize {
                 Column::auto().at_least(width)
@@ -489,20 +543,21 @@ fn table(
             .sense(Sense::click_and_drag())
             .cell_layout(Layout::left_to_right(Align::Center))
             .column(Column::remainder().at_least(160.0).clip(true))
-            .column(column(64.0))
-            .column(column(118.0))
-            .column(column(84.0))
-            .column(column(70.0))
+            .columns(column(64.0), usize::from(details))
+            .columns(column(118.0), usize::from(details))
+            .columns(column(84.0), usize::from(details))
+            .columns(column(70.0), usize::from(details))
             .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .header(HEADER_HEIGHT, |mut header| {
-                for key in [
+                let keys = [
                     "column-name",
                     "column-size",
                     "column-modified",
                     "column-permissions",
                     "column-owner",
-                ] {
+                ];
+                for key in keys.into_iter().take(if details { keys.len() } else { 1 }) {
                     header.col(|ui| {
                         ui.strong(i18n.t(key));
                     });
@@ -518,7 +573,7 @@ fn table(
                                 egui::Label::new(RichText::new("..").strong()).selectable(false),
                             );
                         });
-                        for _ in 0..4 {
+                        for _ in 0..(if details { 4 } else { 0 }) {
                             row.col(|ui| grid_line(ui, grid_lines));
                         }
                         let response = row.response().on_hover_text(i18n.t("action-up"));
@@ -576,33 +631,37 @@ fn table(
                         };
                         ui.add(egui::Label::new(name).truncate().selectable(false));
                     });
-                    row.col(|ui| {
-                        grid_line(ui, grid_lines);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if let Some(size) = file.size {
-                                ui.add(egui::Label::new(display.size(size)).selectable(false));
-                            }
+                    if details {
+                        row.col(|ui| {
+                            grid_line(ui, grid_lines);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(size) = file.size {
+                                    ui.add(egui::Label::new(display.size(size)).selectable(false));
+                                }
+                            });
                         });
-                    });
-                    row.col(|ui| {
-                        grid_line(ui, grid_lines);
-                        ui.add(egui::Label::new(&file.modified).selectable(false));
-                    });
-                    row.col(|ui| {
-                        grid_line(ui, grid_lines);
-                        ui.add(
-                            egui::Label::new(RichText::new(&file.permissions).monospace().weak())
+                        row.col(|ui| {
+                            grid_line(ui, grid_lines);
+                            ui.add(egui::Label::new(&file.modified).selectable(false));
+                        });
+                        row.col(|ui| {
+                            grid_line(ui, grid_lines);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&file.permissions).monospace().weak(),
+                                )
                                 .selectable(false),
-                        );
-                    });
-                    row.col(|ui| {
-                        grid_line(ui, grid_lines);
-                        ui.add(
-                            egui::Label::new(RichText::new(&file.owner).weak())
-                                .truncate()
-                                .selectable(false),
-                        );
-                    });
+                            );
+                        });
+                        row.col(|ui| {
+                            grid_line(ui, grid_lines);
+                            ui.add(
+                                egui::Label::new(RichText::new(&file.owner).weak())
+                                    .truncate()
+                                    .selectable(false),
+                            );
+                        });
+                    }
 
                     let response = row.response();
                     if response.double_clicked() {
@@ -714,6 +773,17 @@ mod tests {
 
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn a_long_menu_is_cut_where_the_preferences_say() {
+        assert_eq!(menu_break(30, 25), Some(25));
+        assert_eq!(menu_break(26, 25), Some(25));
+        assert_eq!(menu_break(25, 25), None, "it fits as it is");
+        assert_eq!(menu_break(3, 25), None);
+        assert_eq!(menu_break(1000, 0), None, "zero never breaks");
+        assert_eq!(menu_break(2, 1), Some(1));
+        assert_eq!(menu_break(0, 1), None);
+    }
 
     #[test]
     fn a_name_is_marked_by_the_skip_list_first_then_by_the_first_highlight() {

@@ -12,6 +12,7 @@ pub mod edits;
 pub mod format;
 pub mod graph;
 pub mod i18n;
+pub mod icon;
 pub mod live;
 pub mod logfile;
 pub mod model;

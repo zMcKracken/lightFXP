@@ -220,6 +220,28 @@ pub struct LogLine {
     pub time: String,
 }
 
+/// What the status window shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogView {
+    /// The session: everything said to and by the sites.
+    #[default]
+    Session,
+    /// FlashFXP's "Error/Transfer Status": what went wrong, and what was
+    /// said about the queue and the transfers.
+    Transfers,
+}
+
+impl LogView {
+    /// Whether a line belongs in this view.
+    #[must_use]
+    pub fn shows(self, line: &LogLine) -> bool {
+        match self {
+            Self::Session => true,
+            Self::Transfers => line.kind == LogKind::Error || line.side == LogSide::App,
+        }
+    }
+}
+
 /// FlashFXP "Pop up window for login messages": what a site said when it
 /// let us in, from the log of the connection that was just made. The
 /// lines of the `230` reply but the last, which only says the login worked.
@@ -698,5 +720,43 @@ mod tests {
             ..pane
         };
         assert_eq!(none.selection_total(true), (0, 0));
+    }
+
+    #[test]
+    fn the_transfer_view_of_the_log_keeps_errors_and_what_is_said_about_the_queue() {
+        let line = |side, kind| LogLine {
+            side,
+            kind,
+            text: String::new(),
+            time: String::new(),
+        };
+        let all = [
+            line(LogSide::Left, LogKind::Command),
+            line(LogSide::Right, LogKind::Reply),
+            line(LogSide::Right, LogKind::Info),
+            line(LogSide::Left, LogKind::Error),
+            line(LogSide::App, LogKind::Info),
+            line(LogSide::App, LogKind::Error),
+        ];
+        assert_eq!(
+            all.iter()
+                .filter(|line| LogView::Session.shows(line))
+                .count(),
+            6
+        );
+        let kept: Vec<_> = all
+            .iter()
+            .filter(|line| LogView::Transfers.shows(line))
+            .map(|line| (line.side, line.kind))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (LogSide::Left, LogKind::Error),
+                (LogSide::App, LogKind::Info),
+                (LogSide::App, LogKind::Error)
+            ]
+        );
+        assert_eq!(LogView::default(), LogView::Session);
     }
 }

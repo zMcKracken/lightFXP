@@ -5,7 +5,7 @@
 use eframe::egui::{self, RichText};
 
 use crate::i18n::I18n;
-use crate::model::{LogKind, LogLine, LogSide};
+use crate::model::{LogKind, LogLine, LogSide, LogView};
 use crate::theme::Palette;
 
 /// Draws the log panel.
@@ -16,8 +16,15 @@ pub fn show(
     palette: &Palette,
     (timestamps, tags): (bool, bool),
     text_size: Option<f32>,
+    view: &mut LogView,
 ) {
-    ui.label(RichText::new(i18n.t("pane-status")).strong());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(i18n.t("pane-status")).strong());
+        // FlashFXP's two views of the status window.
+        ui.selectable_value(view, LogView::Session, i18n.t("log-view-session"));
+        ui.selectable_value(view, LogView::Transfers, i18n.t("log-view-transfers"));
+    });
+    let view = *view;
 
     let background = palette
         .chosen
@@ -33,7 +40,7 @@ pub fn show(
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    for line in lines {
+                    for line in lines.iter().filter(|line| view.shows(line)) {
                         let tag = match line.side {
                             LogSide::Left => "[L]",
                             LogSide::Right => "[R]",

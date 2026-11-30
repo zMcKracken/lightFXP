@@ -1577,3 +1577,154 @@ fn a_resumed_transfer_shows_what_was_already_there() {
     }
     assert!(harness.query_by_label_contains("62%").is_some());
 }
+
+#[test]
+fn the_icon_the_views_of_the_log_and_the_style_of_the_lists_follow_the_preferences() {
+    use lightfxp_config::choices::ListStyle;
+    use lightfxp_gui::icon::Activity;
+    use lightfxp_gui::model::LogView;
+
+    let mut harness = harness_for(App::demo(Language::English));
+    harness.run_steps(4);
+    let icon_given = |harness: &Harness<'_, App>| {
+        harness
+            .output()
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter())
+            .filter(|command| matches!(command, egui::ViewportCommand::Icon(Some(_))))
+            .count()
+    };
+
+    // The icon says what the program is doing, and is given again only
+    // when that changes, or when it is told to stay as it is.
+    assert_eq!(harness.state().activity(), Activity::Connected);
+    harness.step();
+    assert_eq!(icon_given(&harness), 0, "nothing changed");
+    harness.state_mut().queue_running = true;
+    assert_eq!(harness.state().activity(), Activity::Transferring);
+    harness.step();
+    assert_eq!(icon_given(&harness), 1);
+    harness.step();
+    assert_eq!(icon_given(&harness), 0);
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .single_colour_icon = true;
+    harness.step();
+    assert_eq!(icon_given(&harness), 1, "back to the plain icon");
+    harness.state_mut().queue_running = false;
+    harness.step();
+    assert_eq!(
+        icon_given(&harness),
+        0,
+        "which says nothing of what goes on"
+    );
+
+    // The status window: the session, or what went wrong and what was
+    // said about the queue.
+    assert_eq!(harness.state().log_view, LogView::Session);
+    assert!(harness.query_by_label("[R] SSCN ON").is_some());
+    harness.get_by_label("Transfers and errors").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().log_view, LogView::Transfers);
+    assert!(harness.query_by_label("[R] SSCN ON").is_none());
+    assert!(
+        harness
+            .query_by_label_contains("removed from the queue")
+            .is_some()
+    );
+    assert!(harness.query_by_label_contains("553 X-DUPE").is_some());
+    // (The one of the status window, below the menu of that name.)
+    harness
+        .query_all_by_label("Session")
+        .max_by(|one, other| one.rect().top().total_cmp(&other.rect().top()))
+        .unwrap()
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("[R] SSCN ON").is_some());
+
+    // The lists: every column, or the names alone; with large icons,
+    // rows further apart.
+    let headers = |harness: &Harness<'_, App>| harness.query_all_by_label("Permissions").count();
+    let gap = |harness: &Harness<'_, App>| {
+        let top = |label: &str| {
+            harness
+                .query_all_by_label(label)
+                .map(|node| node.rect().top())
+                .fold(f32::MAX, f32::min)
+        };
+        top("Proof") - top("Sample")
+    };
+    assert_eq!(headers(&harness), 2, "one for each pane");
+    let usual = gap(&harness);
+    harness.state_mut().profile.settings.interface.list_style = ListStyle::List;
+    harness.run_steps(4);
+    assert_eq!(headers(&harness), 0);
+    assert!((gap(&harness) - usual).abs() < 0.5);
+    // (The queue has a "Proof" of its own, further down.)
+    assert!(
+        harness.query_all_by_label("Proof").count() >= 1,
+        "the names stay"
+    );
+    harness.state_mut().profile.settings.interface.list_style = ListStyle::LargeIcons;
+    harness.run_steps(4);
+    assert!(gap(&harness) > usual + 8.0);
+    harness.render().unwrap();
+    // The selection is the same rows whatever the style.
+    assert_eq!(
+        harness
+            .state()
+            .left
+            .selected
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [5, 6, 7]
+    );
+}
+
+#[test]
+fn the_program_starts_on_the_transfer_view_of_the_log_and_cuts_long_menus_if_told_to() {
+    use lightfxp_config::choices::LoginType;
+    use lightfxp_gui::model::LogView;
+
+    let data = tempfile::tempdir().unwrap();
+    {
+        let mut app = app_at(data.path());
+        app.profile.settings.behaviour.start_with_transfer_status = true;
+        app.profile.settings.interface.break_menu_at = 2;
+        app.profile.save_settings().unwrap();
+        for name in ["One", "Two", "Three", "Four", "Five"] {
+            app.site_manager.new_site(&app.i18n);
+            {
+                let draft = app.site_manager.draft.as_mut().unwrap();
+                draft.entry.name = name.to_owned();
+                draft.entry.connection = ConnectionType::Ftp;
+                draft.entry.login = LoginType::Anonymous;
+                draft.addresses = "127.0.0.1:1".to_owned();
+            }
+            assert!(
+                app.site_manager.save(&mut app.profile, &app.i18n),
+                "{:?}",
+                app.site_manager.message
+            );
+        }
+    }
+    let mut harness = harness_for(app_at(data.path()));
+    harness.run_steps(4);
+    assert_eq!(harness.state().log_view, LogView::Transfers);
+
+    // Five sites, two to a part of the menu: two shown, the rest under
+    // "More", and under the "More" of that.
+    click_in_half(&mut harness, "Connect", false);
+    assert!(harness.query_by_label("One").is_some() && harness.query_by_label("Two").is_some());
+    assert!(harness.query_by_label("Three").is_none());
+    harness.get_by_label("More").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Three").is_some() && harness.query_by_label("Four").is_some());
+    assert!(harness.query_by_label("Five").is_none());
+    assert_eq!(harness.query_all_by_label("More").count(), 2);
+}

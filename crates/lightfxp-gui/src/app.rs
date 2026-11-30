@@ -73,6 +73,8 @@ fn starting_folder(profile: &Profile) -> std::path::PathBuf {
 const AUTHOR: &str = "Cesare Vairetti";
 /// The year of the copyright notice.
 const COPYRIGHT_YEAR: &str = "2026";
+/// The icon of the window, on which what the program is doing is marked.
+const WINDOW_ICON: &[u8] = include_bytes!("../../../assets/icon-64.png");
 /// The logo for a light background, and the one for a dark background.
 const LOGO: &[u8] = include_bytes!("../../../assets/logo.png");
 const LOGO_DARK: &[u8] = include_bytes!("../../../assets/logo-dark.png");
@@ -306,6 +308,12 @@ pub struct App {
     text_size_applied: Option<f32>,
     /// Where the two panes were drawn, left then right.
     pane_areas: [egui::Rect; 2],
+    /// Which view of the status window is shown.
+    pub log_view: model::LogView,
+    /// The panes a connection is being made for, left then right.
+    connecting: [bool; 2],
+    /// What the icon of the window last showed, once it was given one.
+    icon_shown: Option<crate::icon::Shown>,
     /// FlashFXP "Transfer Graph": the speed over the last minutes.
     pub speed_graph: crate::graph::SpeedGraph,
     /// When the speed was last read for the graph.
@@ -417,6 +425,9 @@ impl App {
             caption_shown: String::new(),
             text_size_applied: None,
             pane_areas: [egui::Rect::NOTHING; 2],
+            log_view: model::LogView::Session,
+            connecting: [false; 2],
+            icon_shown: None,
             speed_graph: crate::graph::SpeedGraph::default(),
             graph_read_at: None,
             focus_pending: false,
@@ -496,6 +507,10 @@ impl App {
         app.site_manager.open = app.profile.settings.behaviour.open_site_manager_on_startup;
         app.apply_settings();
         app.restore_queue();
+        // FlashFXP "Start with Error/Transfer Status".
+        if app.profile.settings.behaviour.start_with_transfer_status {
+            app.log_view = model::LogView::Transfers;
+        }
         app
     }
 
@@ -982,12 +997,32 @@ impl App {
         }
     }
 
+    fn set_connecting(&mut self, pane: PaneId, connecting: bool) {
+        if let Some(slot) = self.connecting.get_mut(usize::from(pane == PaneId::Right)) {
+            *slot = connecting;
+        }
+    }
+
+    /// What the program is doing, as its icon says it: transferring,
+    /// connecting, connected, or nothing of the kind.
+    #[must_use]
+    pub fn activity(&self) -> crate::icon::Activity {
+        let on_a_site =
+            |view: &Pane| matches!(view.security, Security::Plain | Security::Encrypted(_));
+        crate::icon::Activity::of(
+            self.queue_running,
+            self.connecting.contains(&true),
+            on_a_site(&self.left) || on_a_site(&self.right),
+        )
+    }
+
     /// Connects a pane, and keeps what the addresses of its files will
     /// start with, for "Copy URL".
     fn connect_pane(&mut self, pane: PaneId, spec: Box<ConnectionSpec>) {
         if let Some(slot) = self.url_bases.get_mut(usize::from(pane == PaneId::Right)) {
             *slot = Some(UrlBase::of(&spec));
         }
+        self.set_connecting(pane, true);
         self.send(Request::Connect { pane, spec });
     }
 
@@ -1031,6 +1066,19 @@ impl App {
 
     #[expect(clippy::too_many_lines, reason = "one match arm per kind of event")]
     fn handle_event(&mut self, event: Event) {
+        // A connection being made is over when the pane opens, closes, is
+        // refused or fails.
+        match &event {
+            Event::PaneOpened { pane, .. }
+            | Event::PaneClosed { pane }
+            | Event::CertificateRefused { pane, .. }
+            | Event::HostKeyRefused { pane, .. }
+            | Event::EncryptionRefused { pane, .. }
+            | Event::Failed {
+                pane: Some(pane), ..
+            } => self.set_connecting(*pane, false),
+            _ => {}
+        }
         match event {
             Event::PaneOpened {
                 pane,
@@ -1977,7 +2025,15 @@ impl App {
             });
         }
         let text_size = theme::font_size(&self.profile.settings.fonts.status);
-        log::show(ui, &self.log, &self.i18n, palette, options, text_size);
+        log::show(
+            ui,
+            &self.log,
+            &self.i18n,
+            palette,
+            options,
+            text_size,
+            &mut self.log_view,
+        );
         entered
     }
 
@@ -3011,6 +3067,31 @@ impl App {
         if std::mem::take(&mut self.focus_pending) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        // FlashFXP "Use single color application icon": otherwise the icon
+        // says what the program is doing, and is given again when that changes.
+        let wanted = if self.profile.settings.behaviour.single_colour_icon {
+            crate::icon::Shown::Plain
+        } else {
+            crate::icon::Shown::Saying(self.activity())
+        };
+        if self.icon_shown != Some(wanted)
+            && let Ok(icon) = eframe::icon_data::from_png_bytes(WINDOW_ICON)
+        {
+            let rgba = match wanted {
+                crate::icon::Shown::Saying(activity) => {
+                    crate::icon::with_dot(&icon.rgba, icon.width, icon.height, activity.colour())
+                }
+                crate::icon::Shown::Plain => icon.rgba,
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                egui::IconData {
+                    rgba,
+                    width: icon.width,
+                    height: icon.height,
+                },
+            ))));
+            self.icon_shown = Some(wanted);
+        }
     }
 
     /// FlashFXP "Queue > Schedule At..": opens the window that says when
@@ -3988,6 +4069,8 @@ impl App {
             browser.folders_in_selection_size,
         );
         let list_text_size = theme::font_size(&self.profile.settings.fonts.file_list);
+        let interface = &self.profile.settings.interface;
+        let (list_style, break_menu_at) = (interface.list_style, interface.break_menu_at as usize);
         // FlashFXP "Layout: Main": the two panes side by side, or one above the other.
         let stacked = self.profile.settings.interface.panes
             == lightfxp_config::choices::Orientation::Vertical;
@@ -4002,6 +4085,8 @@ impl App {
             list_text_size,
             autosize_columns,
             folders_in_selection_size,
+            list_style,
+            break_menu_at,
         };
         let mut left_actions = Vec::new();
         let mut right_actions = Vec::new();
