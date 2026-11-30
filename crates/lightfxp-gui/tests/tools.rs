@@ -783,3 +783,188 @@ fn a_program_of_the_preferences_opens_the_file_and_one_that_is_missing_is_said()
             .is_some()
     );
 }
+
+#[test]
+fn the_space_used_under_a_folder_of_a_site_is_counted_as_a_whole_and_part_by_part() {
+    use lightfxp_gui::ui::space::{SpaceAction, Tally};
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(remote.path().join("incoming/Demo/Sample")).unwrap();
+    std::fs::create_dir(remote.path().join("incoming/Empty")).unwrap();
+    std::fs::write(remote.path().join("incoming/readme.nfo"), vec![1u8; 100]).unwrap();
+    std::fs::write(
+        remote.path().join("incoming/Demo/demo.r00"),
+        vec![2u8; 5000],
+    )
+    .unwrap();
+    std::fs::write(remote.path().join("incoming/Demo/demo.nfo"), vec![3u8; 50]).unwrap();
+    std::fs::write(
+        remote.path().join("incoming/Demo/Sample/sample.mkv"),
+        vec![4u8; 700],
+    )
+    .unwrap();
+    std::fs::write(remote.path().join("outside.bin"), vec![5u8; 9000]).unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = harness_for(app);
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    // No site: said, no window.
+    harness.state_mut().open_space();
+    assert!(harness.state().space.is_none());
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "the site", |app| {
+        app.right.security == Security::Plain && app.right.rows.len() == 2
+    });
+    let count_and_wait = |harness: &mut Harness<'_, App>| {
+        harness.state_mut().space_action(SpaceAction::Start);
+        wait_until(harness, "the end of the count", |app| {
+            app.space
+                .as_ref()
+                .is_some_and(|window| !window.running && window.ended.is_some())
+        });
+    };
+
+    // From the menu, with one folder selected: the count starts there.
+    assert_eq!(harness.state().right.rows[0].name, "incoming");
+    harness.state_mut().right.selected = [0].into();
+    harness.get_by_label("Tools").click();
+    harness.run();
+    harness.get_by_label("Space Used on Server…").click();
+    harness.run();
+    assert_eq!(
+        harness.state().space.as_ref().expect("open").start_in,
+        "/incoming"
+    );
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run();
+    harness.render().unwrap();
+
+    // Something typed that cannot be used is said, and nothing is counted.
+    harness.state_mut().space.as_mut().unwrap().depth = "deep".to_owned();
+    harness.get_by_label("Calculate").click();
+    harness.run();
+    assert!(!harness.state().space.as_ref().unwrap().running);
+    assert!(harness.query_by_label_contains("whole numbers").is_some());
+    harness.state_mut().space.as_mut().unwrap().depth.clear();
+
+    // Everything under the folder, and nothing beside it.
+    harness.get_by_label("Calculate").click();
+    wait_until(&mut harness, "the end of the count", |app| {
+        app.space
+            .as_ref()
+            .is_some_and(|window| !window.running && window.ended.is_some())
+    });
+    {
+        let window = harness.state().space.as_ref().unwrap();
+        assert_eq!(
+            window.total,
+            Tally {
+                files: 4,
+                folders: 3,
+                bytes: 5850
+            }
+        );
+        assert_eq!(
+            window.heaviest_first(),
+            [
+                (
+                    "Demo",
+                    Tally {
+                        files: 3,
+                        folders: 1,
+                        bytes: 5750
+                    }
+                ),
+                (
+                    "",
+                    Tally {
+                        files: 1,
+                        folders: 0,
+                        bytes: 100
+                    }
+                ),
+                ("Empty", Tally::default()),
+            ]
+        );
+        assert_eq!(window.ended.map(|ended| ended.stopped), Some(false));
+    }
+    harness.run();
+    assert!(
+        harness
+            .query_by_label_contains("4 files in 3 folders:")
+            .is_some()
+    );
+    assert!(harness.query_by_label("(files in this folder)").is_some());
+
+    // Only so deep: the folder itself, and the count starts afresh.
+    harness.state_mut().space.as_mut().unwrap().depth = "1".to_owned();
+    count_and_wait(&mut harness);
+    assert_eq!(
+        harness.state().space.as_ref().unwrap().total,
+        Tally {
+            files: 1,
+            folders: 2,
+            bytes: 100
+        }
+    );
+
+    // The site is looked through for one asker at a time.
+    harness.state_mut().open_search();
+    harness.state_mut().search.as_mut().unwrap().running = true;
+    harness.state_mut().space_action(SpaceAction::Start);
+    assert_eq!(
+        harness.state().space.as_ref().unwrap().problem,
+        Some("search-busy")
+    );
+    // (A window that says it is searching keeps drawing: a few frames, then.)
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("being searched already")
+            .is_some()
+    );
+    harness.state_mut().search.as_mut().unwrap().running = false;
+    harness.state_mut().space.as_mut().unwrap().running = true;
+    harness
+        .state_mut()
+        .search_action(lightfxp_gui::ui::search::SearchAction::Start);
+    assert_eq!(
+        harness.state().search.as_ref().unwrap().problem,
+        Some("search-busy")
+    );
+    harness.state_mut().space.as_mut().unwrap().running = false;
+    harness.state_mut().search = None;
+
+    // Without a folder selected the count starts where the pane is; the
+    // window goes with the site it was about.
+    harness.state_mut().space_action(SpaceAction::Close);
+    assert!(harness.state().space.is_none());
+    harness.state_mut().right.selected.clear();
+    harness.state_mut().open_space();
+    assert_eq!(harness.state().space.as_ref().unwrap().start_in, "/");
+    count_and_wait(&mut harness);
+    assert_eq!(harness.state().space.as_ref().unwrap().total.bytes, 14_850);
+    harness.state_mut().disconnect(PaneId::Right);
+    wait_until(&mut harness, "the pane closed", |app| {
+        app.right.security == Security::Offline
+    });
+    assert!(harness.state().space.is_none());
+}

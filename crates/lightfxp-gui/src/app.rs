@@ -31,6 +31,7 @@ use crate::ui::queue::{QueueAction, Shift};
 use crate::ui::schedule::{self, ScheduleAction, ScheduleWindow};
 use crate::ui::search::{self, Ended, SearchAction, SearchWindow};
 use crate::ui::site_manager::{Outcome, SiteManager};
+use crate::ui::space::{self, SpaceAction, SpaceWindow};
 use crate::ui::{file_pane, log, queue, site_manager};
 use crate::url::UrlBase;
 use crate::{demo, format};
@@ -266,6 +267,8 @@ pub struct App {
     encryption: Option<EncryptionPrompt>,
     /// FlashFXP "Tools > Server File Search", when its window is open.
     pub search: Option<SearchWindow>,
+    /// FlashFXP "Tools > Calculate Server Space Used", when its window is open.
+    pub space: Option<SpaceWindow>,
     /// The files of sites fetched to be viewed or edited.
     pub edits: Vec<Edit>,
     next_edit: u64,
@@ -356,6 +359,7 @@ impl App {
             host_key: None,
             encryption: None,
             search: None,
+            space: None,
             edits: Vec::new(),
             next_edit: 1,
             work_folder: WorkFolder::default(),
@@ -776,6 +780,13 @@ impl App {
                 {
                     self.search = None;
                 }
+                if self
+                    .space
+                    .as_ref()
+                    .is_some_and(|window| window.pane == pane)
+                {
+                    self.space = None;
+                }
                 let view = self.pane_mut(pane);
                 view.title.clear();
                 view.security = Security::Offline;
@@ -865,13 +876,24 @@ impl App {
             Event::Scheduled(schedule) => self.scheduled = schedule,
             // Said in the log by the engine; the sounds for these come later.
             Event::ScheduleStarted | Event::ScheduleStopped => {}
+            // The engine looks through one site at a time for one asker:
+            // whichever window is waiting takes what comes.
             Event::SearchLooking { pane, folder } => {
-                if let Some(window) = self.search.as_mut().filter(|window| window.pane == pane) {
-                    window.looking_in = String::from_utf8_lossy(&folder).into_owned();
+                let folder = String::from_utf8_lossy(&folder).into_owned();
+                if let Some(window) = self.space.as_mut().filter(|w| w.pane == pane && w.running) {
+                    window.looking_in = folder;
+                } else if let Some(window) =
+                    self.search.as_mut().filter(|w| w.pane == pane && w.running)
+                {
+                    window.looking_in = folder;
                 }
             }
             Event::SearchFound { pane, hits } => {
-                if let Some(window) = self.search.as_mut().filter(|window| window.pane == pane) {
+                if let Some(window) = self.space.as_mut().filter(|w| w.pane == pane && w.running) {
+                    window.count(&hits);
+                } else if let Some(window) =
+                    self.search.as_mut().filter(|w| w.pane == pane && w.running)
+                {
                     window.hits.extend(hits);
                 }
             }
@@ -882,14 +904,20 @@ impl App {
                 unreadable,
                 stopped,
             } => {
-                if let Some(window) = self.search.as_mut().filter(|window| window.pane == pane) {
+                let ended = Ended {
+                    folders,
+                    found,
+                    unreadable,
+                    stopped,
+                };
+                if let Some(window) = self.space.as_mut().filter(|w| w.pane == pane && w.running) {
                     window.running = false;
-                    window.ended = Some(Ended {
-                        folders,
-                        found,
-                        unreadable,
-                        stopped,
-                    });
+                    window.ended = Some(ended);
+                } else if let Some(window) =
+                    self.search.as_mut().filter(|w| w.pane == pane && w.running)
+                {
+                    window.running = false;
+                    window.ended = Some(ended);
                 }
             }
             Event::EncryptionRefused {
@@ -2404,14 +2432,7 @@ impl App {
     /// site of the active pane, or of the other one if only that shows a
     /// site. Without a site there is nothing to search, and that is said.
     pub fn open_search(&mut self) {
-        let on_a_site =
-            |view: &Pane| matches!(view.security, Security::Plain | Security::Encrypted(_));
-        let pane = [self.active, self.active.other()]
-            .into_iter()
-            .find(|pane| match pane {
-                PaneId::Left => on_a_site(&self.left),
-                PaneId::Right => on_a_site(&self.right),
-            });
+        let pane = self.pane_on_a_site();
         let Some(pane) = pane else {
             self.notice = Some(self.i18n.t("search-no-site"));
             return;
@@ -2433,10 +2454,15 @@ impl App {
             .map_or(0, |elapsed| {
                 i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
             });
+        let counting = self.space.as_ref().is_some_and(|window| window.running);
         let Some(window) = &mut self.search else {
             return;
         };
         if window.running {
+            return;
+        }
+        if counting {
+            window.problem = Some("search-busy");
             return;
         }
         match window.criteria(now) {
@@ -3023,8 +3049,86 @@ impl App {
         }
     }
 
-    /// The windows of the tools: search, schedule, view and edit.
+    /// The pane a tool that works on a site is for: the active one if it
+    /// shows a site, else the other if that does.
+    fn pane_on_a_site(&self) -> Option<PaneId> {
+        let on_a_site =
+            |view: &Pane| matches!(view.security, Security::Plain | Security::Encrypted(_));
+        [self.active, self.active.other()]
+            .into_iter()
+            .find(|pane| match pane {
+                PaneId::Left => on_a_site(&self.left),
+                PaneId::Right => on_a_site(&self.right),
+            })
+    }
+
+    /// FlashFXP "Tools > Calculate Server Space Used": opens the window
+    /// for the site of the active pane, starting in the one folder
+    /// selected there, or in the folder the pane shows.
+    pub fn open_space(&mut self) {
+        let Some(pane) = self.pane_on_a_site() else {
+            self.notice = Some(self.i18n.t("search-no-site"));
+            return;
+        };
+        self.notice = None;
+        let view = self.pane_mut(pane);
+        let mut selected = view.selected.iter().copied();
+        let chosen = match (selected.next(), selected.next()) {
+            (Some(index), None) => view
+                .rows
+                .get(index)
+                .filter(|row| row.kind == FileKind::Folder)
+                .map(|row| format!("{}/{}", view.path.trim_end_matches('/'), row.name)),
+            _ => None,
+        };
+        let folder = chosen.unwrap_or_else(|| view.path.clone());
+        self.space = Some(SpaceWindow::new(pane, &view.title.clone(), &folder));
+    }
+
+    /// Does what was asked for in the window that counts the space used.
+    pub fn space_action(&mut self, action: SpaceAction) {
+        let searching = self.search.as_ref().is_some_and(|window| window.running);
+        let Some(window) = &mut self.space else {
+            return;
+        };
+        match action {
+            SpaceAction::Start if window.running => {}
+            SpaceAction::Start if searching => window.problem = Some("search-busy"),
+            SpaceAction::Start => match window.criteria() {
+                Ok(criteria) => {
+                    let folder = String::from_utf8_lossy(&criteria.look_in).into_owned();
+                    window.begin(&folder);
+                    let pane = window.pane;
+                    self.send(Request::Search {
+                        pane,
+                        criteria: Box::new(criteria),
+                    });
+                }
+                Err(problem) => window.problem = Some(problem),
+            },
+            SpaceAction::Stop => self.send(Request::StopSearch),
+            SpaceAction::Close => {
+                if window.running {
+                    self.send(Request::StopSearch);
+                }
+                self.space = None;
+            }
+        }
+    }
+
+    fn space_window(&mut self, ctx: &egui::Context) {
+        let display = self.display();
+        let Some(window) = &mut self.space else {
+            return;
+        };
+        for action in space::show(ctx, window, &self.i18n, display) {
+            self.space_action(action);
+        }
+    }
+
+    /// The windows of the tools: search, space used, schedule, view and edit.
     fn tool_windows(&mut self, ctx: &egui::Context) {
+        self.space_window(ctx);
         self.search_window(ctx);
         self.schedule_window(ctx);
         self.edit_windows(ctx);
@@ -3852,6 +3956,7 @@ impl App {
         let mut run_command = None;
         let mut compare = false;
         let mut open_search = false;
+        let mut open_space = false;
         let mut open_schedule = false;
         let mut open_edits = false;
         let mut language = None;
@@ -3898,6 +4003,7 @@ impl App {
             ui.menu_button(t("menu-tools"), |ui| {
                 compare |= ui.button(t("menu-tools-compare")).clicked();
                 open_search |= ui.button(t("menu-tools-find")).clicked();
+                open_space |= ui.button(t("menu-tools-space")).clicked();
                 ui.checkbox(
                     &mut self.synchronized_browsing,
                     t("menu-tools-sync-browsing"),
@@ -3960,6 +4066,9 @@ impl App {
         }
         if open_search {
             self.open_search();
+        }
+        if open_space {
+            self.open_space();
         }
         if open_schedule {
             self.open_schedule();

@@ -284,3 +284,17 @@ text-read-only = Read only
 text-not-text = Not text: shown as well as it can be, and not editable here.
 text-too-large = Too large to show here.
 text-unreadable = The file could not be read.
+
+## Space used on a server
+
+menu-tools-space = Space Used on Server…
+space-title = Space Used on Server
+space-start-in = Start in
+space-calculate = Calculate
+space-total = { $files } files in { $folders } folders: { $size }
+space-stopped = Stopped before the end: the figures are of what was counted.
+space-files-here = (files in this folder)
+space-column-files = Files
+space-column-folders = Folders
+space-no-folder = Say which folder to start in.
+search-busy = This site is being searched already: wait for that to end, or stop it.

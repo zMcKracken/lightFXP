@@ -283,3 +283,17 @@ text-read-only = Schreibgeschützt
 text-not-text = Kein Text: so gut wie möglich angezeigt und hier nicht bearbeitbar.
 text-too-large = Zu groß, um hier angezeigt zu werden.
 text-unreadable = Die Datei konnte nicht gelesen werden.
+
+## Space used on a server
+
+menu-tools-space = Belegter Speicher auf dem Server…
+space-title = Belegter Speicher auf dem Server
+space-start-in = Beginnen in
+space-calculate = Berechnen
+space-total = { $files } Dateien in { $folders } Ordnern: { $size }
+space-stopped = Vor dem Ende angehalten: Die Zahlen gelten für das bisher Gezählte.
+space-files-here = (Dateien in diesem Ordner)
+space-column-files = Dateien
+space-column-folders = Ordner
+space-no-folder = Geben Sie an, in welchem Ordner begonnen werden soll.
+search-busy = Auf diesem Server läuft bereits eine Suche: Warten Sie, bis sie endet, oder halten Sie sie an.

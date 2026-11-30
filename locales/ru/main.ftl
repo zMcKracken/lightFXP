@@ -285,3 +285,17 @@ text-read-only = Только чтение
 text-not-text = Это не текст: показан как есть и здесь не редактируется.
 text-too-large = Слишком большой, чтобы показать здесь.
 text-unreadable = Не удалось прочитать файл.
+
+## Space used on a server
+
+menu-tools-space = Занятое место на сервере…
+space-title = Занятое место на сервере
+space-start-in = Начать в
+space-calculate = Подсчитать
+space-total = Файлов: { $files }, папок: { $folders }, размер: { $size }
+space-stopped = Остановлено до конца: показано то, что успели подсчитать.
+space-files-here = (файлы в этой папке)
+space-column-files = Файлы
+space-column-folders = Папки
+space-no-folder = Укажите, с какой папки начать.
+search-busy = На этом сайте уже идёт поиск: дождитесь его окончания или остановите.
