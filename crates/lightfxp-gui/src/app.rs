@@ -301,6 +301,8 @@ pub struct App {
     queue_started: Option<std::time::Instant>,
     /// What the window was last told to be called.
     caption_shown: String,
+    /// The size of ordinary text last set, when the preferences set one.
+    text_size_applied: Option<f32>,
     /// FlashFXP "Activate window on connect": to do at the next frame.
     focus_pending: bool,
     /// What a site said at login, while it is shown in a window: the
@@ -406,6 +408,7 @@ impl App {
             completion: None,
             queue_started: None,
             caption_shown: String::new(),
+            text_size_applied: None,
             focus_pending: false,
             login_message: None,
             save_queue: None,
@@ -1863,6 +1866,12 @@ impl App {
         }
         let display = self.display();
         let log_options = (interface.log_timestamps, interface.log_side_tags);
+        // FlashFXP "Fonts: Queue Window" and "Auto size queue list columns".
+        let queue_look = (
+            display,
+            theme::font_size(&self.profile.settings.fonts.queue),
+            self.profile.settings.file_browser.autosize_queue_columns,
+        );
         let mut send_raw = false;
         let mut queue_actions = Vec::new();
         // FlashFXP "Position: Queue / Status" and "Layout: Queue / Status".
@@ -1897,7 +1906,7 @@ impl App {
                             &self.queue_selected,
                             &self.i18n,
                             palette,
-                            display,
+                            queue_look,
                         );
                     });
                 } else if show_log {
@@ -1909,7 +1918,7 @@ impl App {
                         &self.queue_selected,
                         &self.i18n,
                         palette,
-                        display,
+                        queue_look,
                     );
                 }
             });
@@ -1938,7 +1947,8 @@ impl App {
                     field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             });
         }
-        log::show(ui, &self.log, &self.i18n, palette, options);
+        let text_size = theme::font_size(&self.profile.settings.fonts.status);
+        log::show(ui, &self.log, &self.i18n, palette, options, text_size);
         entered
     }
 
@@ -3775,6 +3785,11 @@ impl App {
         let sites = self.prepare_panes();
         let browser = &self.profile.settings.file_browser;
         let (grid_lines, full_row_select) = (browser.grid_lines, browser.full_row_select);
+        let (autosize_columns, folders_in_selection_size) = (
+            browser.autosize_file_columns,
+            browser.folders_in_selection_size,
+        );
+        let list_text_size = theme::font_size(&self.profile.settings.fonts.file_list);
         // FlashFXP "Layout: Main": the two panes side by side, or one above the other.
         let stacked = self.profile.settings.interface.panes
             == lightfxp_config::choices::Orientation::Vertical;
@@ -3786,6 +3801,9 @@ impl App {
             sites: &sites,
             grid_lines,
             full_row_select,
+            list_text_size,
+            autosize_columns,
+            folders_in_selection_size,
         };
         let mut left_actions = Vec::new();
         let mut right_actions = Vec::new();
@@ -3835,6 +3853,12 @@ impl App {
             self.theme_installed = true;
         }
         theme::apply(&ctx, self.theme);
+        // FlashFXP "Fonts: Application": when it changed, not at every frame.
+        let text_size = theme::font_size(&self.profile.settings.fonts.application);
+        if text_size != self.text_size_applied {
+            theme::set_text_size(&ctx, text_size);
+            self.text_size_applied = text_size;
+        }
         let palette = self.palette();
         self.take_events();
         // Before anything is drawn: a key taken here is not also acted

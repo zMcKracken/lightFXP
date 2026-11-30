@@ -15,6 +15,7 @@ pub fn show(
     i18n: &I18n,
     palette: &Palette,
     (timestamps, tags): (bool, bool),
+    text_size: Option<f32>,
 ) {
     ui.label(RichText::new(i18n.t("pane-status")).strong());
 
@@ -64,7 +65,11 @@ pub fn show(
                             .log_queue_completed
                             .filter(|_| line.text.starts_with("Queue completed"))
                             .unwrap_or(colour);
-                        let font = egui::TextStyle::Monospace.resolve(ui.style());
+                        // FlashFXP "Fonts: Status Window".
+                        let mut font = egui::TextStyle::Monospace.resolve(ui.style());
+                        if let Some(size) = text_size {
+                            font.size = size;
+                        }
                         let mut job = egui::text::LayoutJob::default();
                         let mut drawn = 0;
                         let plain = |colour| egui::TextFormat {

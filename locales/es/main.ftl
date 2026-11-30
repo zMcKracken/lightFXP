@@ -66,6 +66,7 @@ pane-secure = Conexión cifrada ({ $protocol })
 pane-insecure = Conexión sin cifrar
 pane-path-hint = Ruta de la carpeta
 pane-summary = Carpetas: { $folders } · Archivos: { $files } · { $size }
+pane-selected = { $count } seleccionados · { $size }
 column-name = Nombre
 column-size = Tamaño
 column-modified = Modificado

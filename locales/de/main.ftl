@@ -66,6 +66,7 @@ pane-secure = Verschlüsselte Verbindung ({ $protocol })
 pane-insecure = Unverschlüsselte Verbindung
 pane-path-hint = Ordnerpfad
 pane-summary = Ordner: { $folders } · Dateien: { $files } · { $size }
+pane-selected = { $count } ausgewählt · { $size }
 column-name = Name
 column-size = Größe
 column-modified = Geändert

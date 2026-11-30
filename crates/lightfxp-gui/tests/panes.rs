@@ -1147,3 +1147,75 @@ fn the_panes_the_queue_and_the_log_are_laid_out_as_the_preferences_say() {
         [5, 6, 7]
     );
 }
+
+#[test]
+fn fonts_columns_and_the_total_of_the_selection_follow_the_preferences() {
+    let mut harness = harness_for(App::demo(Language::English));
+    let height = |harness: &Harness<'_, App>, label: &str| {
+        harness
+            .query_all_by_label(label)
+            .map(|node| node.rect().height())
+            .fold(0.0_f32, f32::max)
+    };
+    harness.run_steps(6);
+
+    // What is selected is counted and weighed under the list: three
+    // parts of ninety megabytes in the pane on the left.
+    assert!(harness.query_by_label_contains("3 selected").is_some());
+    assert!(harness.query_by_label_contains("270").is_some());
+    harness.state_mut().left.selected.clear();
+    harness.run_steps(3);
+    assert!(harness.query_by_label_contains("selected ·").is_none());
+    harness.state_mut().left.selected = [5].into();
+
+    // "Fonts: File Listing" makes the names of the lists larger, and
+    // nothing else; "Fonts: Application" makes everything larger.
+    // (A menu keeps its height whatever is written in it: its width tells.)
+    let width = |harness: &Harness<'_, App>, label: &str| {
+        harness
+            .query_all_by_label(label)
+            .map(|node| node.rect().width())
+            .fold(0.0_f32, f32::max)
+    };
+    let (name, menu, log) = (
+        height(&harness, "Proof"),
+        width(&harness, "Tools"),
+        height(&harness, "[R] SSCN ON"),
+    );
+    assert!(name > 0.0 && menu > 0.0 && log > 0.0);
+    harness.state_mut().profile.settings.fonts.file_list = "Tahoma, 20".to_owned();
+    harness.run_steps(6);
+    assert!(height(&harness, "Proof") > name + 4.0);
+    assert!((width(&harness, "Tools") - menu).abs() < 0.5);
+    assert!((height(&harness, "[R] SSCN ON") - log).abs() < 0.5);
+    harness.state_mut().profile.settings.fonts.status = "18".to_owned();
+    harness.run_steps(6);
+    assert!(height(&harness, "[R] SSCN ON") > log + 3.0);
+    harness.state_mut().profile.settings.fonts.application = "Segoe UI, 17".to_owned();
+    harness.run_steps(6);
+    assert!(width(&harness, "Tools") > menu + 3.0);
+    // Taken back: as it was.
+    {
+        let fonts = &mut harness.state_mut().profile.settings.fonts;
+        fonts.application.clear();
+        fonts.file_list.clear();
+        fonts.status.clear();
+        fonts.queue = "16".to_owned();
+    }
+    harness.run_steps(6);
+    assert!((width(&harness, "Tools") - menu).abs() < 0.5);
+    assert!((height(&harness, "Proof") - name).abs() < 0.5);
+
+    // Columns that keep the width they were given, in the lists and in
+    // the queue: drawn in every language without anything falling over.
+    {
+        let browser = &mut harness.state_mut().profile.settings.file_browser;
+        browser.autosize_file_columns = false;
+        browser.autosize_queue_columns = false;
+    }
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(3);
+    }
+    harness.render().unwrap();
+}

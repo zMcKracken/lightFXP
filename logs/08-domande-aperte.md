@@ -57,7 +57,7 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **69 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **60 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
@@ -66,13 +66,13 @@ Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salva
 | `Updates` | 7 di 7 | `check_automatically`, `check_every_days`, `channel`, `web_proxy`, `web_proxy_address`, `web_proxy_port`, `web_proxy_user` |
 | `Sounds` | 10 di 14 | `connection_lost`, `queue_complete`, `file_exists`, `keep_alive_sent`, `transfer_error`, `schedule_start`, `schedule_end`, `search_completed`, `space_calculated`, `edit_uploaded` |
 | `ViewEdit` | 1 di 8 | `history_includes_uploads` |
-| `Connection` | 2 di 8 | `quality_of_service`, `nat_workaround` |
-| `Transfer` | 3 di 25 | `close_unused_connections`, `disk_buffer_kilobytes`, `measure_local_folders` |
+| `Connection` | 1 di 8 | `nat_workaround` |
+| `Transfer` | 1 di 25 | `measure_local_folders` |
 | `Interface` | 7 di 18 | `folder_tree`, `graph_position`, `list_style`, `break_menu_at`, `show_left_tree`, `show_right_tree`, `show_graph` |
 | `Colours` | 1 di 16 | `progress_existing` |
-| `FileBrowser` | 6 di 16 | `autosize_file_columns`, `autosize_queue_columns`, `tree_auto_expand`, `tree_double_click`, `folders_in_selection_size`, `delete_to_bin` |
-| `Fonts` | 4 di 5 | `application`, `file_list`, `status`, `graph` |
+| `FileBrowser` | 3 di 16 | `tree_auto_expand`, `tree_double_click`, `delete_to_bin` |
+| `Fonts` | 1 di 5 | `graph` |
 | `Graph` | 12 di 13 | `clear_on_connect`, `monitor`, `scale`, `no_hint`, `grid`, `maximum_kbps`, `colour_transfer`, `colour_text`, `colour_grid`, `colour_border`, `colour_graph_background`, `colour_background` |
 | `SiteOptions` | 7 di 61 | `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `sftp_version` |
 
-Come leggerlo: molte sono aspetti dell'interfaccia (colori, caratteri, grafico, albero delle cartelle, barra di sistema), altre sono intere funzioni ancora da scrivere (suoni, visualizza e modifica, aggiornamenti, monitor degli appunti, cache delle cartelle, trasferimenti simultanei, `CCC`, NOOP durante il trasferimento, programma da eseguire dopo un trasferimento). `sftp_version` e `tls_compression` non avranno effetto per scelta (vedi T11 e la fase 8).
+Come leggerlo: restano soprattutto funzioni intere ancora da scrivere (grafico della velocità, albero delle cartelle, trascinamento, monitor degli appunti) e ciò che è stato rimandato per decisione (suoni, icona nell'area di notifica, aggiornamenti: D21, D22). Nel protocollo mancano `CCC`, NOOP durante il trasferimento e i trasferimenti simultanei, che vanno provati con cura contro i server del laboratorio. Quattro opzioni non avranno effetto per scelta: `sftp_version` e `tls_compression` (vedi T11 e la fase 8); `strict_character_encoding`, perché LightFXP tiene i nomi come byte e non prova a indovinare codifiche miste, quindi non c'è nulla da spegnere; `history_includes_uploads`, il cui significato esatto in FlashFXP non è documentato. `nat_workaround` resta un interruttore senza effetto: è un trucco sperimentale di FlashFXP mai descritto. Il conteggio è per difetto in un altro senso: `delete_to_bin`, `drag_drop` e simili compaiono qui finché non c'è la funzione corrispondente.

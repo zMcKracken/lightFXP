@@ -528,6 +528,7 @@ pub fn session_options(
         bind_address: options.bind_address.trim().parse().ok(),
         send_buffer: buffer(options.send_buffer),
         receive_buffer: buffer(options.receive_buffer),
+        quality_of_service: connection.quality_of_service,
         ..SessionOptions::default()
     }
 }
@@ -953,6 +954,22 @@ mod tests {
             spec(&entry, SiteOptions::default()).unwrap_err(),
             SpecError::NoAddress
         );
+    }
+
+    #[test]
+    fn the_network_friendly_mark_of_the_preferences_reaches_every_session() {
+        let options = SiteOptions::default();
+        assert!(!session_options(&options, &Connection::default(), 21, false).quality_of_service);
+        let friendly = Connection {
+            quality_of_service: true,
+            ..Connection::default()
+        };
+        for (port, encrypted) in [(21, false), (990, true), (1337, true)] {
+            assert!(
+                session_options(&options, &friendly, port, encrypted).quality_of_service,
+                "{port}"
+            );
+        }
     }
 
     #[test]

@@ -249,6 +249,56 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
+/// FlashFXP "Fonts": the size a font setting names. The setting is
+/// written as FlashFXP writes it, a name and a size (`Tahoma, 9`), or as
+/// a size alone; the last number in it is the size, in points, kept
+/// between 6 and 48. The name is not used: the fonts are the program's own.
+#[must_use]
+pub fn font_size(setting: &str) -> Option<f32> {
+    setting
+        .split(|character: char| !(character.is_ascii_digit() || character == '.'))
+        .filter_map(|word| word.parse::<f32>().ok())
+        .next_back()
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .map(|size| size.clamp(6.0, 48.0))
+}
+
+/// FlashFXP "Fonts: Application": gives ordinary text this size and every
+/// other kind of text a size in proportion; `None` puts all back as the
+/// interface has it by itself.
+pub fn set_text_size(ctx: &egui::Context, body: Option<f32>) {
+    let usual = egui::Style::default().text_styles;
+    let ordinary = usual
+        .get(&egui::TextStyle::Body)
+        .map_or(12.5, |font| font.size);
+    let scale = body.map_or(1.0, |size| size / ordinary);
+    ctx.all_styles_mut(|style| {
+        for (kind, font) in &usual {
+            if let Some(shown) = style.text_styles.get_mut(kind) {
+                shown.size = font.size * scale;
+            }
+        }
+    });
+}
+
+/// Gives the text of a list a size of its own, for what is drawn in `ui`
+/// from here on. Returns the height its rows need, at least `usual`.
+pub fn list_text_size(ui: &mut egui::Ui, size: Option<f32>, usual: f32) -> f32 {
+    let Some(size) = size else {
+        return usual;
+    };
+    for kind in [
+        egui::TextStyle::Body,
+        egui::TextStyle::Button,
+        egui::TextStyle::Monospace,
+    ] {
+        if let Some(font) = ui.style_mut().text_styles.get_mut(&kind) {
+            font.size = size;
+        }
+    }
+    usual.max(size + 9.5)
+}
+
 /// Switches to a variant.
 pub fn apply(ctx: &egui::Context, theme: Theme) {
     ctx.set_theme(theme.egui_theme());
@@ -402,5 +452,19 @@ mod tests {
         );
         colours.progress_blend = false;
         assert_eq!(colours.progress_fill(theme), chosen);
+    }
+
+    #[test]
+    fn the_size_of_a_font_is_the_last_number_of_its_setting() {
+        assert_eq!(font_size("Tahoma, 9"), Some(9.0));
+        assert_eq!(font_size("13"), Some(13.0));
+        assert_eq!(font_size("Segoe UI 10.5"), Some(10.5));
+        assert_eq!(font_size("Font 2 Name, 11, bold"), Some(11.0));
+        // Kept within what can be read and what fits.
+        assert_eq!(font_size("Tiny, 1"), Some(6.0));
+        assert_eq!(font_size("Huge, 400"), Some(48.0));
+        for none in ["", "Tahoma", "  ", "Tahoma, 0", "..."] {
+            assert_eq!(font_size(none), None, "{none}");
+        }
     }
 }

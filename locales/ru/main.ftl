@@ -66,6 +66,7 @@ pane-secure = Зашифрованное соединение ({ $protocol })
 pane-insecure = Незашифрованное соединение
 pane-path-hint = Путь к папке
 pane-summary = Папок: { $folders } · Файлов: { $files } · { $size }
+pane-selected = Выбрано: { $count } · { $size }
 column-name = Имя
 column-size = Размер
 column-modified = Изменён

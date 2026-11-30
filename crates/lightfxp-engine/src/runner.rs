@@ -343,6 +343,13 @@ pub async fn run(
     result.unwrap_or_else(Outcome::Failed)
 }
 
+/// FlashFXP `DiskBuffer`, in bytes: between 32 and 2048 KB, whatever is
+/// written in the preferences.
+#[must_use]
+pub fn disk_buffer_bytes(kilobytes: u32) -> usize {
+    kilobytes.clamp(32, 2048) as usize * 1024
+}
+
 /// FlashFXP `[run]`: starts the program the preferences name after a file
 /// has been transferred, and does not wait for it. `%f` in its arguments
 /// is the file: where it is on this computer if either end is here, its
@@ -824,8 +831,15 @@ async fn move_bytes(
                     .await
                     .map_err(|error| Failure::of_local(&path, &error))?;
             }
+            // FlashFXP `DiskBuffer`: what arrives is gathered in memory and
+            // written to the disk so much at a time, and in any case
+            // before each report of how far the transfer is.
+            let buffered = tokio::io::BufWriter::with_capacity(
+                disk_buffer_bytes(settings.transfer.disk_buffer_kilobytes),
+                file,
+            );
             let counted = Counting {
-                inner: Throttled::new(file, limit_for(&shared.download, link)),
+                inner: Throttled::new(buffered, limit_for(&shared.download, link)),
                 progress,
             };
             // Text arrives with CR LF line ends; here lines end as this
@@ -1562,7 +1576,21 @@ impl Progress {
     }
 
     fn add(&mut self, bytes: usize) {
+        self.count(bytes);
+        self.report_if_due();
+    }
+
+    /// Counts bytes without saying anything yet.
+    fn count(&mut self, bytes: usize) {
         self.bytes += bytes as u64;
+    }
+
+    /// Whether it is time to say how far the transfer is.
+    fn due(&self) -> bool {
+        self.since.elapsed() >= Self::INTERVAL
+    }
+
+    fn report_if_due(&mut self) {
         let elapsed = self.since.elapsed();
         if elapsed >= Self::INTERVAL {
             self.report(elapsed);
@@ -1603,9 +1631,20 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counting<T> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        // What is said to have arrived is on the disk: before each
+        // report, what was gathered in memory (FlashFXP's `DiskBuffer`) is
+        // written out. A transfer that is dropped, or a process that dies,
+        // loses nothing it had reported.
+        if self.progress.due() {
+            match Pin::new(&mut self.inner).poll_flush(cx) {
+                Poll::Ready(Ok(())) => self.progress.report_if_due(),
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
         let written = Pin::new(&mut self.inner).poll_write(cx, buf);
         if let Poll::Ready(Ok(count)) = written {
-            self.progress.add(count);
+            self.progress.count(count);
         }
         written
     }
@@ -1811,5 +1850,14 @@ mod tests {
             arguments("%f;rm -rf $HOME", "a b"),
             ["a b;rm", "-rf", "$HOME"]
         );
+    }
+
+    #[test]
+    fn the_disk_buffer_stays_within_what_flashfxp_allows() {
+        assert_eq!(disk_buffer_bytes(256), 256 * 1024);
+        assert_eq!(disk_buffer_bytes(0), 32 * 1024);
+        assert_eq!(disk_buffer_bytes(31), 32 * 1024);
+        assert_eq!(disk_buffer_bytes(2048), 2048 * 1024);
+        assert_eq!(disk_buffer_bytes(u32::MAX), 2048 * 1024);
     }
 }

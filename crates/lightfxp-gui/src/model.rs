@@ -71,6 +71,24 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// How many entries are selected, and the total of their sizes. A
+    /// folder's size is what the listing says of the folder itself, not
+    /// of what is in it: it counts only with FlashFXP's `CDiT` setting.
+    #[must_use]
+    pub fn selection_total(&self, with_folders: bool) -> (usize, u64) {
+        let chosen = self
+            .selected
+            .iter()
+            .filter_map(|index| self.rows.get(*index));
+        chosen.fold((0, 0u64), |(count, bytes), row| {
+            let size = match row.kind {
+                FileKind::Folder if !with_folders => 0,
+                _ => row.size.unwrap_or(0),
+            };
+            (count + 1, bytes.saturating_add(size))
+        })
+    }
+
     /// Whether there is a folder above the one shown: what the `..` row
     /// at the top of the list leads to.
     #[must_use]
@@ -642,5 +660,40 @@ mod tests {
         ];
         assert_eq!(login_banner(&plain, LogSide::Right), None);
         assert_eq!(login_banner(&[], LogSide::Right), None);
+    }
+
+    #[test]
+    fn the_total_of_what_is_selected_counts_folders_only_when_told_to() {
+        let row = |name: &str, kind, size| FileRow {
+            name: name.to_owned(),
+            raw_name: name.as_bytes().to_vec(),
+            kind,
+            size,
+            modified: String::new(),
+            permissions: String::new(),
+            owner: String::new(),
+        };
+        let pane = Pane {
+            title: String::new(),
+            security: Security::Local,
+            path: "/".to_owned(),
+            rows: vec![
+                row("folder", FileKind::Folder, Some(4096)),
+                row("a.bin", FileKind::File, Some(1000)),
+                row("b.bin", FileKind::File, Some(500)),
+                row("unknown", FileKind::File, None),
+                row("link", FileKind::Link, Some(7)),
+            ],
+            selected: [0, 1, 3, 4, 99].into(),
+            show_hidden: true,
+        };
+        // Four rows that exist; the folder's own size left out by default.
+        assert_eq!(pane.selection_total(false), (4, 1007));
+        assert_eq!(pane.selection_total(true), (4, 5103));
+        let none = Pane {
+            selected: BTreeSet::new(),
+            ..pane
+        };
+        assert_eq!(none.selection_total(true), (0, 0));
     }
 }

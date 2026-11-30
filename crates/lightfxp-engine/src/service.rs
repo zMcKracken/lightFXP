@@ -2618,6 +2618,7 @@ impl Service {
             // Stopped while connecting again.
             return;
         }
+        self.close_unused(&places).await;
 
         // The speed limits for this item: the session's if set, else the site's.
         let governing = match item.work.direction() {
@@ -2688,6 +2689,32 @@ impl Service {
             cancel,
             answers,
         });
+    }
+
+    /// FlashFXP "Close unused server connections during transfer": a pane
+    /// whose site the item about to be worked on has nothing to do with
+    /// lets go of its connection. It is made again when the pane is next used.
+    async fn close_unused(&mut self, places: &[Place]) {
+        if !self.settings.transfer.close_unused_connections {
+            return;
+        }
+        for pane in PaneId::BOTH {
+            let unused = matches!(
+                &self.slot(pane).view,
+                View::Remote { key, .. } if !places.iter().any(|place| place.key() == Some(key))
+            );
+            if unused && let Some(link) = self.slot(pane).link.take() {
+                self.events.log(
+                    Some(pane),
+                    LogKind::Note,
+                    format!(
+                        "Closing the connection to {}: not used by this transfer",
+                        link.name
+                    ),
+                );
+                link.quit().await;
+            }
+        }
     }
 
     fn give_up(&mut self, id: u64, reason: &str) {

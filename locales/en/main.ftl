@@ -67,6 +67,7 @@ pane-secure = Encrypted connection ({ $protocol })
 pane-insecure = Unencrypted connection
 pane-path-hint = Folder path
 pane-summary = Folders: { $folders } · Files: { $files } · { $size }
+pane-selected = { $count } selected · { $size }
 column-name = Name
 column-size = Size
 column-modified = Modified

@@ -2025,3 +2025,118 @@ async fn a_transfer_stopped_at_any_moment_leaves_a_connection_that_still_works()
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_the_transfer_does_not_use_is_closed_if_the_preferences_say_so() {
+    use lightfxp_engine::queue::{Item, Location, Name, Place, Position, Synchronization, Work};
+
+    for close in [false, true] {
+        let here = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        // Larger than any buffer on the way to the disk, and not a multiple of one.
+        let content: Vec<u8> = (0..700_001u32).map(|index| (index % 251) as u8).collect();
+        std::fs::write(first.path().join("wanted.bin"), &content).unwrap();
+        std::fs::write(second.path().join("other.txt"), b"other").unwrap();
+        let (one, two) = (
+            start_server(first.path().to_owned()).await,
+            start_server(second.path().to_owned()).await,
+        );
+        let mut settings = settings();
+        settings.transfer.close_unused_connections = close;
+        // The smallest buffer FlashFXP allows: many writes for this file.
+        settings.transfer.disk_buffer_kilobytes = 1;
+
+        // A site in each pane; the item is between the first and this computer.
+        let mut engine = service::start(Arc::new(|| {}));
+        let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+        send(
+            &engine,
+            Request::Configure {
+                settings: Box::new(settings.clone()),
+                autosave: None,
+            },
+        );
+        for (pane, address) in [(PaneId::Left, one), (PaneId::Right, two)] {
+            send(
+                &engine,
+                Request::Connect {
+                    pane,
+                    spec: spec(address),
+                },
+            );
+            listing(&mut engine, pane).await;
+        }
+        let target = here.path().join("wanted.bin");
+        send(
+            &engine,
+            Request::AddItems {
+                items: vec![Item::new(Work::Transfer {
+                    folder: false,
+                    source: Location {
+                        place: Place::Site {
+                            key: format!("tester@127.0.0.1:{}", one.port()),
+                            name: "first".to_owned(),
+                        },
+                        path: Name::from("/wanted.bin"),
+                    },
+                    target: Location {
+                        place: Place::Local,
+                        path: Name::from(target.to_str().unwrap()),
+                    },
+                    size: Some(700_001),
+                    synchronization: Synchronization::OneWay,
+                })],
+                position: Position::Bottom,
+            },
+        );
+        send(&engine, Request::Start);
+        let mut said_closed = false;
+        let mut quit_sent = 0;
+        wait_for(&mut engine, |event| match event {
+            Event::Log {
+                pane: Some(PaneId::Right),
+                text,
+                ..
+            } => {
+                said_closed |= text.contains("not used by this transfer");
+                quit_sent += usize::from(text == "QUIT");
+                None
+            }
+            Event::QueueFinished { done, failed, .. } => {
+                assert_eq!((*done, *failed), (1, 0), "close = {close}");
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        assert_eq!(said_closed, close, "close = {close}");
+        assert_eq!(quit_sent, usize::from(close), "close = {close}");
+        // What arrived is what was there, whatever the size of the buffer.
+        assert_eq!(std::fs::read(&target).unwrap(), content, "close = {close}");
+
+        // The pane that lost its connection gets it back when it is used:
+        // said in the log when it was closed, silent when it never was.
+        // (The end of the queue lists both panes again by itself.)
+        let mut again = false;
+        let listed = wait_for(&mut engine, |event| match event {
+            Event::Log {
+                pane: Some(PaneId::Right),
+                text,
+                ..
+            } => {
+                again |= text.contains("again");
+                None
+            }
+            Event::Listing {
+                pane: PaneId::Right,
+                entries,
+                ..
+            } => Some(names(entries)),
+            _ => None,
+        })
+        .await;
+        assert_eq!(listed, ["other.txt"], "close = {close}");
+        assert_eq!(again, close, "close = {close}");
+    }
+}

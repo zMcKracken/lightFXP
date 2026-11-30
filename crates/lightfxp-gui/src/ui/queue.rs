@@ -117,7 +117,7 @@ pub fn show(
     selected: &BTreeSet<u64>,
     i18n: &I18n,
     palette: &Palette,
-    display: format::Display,
+    (display, text_size, autosize): (format::Display, Option<f32>, bool),
 ) -> Vec<QueueAction> {
     let mut actions = Vec::new();
     ui.horizontal(|ui| {
@@ -125,6 +125,16 @@ pub fn show(
         ui.weak(i18n.t_with("queue-items", &[("count", queue.len().into())]));
     });
 
+    // FlashFXP "Fonts: Queue Window" and "Auto size queue list columns":
+    // columns as wide as what is in them, or as wide as they were left.
+    let row_height = crate::theme::list_text_size(ui, text_size, ROW_HEIGHT);
+    let column = |width: f32| {
+        if autosize {
+            Column::auto().at_least(width)
+        } else {
+            Column::initial(width).at_least(40.0)
+        }
+    };
     TableBuilder::new(ui)
         .id_salt("queue")
         .striped(true)
@@ -132,8 +142,8 @@ pub fn show(
         .sense(Sense::click())
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::remainder().at_least(150.0).clip(true))
-        .column(Column::auto().at_least(190.0))
-        .column(Column::auto().at_least(64.0))
+        .column(column(190.0))
+        .column(column(64.0))
         .column(Column::initial(150.0).at_least(100.0))
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
@@ -150,7 +160,7 @@ pub fn show(
             }
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, queue.len(), |mut row| {
+            body.rows(row_height, queue.len(), |mut row| {
                 let Some(item) = queue.get(row.index()) else {
                     return;
                 };

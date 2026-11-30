@@ -124,6 +124,14 @@ pub struct Look<'a> {
     /// FlashFXP "Full row select": the whole row of what is selected is
     /// marked, not its name alone.
     pub full_row_select: bool,
+    /// FlashFXP "Fonts: File Listing": the size of the text of the lists.
+    pub list_text_size: Option<f32>,
+    /// FlashFXP "Auto size file list columns": columns as wide as what
+    /// is in them, or as wide as they were left.
+    pub autosize_columns: bool,
+    /// FlashFXP `CDiT`: the sizes folders are listed with count in the
+    /// total of what is selected.
+    pub folders_in_selection_size: bool,
 }
 
 /// Draws a pane and returns what the user did in it. `id` distinguishes the
@@ -139,12 +147,10 @@ pub fn show(
         i18n,
         palette,
         display,
-        marks,
         sites,
-        grid_lines,
-        full_row_select,
+        folders_in_selection_size,
+        ..
     } = *look;
-    let list_look = (display, marks, (grid_lines, full_row_select));
     let mut actions = Vec::new();
     header(ui, pane, active, (i18n, palette, sites), &mut actions);
 
@@ -178,23 +184,36 @@ pub fn show(
             match background {
                 Some(fill) => {
                     egui::Frame::new().fill(fill).show(ui, |ui| {
-                        table(ui, id, pane, i18n, palette, list_look, &mut actions);
+                        table(ui, id, pane, look, &mut actions);
                     });
                 }
-                None => table(ui, id, pane, i18n, palette, list_look, &mut actions),
+                None => table(ui, id, pane, look, &mut actions),
             }
         },
     );
 
     let (folders, files, bytes) = pane.totals();
-    ui.weak(i18n.t_with(
-        "pane-summary",
-        &[
-            ("folders", folders.into()),
-            ("files", files.into()),
-            ("size", display.size(bytes).into()),
-        ],
-    ));
+    ui.horizontal(|ui| {
+        ui.weak(i18n.t_with(
+            "pane-summary",
+            &[
+                ("folders", folders.into()),
+                ("files", files.into()),
+                ("size", display.size(bytes).into()),
+            ],
+        ));
+        // What is selected, and how much it weighs.
+        if !pane.selected.is_empty() {
+            let (count, bytes) = pane.selection_total(folders_in_selection_size);
+            ui.label(i18n.t_with(
+                "pane-selected",
+                &[
+                    ("count", count.into()),
+                    ("size", display.size(bytes).into()),
+                ],
+            ));
+        }
+    });
     actions
 }
 
@@ -414,11 +433,20 @@ fn table(
     ui: &mut egui::Ui,
     id: &str,
     pane: &mut Pane,
-    i18n: &I18n,
-    palette: &Palette,
-    (display, marks, (grid_lines, full_row_select)): (format::Display, &Marks, (bool, bool)),
+    look: &Look<'_>,
     actions: &mut Vec<PaneAction>,
 ) {
+    let Look {
+        i18n,
+        palette,
+        display,
+        marks,
+        grid_lines,
+        full_row_select,
+        list_text_size: text_size,
+        autosize_columns: autosize,
+        ..
+    } = *look;
     let mut clicked = None;
     let mut opened = None;
     let mut context = None;
@@ -436,6 +464,14 @@ fn table(
     // The space the rows leave empty has a menu too: with nothing in the
     // folder there would be no other way to the folder's commands.
     let around = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+        let row_height = crate::theme::list_text_size(ui, text_size, ROW_HEIGHT);
+        let column = |width: f32| {
+            if autosize {
+                Column::auto().at_least(width)
+            } else {
+                Column::initial(width).at_least(40.0)
+            }
+        };
         TableBuilder::new(ui)
             .id_salt(id)
             .striped(true)
@@ -443,10 +479,10 @@ fn table(
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
             .column(Column::remainder().at_least(160.0).clip(true))
-            .column(Column::auto().at_least(64.0))
-            .column(Column::auto().at_least(118.0))
-            .column(Column::auto().at_least(84.0))
-            .column(Column::auto().at_least(70.0))
+            .column(column(64.0))
+            .column(column(118.0))
+            .column(column(84.0))
+            .column(column(70.0))
             .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .header(HEADER_HEIGHT, |mut header| {
@@ -463,7 +499,7 @@ fn table(
                 }
             })
             .body(|body| {
-                body.rows(ROW_HEIGHT, rows.len() + parent_rows, |mut row| {
+                body.rows(row_height, rows.len() + parent_rows, |mut row| {
                     if row.index() < parent_rows {
                         row.col(|ui| {
                             grid_line(ui, grid_lines);

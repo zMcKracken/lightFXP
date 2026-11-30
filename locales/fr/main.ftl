@@ -66,6 +66,7 @@ pane-secure = Connexion chiffrée ({ $protocol })
 pane-insecure = Connexion non chiffrée
 pane-path-hint = Chemin du dossier
 pane-summary = Dossiers : { $folders } · Fichiers : { $files } · { $size }
+pane-selected = { $count } sélectionnés · { $size }
 column-name = Nom
 column-size = Taille
 column-modified = Modifié

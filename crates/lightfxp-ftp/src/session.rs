@@ -209,6 +209,10 @@ pub struct SessionOptions {
     pub send_buffer: Option<u32>,
     /// Size of the socket receive buffer, in bytes. The system's when absent.
     pub receive_buffer: Option<u32>,
+    /// FlashFXP "Network friendly QoS": mark the packets of every
+    /// connection as bulk data, which routers that care may let wait
+    /// behind traffic that cannot.
+    pub quality_of_service: bool,
     /// A proxy every connection goes through, data connections included.
     pub proxy: Option<Tunnel>,
     /// Compress directory listings (`MODE Z`), where the server can.
@@ -254,6 +258,7 @@ impl Default for SessionOptions {
             bind_address: None,
             send_buffer: None,
             receive_buffer: None,
+            quality_of_service: false,
             proxy: None,
             compress_listings: false,
             compress_uploads: false,
@@ -320,7 +325,30 @@ fn socket_for(peer_is_ipv4: bool, options: &SessionOptions) -> std::io::Result<T
     if let Some(size) = options.receive_buffer {
         socket.set_recv_buffer_size(size)?;
     }
+    if options.quality_of_service {
+        // A network that refuses the mark still carries the connection.
+        let _ = mark_as_bulk(&socket, peer_is_ipv4);
+    }
     Ok(socket)
+}
+
+/// The type of service that says "bulk data: throughput over delay"
+/// (`IPTOS_THROUGHPUT`), which is what file transfers are.
+pub const BULK_TRAFFIC: u32 = 0x08;
+
+/// Marks the packets of a socket as bulk data.
+fn mark_as_bulk(socket: &TcpSocket, ipv4: bool) -> std::io::Result<()> {
+    if ipv4 {
+        return socket.set_tos_v4(BULK_TRAFFIC);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        socket.set_tclass_v6(BULK_TRAFFIC)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        Ok(())
+    }
 }
 
 /// Connects to `target` from the local address and with the buffer sizes
@@ -1671,6 +1699,24 @@ mod tests {
         let socket_small = socket_for(true, &small).unwrap();
         assert!(socket_small.send_buffer_size().unwrap() < socket.send_buffer_size().unwrap());
         assert!(socket_small.recv_buffer_size().unwrap() < socket.recv_buffer_size().unwrap());
+    }
+
+    #[tokio::test]
+    async fn sockets_are_marked_as_bulk_data_only_when_asked() {
+        let plain = socket_for(true, &SessionOptions::default()).unwrap();
+        assert_eq!(plain.tos_v4().unwrap(), 0);
+        let friendly = SessionOptions {
+            quality_of_service: true,
+            ..SessionOptions::default()
+        };
+        let marked = socket_for(true, &friendly).unwrap();
+        assert_eq!(marked.tos_v4().unwrap(), BULK_TRAFFIC);
+        // An IPv6 socket is made and usable whether or not it takes the mark.
+        if let Ok(v6) = socket_for(false, &friendly) {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            assert_eq!(v6.tclass_v6().unwrap(), BULK_TRAFFIC);
+            drop(v6);
+        }
     }
 
     #[tokio::test]
