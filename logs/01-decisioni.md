@@ -34,7 +34,7 @@ LightFXP è una riscrittura in Rust del client FTP/FXP FlashFXP (riferimento: li
 | D20 | Priorità dopo i pacchetti | Far funzionare le opzioni che oggi non hanno effetto; gli strumenti mancanti (ricerca sul server, pianificatore, visualizza e modifica); le schermate per regole e skiplist. | L'import completo da FlashFXP resta in attesa di file veri. |
 | D21 | Aggiornamenti automatici | Per ultimi. | 2026-11-30. Il repository è su un GitLab interno e non c'è ancora una sede pubblica da cui scaricarli (vedi A2 in 08). Le sette opzioni restano nelle preferenze senza effetto fino ad allora. |
 | D22 | Suoni e icona nell'area di notifica | Per ultimi, dopo gli strumenti. | 2026-11-30. Richiedono due librerie in più; non servono a provare il programma. |
-| D23 | Pacchetto per Linux | Un pacchetto `pacman` installabile, con icona e voce nel menu delle applicazioni, da provare su Omarchy (basata su Arch). | 2026-11-30. Chiesto dopo la conclusione dei test in corso. Si costruisce su questa macchina con `cargo xtask package linux`. |
+| D23 | Pacchetto per Linux | Un pacchetto `pacman` installabile, con icona e voce nel menu delle applicazioni, da provare su Omarchy (basata su Arch). | 2026-11-30. Il comando che lo produce è `cargo xtask package linux`, su questa macchina; il pacchetto vero si costruisce **a sviluppo finito**, come chiesto. |
 
 ## Decisioni prese da Claude (modificabili)
 

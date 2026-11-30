@@ -238,3 +238,20 @@ search-bad-date = Le date si scrivono come AAAA-MM-GG.
 search-no-site = Collega prima un pannello a un sito.
 search-go-to = Vai alla cartella
 search-column-folder = Cartella
+
+## Schedule of the queue
+
+schedule-title = Pianifica la coda
+schedule-about = La coda parte da sola nel momento indicato, purché LightFXP sia in esecuzione.
+schedule-start = Avvia il
+schedule-at = alle
+schedule-on-complete = A trasferimento completato
+schedule-as-preferences = Come dicono le preferenze
+schedule-stop = Ferma la coda se non è completata entro il
+schedule-set = Pianifica
+schedule-remove = Rimuovi la pianificazione
+schedule-in-force = La coda parte il { $date } alle { $time }
+schedule-in-force-stop = e viene fermata il { $date } alle { $time } se non ha finito
+schedule-none = Nessuna pianificazione: la coda parte quando la avvii.
+schedule-bad-moment = Le date si scrivono come AAAA-MM-GG e gli orari come HH:MM.
+schedule-stop-before-start = La coda non può essere fermata prima di essere avviata.

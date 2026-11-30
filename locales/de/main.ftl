@@ -238,3 +238,20 @@ search-bad-date = Datumsangaben werden als JJJJ-MM-TT geschrieben.
 search-no-site = Verbinden Sie zuerst ein Fenster mit einem Server.
 search-go-to = Zum Ordner gehen
 search-column-folder = Ordner
+
+## Schedule of the queue
+
+schedule-title = Warteschlange planen
+schedule-about = Die Warteschlange startet zum angegebenen Zeitpunkt von selbst, sofern LightFXP dann läuft.
+schedule-start = Starten am
+schedule-at = um
+schedule-on-complete = Wenn die Übertragung abgeschlossen ist
+schedule-as-preferences = Wie in den Einstellungen
+schedule-stop = Warteschlange anhalten, wenn sie nicht abgeschlossen ist bis zum
+schedule-set = Planen
+schedule-remove = Planung entfernen
+schedule-in-force = Die Warteschlange startet am { $date } um { $time }
+schedule-in-force-stop = und wird am { $date } um { $time } angehalten, wenn sie nicht fertig ist
+schedule-none = Keine Planung: Die Warteschlange startet, wenn Sie sie starten.
+schedule-bad-moment = Datumsangaben werden als JJJJ-MM-TT und Uhrzeiten als HH:MM geschrieben.
+schedule-stop-before-start = Die Warteschlange kann nicht angehalten werden, bevor sie gestartet wurde.

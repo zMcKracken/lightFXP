@@ -238,3 +238,20 @@ search-bad-date = Las fechas se escriben como AAAA-MM-DD.
 search-no-site = Conecta primero un panel a un sitio.
 search-go-to = Ir a la carpeta
 search-column-folder = Carpeta
+
+## Schedule of the queue
+
+schedule-title = Programar la cola
+schedule-about = La cola se inicia sola en el momento indicado, siempre que LightFXP esté en ejecución.
+schedule-start = Iniciar el
+schedule-at = a las
+schedule-on-complete = Al completar la transferencia
+schedule-as-preferences = Como indican las preferencias
+schedule-stop = Detener la cola si no se ha completado el
+schedule-set = Programar
+schedule-remove = Quitar la programación
+schedule-in-force = La cola se inicia el { $date } a las { $time }
+schedule-in-force-stop = y se detiene el { $date } a las { $time } si no ha terminado
+schedule-none = Sin programación: la cola se inicia cuando la inicias.
+schedule-bad-moment = Las fechas se escriben como AAAA-MM-DD y las horas como HH:MM.
+schedule-stop-before-start = La cola no puede detenerse antes de iniciarse.

@@ -239,3 +239,20 @@ search-bad-date = Dates are written as YYYY-MM-DD.
 search-no-site = Connect a panel to a site first.
 search-go-to = Go to folder
 search-column-folder = Folder
+
+## Schedule of the queue
+
+schedule-title = Schedule the Queue
+schedule-about = The queue starts by itself at the moment given, as long as LightFXP is running then.
+schedule-start = Start on
+schedule-at = at
+schedule-on-complete = When the transfer is complete
+schedule-as-preferences = As the preferences say
+schedule-stop = Stop the queue if not completed by
+schedule-set = Schedule
+schedule-remove = Remove the schedule
+schedule-in-force = The queue starts on { $date } at { $time }
+schedule-in-force-stop = and is stopped on { $date } at { $time } if it has not finished
+schedule-none = No schedule: the queue starts when you start it.
+schedule-bad-moment = Dates are written as YYYY-MM-DD and times as HH:MM.
+schedule-stop-before-start = The queue cannot be stopped before it is started.

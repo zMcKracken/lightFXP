@@ -21,8 +21,8 @@ pub use link::{Link, LinkError, Remote};
 pub use queue::{Item, Move, Name, Place, Position, Queue, Work};
 pub use runner::Answer;
 pub use service::{
-    Engine, Event, ItemState, ItemView, LogKind, PaneId, PaneSecurity, Request, TransferKind, Wake,
-    tls_backend,
+    Engine, Event, ItemState, ItemView, LogKind, PaneId, PaneSecurity, Request, Schedule,
+    TransferKind, Wake, tls_backend,
 };
 pub use spec::{
     ConnectionSpec, Credentials, LEGACY_TLS_AVAILABLE, LegacyTls, Protection, SftpSpec, SpecError,

@@ -292,3 +292,150 @@ fn files_are_found_on_the_site_of_a_pane_gone_to_queued_and_fetched() {
     });
     assert!(harness.state().search.is_none());
 }
+
+#[test]
+fn the_queue_is_scheduled_shown_as_scheduled_unscheduled_and_started_by_its_schedule() {
+    use lightfxp_gui::ui::schedule::{ScheduleAction, written};
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("up.bin"), vec![4u8; 2048]).unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = harness_for(app);
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "both panes", |app| {
+        app.left.rows.len() == 1 && app.right.security == Security::Plain
+    });
+    // Something in the queue, not started.
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Left;
+        app.left.selected = [0].into();
+        app.queue_selection();
+    }
+    wait_until(&mut harness, "the item in the queue", |app| {
+        app.queue.len() == 1
+    });
+
+    // The window, from the menu, proposing a start a few minutes from now.
+    harness.get_by_label("Tools").click();
+    harness.run();
+    harness.get_by_label("Schedule…").click();
+    harness.run();
+    {
+        let window = harness.state().schedule_window.as_ref().expect("open");
+        assert!(!window.stop && window.on_complete.is_none());
+        assert_eq!(window.date, written(now() + 600).0);
+    }
+    assert!(harness.query_by_label_contains("No schedule").is_some());
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run();
+    harness.render().unwrap();
+
+    // Something typed that is not a time: said, nothing scheduled.
+    harness.state_mut().schedule_window.as_mut().unwrap().time = "soon".to_owned();
+    harness.get_by_label("Schedule").click();
+    harness.run();
+    assert!(harness.query_by_label_contains("times as HH:MM").is_some());
+    assert!(harness.state().scheduled.is_none());
+    // A stop that is not after the start.
+    // (One reading of the clock for all that follows: a minute may turn.)
+    let tomorrow = now() + 86_400;
+    {
+        let window = harness.state_mut().schedule_window.as_mut().unwrap();
+        (window.date, window.time) = written(tomorrow);
+        window.stop = true;
+        (window.stop_date, window.stop_time) = written(tomorrow - 3600);
+    }
+    harness.state_mut().schedule_action(ScheduleAction::Set);
+    harness.run();
+    assert!(
+        harness
+            .query_by_label_contains("cannot be stopped before it is started")
+            .is_some()
+    );
+    assert!(harness.state().scheduled.is_none());
+
+    // For tomorrow, with a stop two hours later: in force, and shown as
+    // such in the window and at the bottom of the main window.
+    {
+        let window = harness.state_mut().schedule_window.as_mut().unwrap();
+        (window.stop_date, window.stop_time) = written(tomorrow + 7200);
+    }
+    harness.get_by_label("Schedule").click();
+    wait_until(&mut harness, "the schedule in force", |app| {
+        app.scheduled.is_some()
+    });
+    harness.run();
+    let scheduled = harness.state().scheduled.unwrap();
+    assert_eq!(scheduled.start, tomorrow / 60 * 60);
+    assert_eq!(scheduled.stop_by, Some((tomorrow + 7200) / 60 * 60));
+    assert_eq!(
+        harness
+            .query_all_by_label_contains("The queue starts on")
+            .count(),
+        2
+    );
+    assert!(
+        harness
+            .query_by_label_contains("and is stopped on")
+            .is_some()
+    );
+    assert!(
+        !remote.path().join("up.bin").exists(),
+        "nothing moves before its time"
+    );
+
+    // Taken back.
+    harness.get_by_label("Remove the schedule").click();
+    wait_until(&mut harness, "no schedule", |app| app.scheduled.is_none());
+    harness.run();
+    assert!(
+        harness
+            .query_by_label_contains("The queue starts on")
+            .is_none()
+    );
+
+    // For this very minute: the queue starts by itself, and the schedule is spent.
+    {
+        let window = harness.state_mut().schedule_window.as_mut().unwrap();
+        (window.date, window.time) = written(now());
+        window.stop = false;
+    }
+    harness.state_mut().schedule_action(ScheduleAction::Set);
+    wait_until(&mut harness, "the upload started by the schedule", |_| {
+        std::fs::read(remote.path().join("up.bin")).is_ok_and(|content| content.len() == 2048)
+    });
+    wait_until(&mut harness, "the schedule spent", |app| {
+        app.scheduled.is_none() && !app.queue_running
+    });
+
+    harness.get_by_label("Close").click();
+    harness.run();
+    assert!(harness.state().schedule_window.is_none());
+}

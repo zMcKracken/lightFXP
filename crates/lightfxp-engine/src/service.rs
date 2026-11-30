@@ -191,6 +191,11 @@ pub enum Request {
         /// Show where it goes.
         target: bool,
     },
+    /// FlashFXP "Queue > Schedule At..": start the queue by itself at a
+    /// moment to come. Replaces a schedule made before.
+    Schedule(Schedule),
+    /// Forget the schedule: the queue starts when someone starts it.
+    Unschedule,
     /// FlashFXP "Tools > Server File Search": look through the folders of
     /// the site a pane shows. What is found arrives as it is found.
     Search {
@@ -360,6 +365,22 @@ impl ItemView {
     }
 }
 
+/// FlashFXP "Queue > Schedule At..": when the queue is to be started by
+/// itself, and what happens around that run. Times are seconds since 1970
+/// UTC. The program has to be running when the moment comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    /// FlashFXP "Start on". A moment already past starts the queue at once.
+    pub start: u64,
+    /// FlashFXP "Stop Queue if not completed by": the run is stopped at
+    /// this moment if it is still going, and what was to happen at its
+    /// end happens then.
+    pub stop_by: Option<u64>,
+    /// FlashFXP "On Transfer Complete" for this run, in place of the
+    /// preferences' choice.
+    pub on_complete: Option<OnComplete>,
+}
+
 /// What the engine tells the interface.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -395,6 +416,13 @@ pub enum Event {
         /// The text.
         text: String,
     },
+    /// The schedule in force changed: the one given, or none any more
+    /// (taken back, or its moment came).
+    Scheduled(Option<Schedule>),
+    /// The moment of the schedule came and the queue was started.
+    ScheduleStarted,
+    /// A scheduled run was stopped because its time was up.
+    ScheduleStopped,
     /// A search is now looking in this folder.
     SearchLooking {
         /// The pane.
@@ -565,6 +593,8 @@ pub fn start(wake: Wake) -> Engine {
         },
         backlog: VecDeque::new(),
         deferred: Vec::new(),
+        schedule: None,
+        scheduled_run: None,
         given_up_upload: None,
         arrived: None,
         queue: Queue::new(),
@@ -782,6 +812,11 @@ struct Service {
     backlog: VecDeque<Request>,
     /// Requests that have to wait for the item being worked on to end.
     deferred: Vec<Request>,
+    /// The schedule waiting for its moment.
+    schedule: Option<Schedule>,
+    /// What a run started by a schedule goes by until it ends: when to
+    /// stop it, and what to do at its end.
+    scheduled_run: Option<(Option<u64>, Option<OnComplete>)>,
     /// Where the upload just given up on was going, when the preferences
     /// say to remove the folder if that left it empty.
     given_up_upload: Option<Location>,
@@ -803,6 +838,13 @@ struct Service {
     job: Option<Job>,
     /// The ident service, while it runs.
     ident: Option<IdentServer>,
+}
+
+/// Now, in seconds since 1970 UTC.
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// The key a connection goes by in queue items.
@@ -853,6 +895,7 @@ impl Service {
                     None => return,
                 },
                 _ = tick.tick() => {
+                    self.follow_schedule(now_unix());
                     self.save_if_changed();
                     if self.job.is_none() {
                         self.keep_alive().await;
@@ -1011,6 +1054,19 @@ impl Service {
             }
             Request::Reveal { id, source, target } => {
                 self.reveal(id, source, target, requests).await;
+            }
+            Request::Schedule(schedule) => {
+                if schedule.stop_by.is_some_and(|end| end <= schedule.start) {
+                    self.fail(None, "The queue cannot be stopped before it is started.");
+                } else {
+                    self.schedule = Some(schedule);
+                    self.events.send(Event::Scheduled(Some(schedule)));
+                }
+            }
+            Request::Unschedule => {
+                if self.schedule.take().is_some() {
+                    self.events.send(Event::Scheduled(None));
+                }
             }
             Request::Search { pane, criteria } => self.search(pane, &criteria, requests).await,
             // Nothing is being looked for: there is nothing to stop.
@@ -2292,6 +2348,7 @@ impl Service {
 
     /// The queue is no longer being worked through.
     fn stopped(&mut self) {
+        self.scheduled_run = None;
         self.stop_after_current = false;
         if self.running {
             self.running = false;
@@ -2311,6 +2368,8 @@ impl Service {
     }
 
     fn abort(&mut self) {
+        // Stopped by hand or by its schedule: either way that run is over.
+        self.scheduled_run = None;
         if let Some(job) = &self.job {
             job.cancel.notify_one();
         }
@@ -2706,7 +2765,12 @@ impl Service {
             }
         }
         let tally = self.tally;
-        let action = self.settings.transfer.on_complete;
+        // A scheduled run may end in its own way.
+        let action = self
+            .scheduled_run
+            .take()
+            .and_then(|(_, action)| action)
+            .unwrap_or(self.settings.transfer.on_complete);
         self.stopped();
         self.events.log(
             None,
@@ -2716,6 +2780,67 @@ impl Service {
                 tally.done, tally.failed, tally.skipped
             ),
         );
+        if action == OnComplete::Disconnect {
+            for pane in PaneId::BOTH {
+                if self.shows_site(pane) {
+                    self.backlog.push_back(Request::Disconnect { pane });
+                }
+            }
+        }
+        self.events.send(Event::QueueFinished {
+            action,
+            done: tally.done,
+            failed: tally.failed,
+            skipped: tally.skipped,
+        });
+    }
+
+    /// FlashFXP "Schedule At..": starts the queue when the moment of the
+    /// schedule has come, and stops a scheduled run whose time is up. Then
+    /// what was to happen at the end of that run happens anyway.
+    fn follow_schedule(&mut self, now: u64) {
+        if let Some(schedule) = self.schedule.take_if(|schedule| schedule.start <= now) {
+            self.events.send(Event::Scheduled(None));
+            let waiting = self
+                .queue
+                .items()
+                .iter()
+                .any(|item| matches!(item.state, State::Waiting));
+            if self.running {
+                self.events.log(
+                    None,
+                    LogKind::Note,
+                    "Scheduled start: the queue is running already",
+                );
+            } else if waiting {
+                self.events
+                    .log(None, LogKind::Note, "Scheduled start of the queue");
+                self.events.send(Event::ScheduleStarted);
+                self.start();
+                self.scheduled_run = Some((schedule.stop_by, schedule.on_complete));
+            } else {
+                self.events.log(
+                    None,
+                    LogKind::Note,
+                    "Scheduled start: nothing in the queue is waiting",
+                );
+            }
+        }
+        let Some((Some(end), action)) = self.scheduled_run else {
+            return;
+        };
+        if now < end || !self.running {
+            return;
+        }
+        let action = action.unwrap_or(self.settings.transfer.on_complete);
+        let tally = self.tally;
+        self.events.log(
+            None,
+            LogKind::Error,
+            "Scheduled stop: the queue was not completed in time",
+        );
+        self.abort();
+        self.events.send(Event::ScheduleStopped);
         if action == OnComplete::Disconnect {
             for pane in PaneId::BOTH {
                 if self.shows_site(pane) {

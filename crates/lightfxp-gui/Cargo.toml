@@ -24,6 +24,8 @@ legacy-tls = ["lightfxp-engine/legacy-tls"]
 vendored-openssl = ["legacy-tls", "lightfxp-engine/vendored-openssl"]
 
 [dependencies]
+# Local dates and times: when the schedule of the queue is typed and shown.
+jiff = "1.0.3"
 eframe = "0.37.0"
 egui_extras = "0.37.0"
 fluent-bundle = "0.16.0"

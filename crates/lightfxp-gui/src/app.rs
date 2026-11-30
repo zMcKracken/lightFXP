@@ -26,6 +26,7 @@ use crate::ui::file_pane::{Look, Marks, PaneAction, SiteChoice};
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
 use crate::ui::queue::{QueueAction, Shift};
+use crate::ui::schedule::{self, ScheduleAction, ScheduleWindow};
 use crate::ui::search::{self, Ended, SearchAction, SearchWindow};
 use crate::ui::site_manager::{Outcome, SiteManager};
 use crate::ui::{file_pane, log, queue, site_manager};
@@ -35,18 +36,10 @@ use crate::{demo, format};
 /// The log never keeps fewer lines than this, whatever the preferences say.
 const LOG_FLOOR: usize = 100;
 
-/// The time of day, UTC, as `HH:MM:SS`.
+/// The time of day as this computer's clock has it, as `HH:MM:SS`: what
+/// the lines of the status window carry. (The log files keep UTC, and say so.)
 fn clock() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-        % 86_400;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string()
 }
 
 /// Where a local pane starts: the folder shown last, if FlashFXP's "Use
@@ -257,6 +250,10 @@ pub struct App {
     encryption: Option<EncryptionPrompt>,
     /// FlashFXP "Tools > Server File Search", when its window is open.
     pub search: Option<SearchWindow>,
+    /// FlashFXP "Queue > Schedule At..", when its window is open.
+    pub schedule_window: Option<ScheduleWindow>,
+    /// The schedule the engine is waiting on, if any.
+    pub scheduled: Option<lightfxp_engine::Schedule>,
     /// The items selected in the queue, by their identifier.
     pub queue_selected: BTreeSet<u64>,
     queue_prompt: Option<QueuePrompt>,
@@ -331,6 +328,8 @@ impl App {
             host_key: None,
             encryption: None,
             search: None,
+            schedule_window: None,
+            scheduled: None,
             queue_selected: BTreeSet::new(),
             queue_prompt: None,
             url_bases: [None, None],
@@ -819,6 +818,9 @@ impl App {
                     reason,
                 });
             }
+            Event::Scheduled(schedule) => self.scheduled = schedule,
+            // Said in the log by the engine; the sounds for these come later.
+            Event::ScheduleStarted | Event::ScheduleStopped => {}
             Event::SearchLooking { pane, folder } => {
                 if let Some(window) = self.search.as_mut().filter(|window| window.pane == pane) {
                     window.looking_in = String::from_utf8_lossy(&folder).into_owned();
@@ -2314,6 +2316,46 @@ impl App {
         }
     }
 
+    /// FlashFXP "Queue > Schedule At..": opens the window that says when
+    /// the queue is to start by itself.
+    pub fn open_schedule(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        self.schedule_window = Some(ScheduleWindow::new(now));
+    }
+
+    /// Does what was asked for in the schedule window. Something typed
+    /// there that cannot be used is said in the window instead.
+    pub fn schedule_action(&mut self, action: ScheduleAction) {
+        let Some(window) = &mut self.schedule_window else {
+            return;
+        };
+        match action {
+            ScheduleAction::Set => match window.schedule() {
+                Ok(schedule) => {
+                    window.problem = None;
+                    self.send(Request::Schedule(schedule));
+                }
+                Err(problem) => window.problem = Some(problem),
+            },
+            ScheduleAction::Remove => {
+                window.problem = None;
+                self.send(Request::Unschedule);
+            }
+            ScheduleAction::Close => self.schedule_window = None,
+        }
+    }
+
+    fn schedule_window(&mut self, ctx: &egui::Context) {
+        let Some(window) = &mut self.schedule_window else {
+            return;
+        };
+        for action in schedule::show(ctx, window, self.scheduled.as_ref(), &self.i18n) {
+            self.schedule_action(action);
+        }
+    }
+
     /// FlashFXP "Tools > Server File Search": opens the window for the
     /// site of the active pane, or of the other one if only that shows a
     /// site. Without a site there is nothing to search, and that is said.
@@ -2820,6 +2862,7 @@ impl App {
         self.file_prompt_window(&ctx);
         self.queue_prompt_window(&ctx);
         self.search_window(&ctx);
+        self.schedule_window(&ctx);
         self.import_window(&ctx);
         self.key_manager_window(&ctx);
         self.command_windows(&ctx);
@@ -3440,6 +3483,7 @@ impl App {
         let mut run_command = None;
         let mut compare = false;
         let mut open_search = false;
+        let mut open_schedule = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -3467,6 +3511,8 @@ impl App {
                     queue_command = Some(Request::StopAfterCurrent);
                 }
                 ui.separator();
+                open_schedule |= ui.button(t("menu-tools-schedule")).clicked();
+                ui.separator();
                 let _ = ui.button(t("menu-queue-load"));
                 let _ = ui.button(t("menu-queue-save"));
                 clear_queue |= ui.button(t("menu-queue-clear")).clicked();
@@ -3486,7 +3532,7 @@ impl App {
                     &mut self.synchronized_browsing,
                     t("menu-tools-sync-browsing"),
                 );
-                let _ = ui.button(t("menu-tools-schedule"));
+                open_schedule |= ui.button(t("menu-tools-schedule")).clicked();
                 ui.separator();
                 open_preferences |= ui.button(t("menu-tools-preferences")).clicked();
             });
@@ -3543,6 +3589,9 @@ impl App {
         }
         if open_search {
             self.open_search();
+        }
+        if open_schedule {
+            self.open_schedule();
         }
         if let Some(index) = run_command {
             self.run_command(index);
@@ -3693,6 +3742,14 @@ impl App {
                     self.i18n
                         .t_with("queue-items", &[("count", self.queue.len().into())]),
                 );
+                // A queue that will start by itself says so where it is always seen.
+                if let Some(schedule) = &self.scheduled {
+                    let (date, time) = schedule::written(schedule.start);
+                    ui.label(self.i18n.t_with(
+                        "schedule-in-force",
+                        &[("date", date.into()), ("time", time.into())],
+                    ));
+                }
             });
         });
     }

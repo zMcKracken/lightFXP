@@ -1503,3 +1503,213 @@ async fn a_folder_that_cannot_be_listed_is_passed_over_and_counted() {
         "{folders} listed, {unreadable} not"
     );
 }
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_queue_starts_by_itself_at_the_moment_of_its_schedule() {
+    use lightfxp_config::choices::OnComplete;
+    use lightfxp_engine::Schedule;
+
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("up.bin"), vec![5u8; 4096]).unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), local.path(), spec(address)).await;
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+
+    // A stop before the start makes no schedule.
+    send(
+        &engine,
+        Request::Schedule(Schedule {
+            start: now() + 100,
+            stop_by: Some(now() + 50),
+            on_complete: None,
+        }),
+    );
+    let refused = wait_for(&mut engine, |event| match event {
+        Event::Failed { message, .. } => Some(message.clone()),
+        Event::Scheduled(Some(_)) => panic!("scheduled all the same"),
+        _ => None,
+    })
+    .await;
+    assert!(refused.contains("before it is started"), "{refused}");
+
+    // A schedule is said to be in force, and taken back when asked.
+    let later = Schedule {
+        start: now() + 3600,
+        stop_by: None,
+        on_complete: None,
+    };
+    send(&engine, Request::Schedule(later));
+    send(&engine, Request::Unschedule);
+    let mut set = None;
+    wait_for(&mut engine, |event| match event {
+        Event::Scheduled(Some(schedule)) => {
+            set = Some(*schedule);
+            None
+        }
+        Event::Scheduled(None) => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(set, Some(later));
+
+    // Its moment comes with nothing waiting: said, and nothing starts.
+    send(
+        &engine,
+        Request::Schedule(Schedule {
+            start: now(),
+            stop_by: None,
+            on_complete: None,
+        }),
+    );
+    wait_for(&mut engine, |event| match event {
+        Event::Log { text, .. } if text.contains("nothing in the queue is waiting") => Some(()),
+        Event::ScheduleStarted | Event::QueueRunning(true) => panic!("started with nothing"),
+        _ => None,
+    })
+    .await;
+
+    // Something is queued and not started; two seconds later it starts by
+    // itself, and ends the way this schedule says, not the preferences.
+    send(
+        &engine,
+        Request::Enqueue {
+            from: PaneId::Left,
+            names: vec![b"up.bin".to_vec()],
+        },
+    );
+    let asked = now();
+    send(
+        &engine,
+        Request::Schedule(Schedule {
+            start: asked + 2,
+            stop_by: None,
+            on_complete: Some(OnComplete::Disconnect),
+        }),
+    );
+    let mut order = Vec::new();
+    wait_for(&mut engine, |event| match event {
+        Event::Scheduled(Some(_)) => {
+            assert!(
+                !remote.path().join("up.bin").exists(),
+                "not before its time"
+            );
+            order.push("scheduled");
+            None
+        }
+        Event::Scheduled(None) => {
+            order.push("its moment");
+            None
+        }
+        Event::ScheduleStarted => {
+            order.push("started");
+            None
+        }
+        Event::QueueFinished {
+            action,
+            done,
+            failed,
+            ..
+        } => {
+            assert_eq!((*action, *done, *failed), (OnComplete::Disconnect, 1, 0));
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(order, ["scheduled", "its moment", "started"]);
+    assert!(now() >= asked + 2, "not before its time");
+    assert_eq!(
+        std::fs::read(remote.path().join("up.bin")).unwrap().len(),
+        4096
+    );
+    // "Disconnect" was this run's ending: the site pane closes.
+    wait_for(&mut engine, |event| {
+        matches!(
+            event,
+            Event::PaneClosed {
+                pane: PaneId::Right
+            }
+        )
+        .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_run_whose_time_is_up_is_stopped_and_ends_as_it_was_to_end() {
+    use lightfxp_config::choices::OnComplete;
+    use lightfxp_engine::Schedule;
+
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("slow.bin"), vec![6u8; 600_000]).unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), local.path(), spec(address)).await;
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    // Thirty seconds' worth of upload.
+    send(
+        &engine,
+        Request::SetSpeedLimits {
+            download: None,
+            upload: Some(20),
+        },
+    );
+    send(
+        &engine,
+        Request::Enqueue {
+            from: PaneId::Left,
+            names: vec![b"slow.bin".to_vec()],
+        },
+    );
+    let asked = now();
+    send(
+        &engine,
+        Request::Schedule(Schedule {
+            start: asked,
+            stop_by: Some(asked + 3),
+            on_complete: Some(OnComplete::Disconnect),
+        }),
+    );
+    let mut stopped = false;
+    wait_for(&mut engine, |event| match event {
+        Event::ScheduleStopped => {
+            stopped = true;
+            None
+        }
+        Event::QueueFinished { action, done, .. } => {
+            assert_eq!((*action, *done), (OnComplete::Disconnect, 0));
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(stopped);
+    assert!(now() >= asked + 3 && now() < asked + 15);
+    // The item is not lost: it waits for another run.
+    let mut waiting = false;
+    wait_for(&mut engine, |event| match event {
+        Event::ItemState {
+            state: ItemState::Waiting,
+            ..
+        } => {
+            waiting = true;
+            None
+        }
+        Event::PaneClosed {
+            pane: PaneId::Right,
+        } => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(waiting);
+    let arrived = std::fs::metadata(remote.path().join("slow.bin")).map_or(0, |file| file.len());
+    assert!(arrived < 600_000, "{arrived} bytes arrived");
+}

@@ -238,3 +238,20 @@ search-bad-date = Les dates s’écrivent AAAA-MM-JJ.
 search-no-site = Connectez d’abord un panneau à un site.
 search-go-to = Aller au dossier
 search-column-folder = Dossier
+
+## Schedule of the queue
+
+schedule-title = Planifier la file
+schedule-about = La file démarre d’elle-même au moment indiqué, à condition que LightFXP soit en cours d’exécution.
+schedule-start = Démarrer le
+schedule-at = à
+schedule-on-complete = Une fois le transfert terminé
+schedule-as-preferences = Comme l’indiquent les préférences
+schedule-stop = Arrêter la file si elle n’est pas terminée le
+schedule-set = Planifier
+schedule-remove = Supprimer la planification
+schedule-in-force = La file démarre le { $date } à { $time }
+schedule-in-force-stop = et est arrêtée le { $date } à { $time } si elle n’a pas fini
+schedule-none = Aucune planification : la file démarre quand vous la lancez.
+schedule-bad-moment = Les dates s’écrivent AAAA-MM-JJ et les heures HH:MM.
+schedule-stop-before-start = La file ne peut pas être arrêtée avant d’avoir démarré.

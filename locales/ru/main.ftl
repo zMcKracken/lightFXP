@@ -240,3 +240,20 @@ search-bad-date = Даты записываются как ГГГГ-ММ-ДД.
 search-no-site = Сначала подключите панель к сайту.
 search-go-to = Перейти в папку
 search-column-folder = Папка
+
+## Schedule of the queue
+
+schedule-title = Запланировать очередь
+schedule-about = Очередь запускается сама в указанный момент, если LightFXP в это время работает.
+schedule-start = Запустить
+schedule-at = в
+schedule-on-complete = По завершении передачи
+schedule-as-preferences = Как указано в настройках
+schedule-stop = Остановить очередь, если она не завершена к
+schedule-set = Запланировать
+schedule-remove = Удалить расписание
+schedule-in-force = Очередь запустится { $date } в { $time }
+schedule-in-force-stop = и будет остановлена { $date } в { $time }, если не завершится
+schedule-none = Расписания нет: очередь запускается, когда вы её запускаете.
+schedule-bad-moment = Даты записываются как ГГГГ-ММ-ДД, а время как ЧЧ:ММ.
+schedule-stop-before-start = Очередь нельзя остановить раньше, чем она запущена.

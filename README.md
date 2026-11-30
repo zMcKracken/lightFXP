@@ -27,7 +27,7 @@ Run the graphical client with `cargo run -p lightfxp-gui` (add `--demo` for cann
 
 ## Packages
 
-There are no published downloads yet. `cargo xtask package windows` builds a setup program for 64-bit Windows (it needs Docker and nothing else); `cargo xtask package mac`, run on a Mac, builds a `.dmg`. Neither is signed, so Windows and macOS ask for confirmation at the first start. If the window does not open on some graphics driver, `lightfxp-gui --renderer vulkan` (or `gl`, `dx12`, `metal`) picks another way of drawing.
+There are no published downloads yet. `cargo xtask package windows` builds a setup program for 64-bit Windows (it needs Docker and nothing else); `cargo xtask package mac`, run on a Mac, builds a `.dmg`; `cargo xtask package linux`, run on Arch Linux or a system made from it (it needs `makepkg`), builds a pacman package with the two programs, the entry in the applications menu and the icons, installed with `sudo pacman -U target/package/lightfxp-*.pkg.tar.zst`. None is signed, so Windows and macOS ask for confirmation at the first start. If the window does not open on some graphics driver, `lightfxp-gui --renderer vulkan` (or `gl`, `dx12`, `metal`) picks another way of drawing.
 
 ## Command line
 
