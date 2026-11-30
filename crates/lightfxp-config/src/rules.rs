@@ -476,6 +476,32 @@ pub struct Highlight {
 }
 
 alternatives! {
+    SkipCompare => [
+        SkipCompare::FileName,
+        SkipCompare::FolderName,
+        SkipCompare::FilePath,
+        SkipCompare::FolderPath,
+        SkipCompare::Any,
+    ],
+    SizeTest => [
+        SizeTest::Any,
+        SizeTest::Smaller,
+        SizeTest::Equal,
+        SizeTest::Larger,
+        SizeTest::Different,
+    ],
+    DateTest => [
+        DateTest::Any,
+        DateTest::Older,
+        DateTest::Equal,
+        DateTest::Newer,
+        DateTest::Different,
+    ],
+    TransferKind => [
+        TransferKind::Download,
+        TransferKind::Upload,
+        TransferKind::SiteToSite,
+    ],
     SkipWhen => [SkipWhen::Automatic, SkipWhen::Manual, SkipWhen::Both],
     RuleAction => [
         RuleAction::Ask,

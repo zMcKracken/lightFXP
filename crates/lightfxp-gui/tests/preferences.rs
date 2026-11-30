@@ -704,3 +704,173 @@ fn colours_and_highlights_come_from_the_preferences() {
     harness.state_mut().right.security = lightfxp_gui::model::Security::Offline;
     harness.run_steps(3);
 }
+
+#[test]
+fn rules_skip_list_and_highlights_are_edited_row_by_row() {
+    use lightfxp_config::rules::{DateTest, RuleAction, SizeTest, SkipCompare, TransferKind};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut app = app_at(data.path());
+    app.open_preferences();
+    let mut harness = harness_for(app);
+    let rows = |app: &App, section: &str, key: &str| {
+        app.preferences
+            .value(section, key)
+            .and_then(toml::Value::as_array)
+            .cloned()
+            .unwrap()
+    };
+
+    // Transfer rules: added with their button, each starting as "any, any,
+    // every kind of transfer, ask".
+    harness.state_mut().preferences.section = "rules".to_owned();
+    harness.run_steps(2);
+    harness.get_by_label("Add a rule").click();
+    harness.run_steps(2);
+    harness.get_by_label("Add a rule").click();
+    harness.run_steps(2);
+    let added = rows(harness.state(), "rules", "rules");
+    assert_eq!(added.len(), 2);
+    assert_eq!(added[0]["size"].as_str(), Some("any"));
+    assert_eq!(added[0]["action"].as_str(), Some("ask"));
+    assert!(
+        added[0].get("transfer").is_none(),
+        "no kind named: every kind"
+    );
+    // Draws in every language with rows in it.
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run_steps(2);
+
+    // Filled in as the boxes would: a smaller file at the destination is
+    // resumed on downloads; an older one is overwritten whatever the kind.
+    {
+        let rule = |size: &str, date: &str, transfer: Option<&str>, action: &str| {
+            let mut row = toml::Table::new();
+            row.insert("size".to_owned(), size.into());
+            row.insert("date".to_owned(), date.into());
+            if let Some(transfer) = transfer {
+                row.insert("transfer".to_owned(), transfer.into());
+            }
+            row.insert("action".to_owned(), action.into());
+            toml::Value::Table(row)
+        };
+        harness.state_mut().preferences.set(
+            "rules",
+            "rules",
+            toml::Value::Array(vec![
+                rule("smaller", "any", Some("download"), "resume"),
+                rule("any", "older", None, "overwrite"),
+            ]),
+        );
+    }
+    harness.run_steps(2);
+    // Order is what decides: the second row moved up comes first.
+    // The row's buttons are at its far end: brought into view first.
+    harness
+        .query_all_by_label("Move up")
+        .nth(1)
+        .expect("the second row has the button")
+        .scroll_to_me();
+    harness.run_steps(3);
+    harness
+        .query_all_by_label("Move up")
+        .nth(1)
+        .expect("the second row has the button")
+        .click();
+    harness.run_steps(2);
+    let moved = rows(harness.state(), "rules", "rules");
+    assert_eq!(moved[0]["date"].as_str(), Some("older"));
+    assert_eq!(moved[1]["size"].as_str(), Some("smaller"));
+
+    // The skip list and the highlights, each with its own button.
+    harness.state_mut().preferences.section = "filters".to_owned();
+    harness.run_steps(2);
+    for label in ["Add an entry", "Add a highlight"] {
+        // The section is longer than the window: bring the button into
+        // view first, as a person would by scrolling.
+        harness.get_by_label(label).scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label(label).click();
+        harness.run_steps(3);
+    }
+    let skip = rows(harness.state(), "filters", "skiplist");
+    assert_eq!(skip.len(), 1);
+    assert_eq!(skip[0]["compare"].as_str(), Some("any"));
+    let highlights = rows(harness.state(), "filters", "highlights");
+    assert_eq!(highlights[0]["colour"].as_str(), Some("#ffc233"));
+    {
+        let mut entry = toml::Table::new();
+        entry.insert("pattern".to_owned(), "*.bak".into());
+        entry.insert("compare".to_owned(), "file-name".into());
+        let mut highlight = toml::Table::new();
+        highlight.insert("mask".to_owned(), "*.nfo".into());
+        highlight.insert("colour".to_owned(), "#00ffff".into());
+        let preferences = &mut harness.state_mut().preferences;
+        preferences.set(
+            "filters",
+            "skiplist",
+            toml::Value::Array(vec![entry.into()]),
+        );
+        preferences.set(
+            "filters",
+            "highlights",
+            toml::Value::Array(vec![highlight.into()]),
+        );
+    }
+    harness.run_steps(2);
+
+    // Applied: the settings in use are what the rows say, in order.
+    harness.get_by_label("Apply").click();
+    harness.run_steps(3);
+    let settings = &harness.state().profile.settings;
+    assert_eq!(
+        settings.rules.rules.len(),
+        2,
+        "{:?}",
+        harness.state().preferences.message
+    );
+    let first = settings.rules.rules[0];
+    assert_eq!(
+        (first.size, first.date, first.transfer, first.action),
+        (SizeTest::Any, DateTest::Older, None, RuleAction::Overwrite)
+    );
+    let second = settings.rules.rules[1];
+    assert_eq!(
+        (second.size, second.transfer, second.action),
+        (
+            SizeTest::Smaller,
+            Some(TransferKind::Download),
+            RuleAction::Resume
+        )
+    );
+    assert_eq!(settings.filters.skiplist[0].pattern, "*.bak");
+    assert_eq!(settings.filters.skiplist[0].compare, SkipCompare::FileName);
+    assert_eq!(settings.filters.highlights[0].colour, "#00ffff");
+    // And the file lists are marked accordingly at once.
+    let marks = harness.state().marks();
+    assert_eq!(marks.highlights.len(), 1);
+    assert_eq!(marks.skiplist.len(), 1);
+
+    // A row is taken out with its button.
+    harness.state_mut().preferences.section = "rules".to_owned();
+    harness.run_steps(2);
+    harness
+        .query_all_by_label("Delete")
+        .next()
+        .expect("the first row has the button")
+        .scroll_to_me();
+    harness.run_steps(3);
+    harness
+        .query_all_by_label("Delete")
+        .next()
+        .expect("the first row has the button")
+        .click();
+    harness.run_steps(2);
+    let left = rows(harness.state(), "rules", "rules");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["size"].as_str(), Some("smaller"));
+}

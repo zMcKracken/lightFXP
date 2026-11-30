@@ -119,6 +119,36 @@ fn preferences_search() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn preferences_rules() {
+    use lightfxp_config::rules::{DateTest, Rule, RuleAction, SizeTest, TransferKind};
+    let mut app = App::demo(Language::Italian);
+    app.profile.settings.rules.rules = vec![
+        Rule {
+            size: SizeTest::Smaller,
+            date: DateTest::Any,
+            transfer: Some(TransferKind::Download),
+            action: RuleAction::Resume,
+        },
+        Rule {
+            size: SizeTest::Equal,
+            date: DateTest::Any,
+            transfer: None,
+            action: RuleAction::Skip,
+        },
+        Rule {
+            size: SizeTest::Any,
+            date: DateTest::Older,
+            transfer: Some(TransferKind::SiteToSite),
+            action: RuleAction::Overwrite,
+        },
+    ];
+    app.open_preferences();
+    app.preferences.section = "rules".to_owned();
+    render("preferences-rules-it", app);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn site_manager_sftp() {
     let mut app = App::demo(Language::Italian);
     app.site_manager.open = true;

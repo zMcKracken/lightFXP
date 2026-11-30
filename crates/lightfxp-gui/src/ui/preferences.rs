@@ -295,7 +295,9 @@ pub fn show(
                 });
             });
             egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::vertical()
+                // Both ways: a list edited row by row can be wider than
+                // the window.
+                egui::ScrollArea::both()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         body(ui, state, &sections, i18n);
@@ -359,6 +361,7 @@ fn body(ui: &mut egui::Ui, state: &mut Preferences, sections: &[Section], i18n: 
 }
 
 /// One setting: its label, and the widget its kind calls for.
+#[expect(clippy::too_many_lines, reason = "one arm per kind of setting")]
 fn row(
     ui: &mut egui::Ui,
     state: &mut Preferences,
@@ -369,6 +372,25 @@ fn row(
     let label = ui.label(i18n.t(&label_key(section, setting.key))).id;
     if section == "proxies" {
         return proxies_row(ui, state, setting.key, label, i18n);
+    }
+    // Lists with a structure that deserves better than text: each has
+    // its columns, and rows that can be added, removed and reordered.
+    if let Some((columns, add, fresh)) = list_editor_for(section, setting.key) {
+        if let Some(toml::Value::Array(items)) = state
+            .draft
+            .get_mut(section)
+            .and_then(|table| table.get_mut(setting.key))
+        {
+            rows_editor(
+                ui,
+                items,
+                &columns,
+                (add, &fresh),
+                (section, setting.key),
+                i18n,
+            );
+        }
+        return;
     }
     let Some(toml::Value::Table(table)) = state.draft.get_mut(section) else {
         return;
@@ -466,6 +488,253 @@ fn row(
                     }
                 }
             });
+        }
+    }
+}
+
+/// A column of a list that is edited row by row.
+enum Column {
+    /// A line of text.
+    Text(&'static str, &'static str),
+    /// One of some alternatives, by the names they have in files. With
+    /// `true`, leaving it out is a choice too ("any").
+    Choice(&'static str, &'static str, Vec<String>, bool),
+    /// A colour, as `#rrggbb`.
+    Colour(&'static str, &'static str),
+}
+
+fn alternatives<T: lightfxp_config::Describe>() -> Vec<String> {
+    match T::kind() {
+        Kind::Choice(names) => names,
+        _ => Vec::new(),
+    }
+}
+
+/// The columns of the lists that have an editor of their own, the label of
+/// their "add" button, and what a new row starts as.
+fn list_editor_for(section: &str, key: &str) -> Option<(Vec<Column>, &'static str, toml::Table)> {
+    use lightfxp_config::rules::{
+        DateTest, Highlight, Rule, RuleAction, SizeTest, SkipCompare, SkipEntry, TransferKind,
+    };
+    let fresh = |value: toml::Value| match value {
+        toml::Value::Table(table) => table,
+        _ => toml::Table::new(),
+    };
+    match (section, key) {
+        ("rules", "rules") => Some((
+            vec![
+                Column::Choice(
+                    "size",
+                    "prefs-rules-size",
+                    alternatives::<SizeTest>(),
+                    false,
+                ),
+                Column::Choice(
+                    "date",
+                    "prefs-rules-date",
+                    alternatives::<DateTest>(),
+                    false,
+                ),
+                Column::Choice(
+                    "transfer",
+                    "prefs-rules-transfer",
+                    alternatives::<TransferKind>(),
+                    true,
+                ),
+                Column::Choice(
+                    "action",
+                    "prefs-rules-action",
+                    alternatives::<RuleAction>(),
+                    false,
+                ),
+            ],
+            "prefs-rules-add",
+            fresh(toml::Value::try_from(Rule::default()).ok()?),
+        )),
+        ("filters", "skiplist") => Some((
+            vec![
+                Column::Text("pattern", "prefs-skip-pattern"),
+                Column::Choice(
+                    "compare",
+                    "prefs-skip-compare",
+                    alternatives::<SkipCompare>(),
+                    false,
+                ),
+            ],
+            "prefs-skip-add",
+            fresh(
+                toml::Value::try_from(SkipEntry {
+                    pattern: String::new(),
+                    compare: SkipCompare::Any,
+                })
+                .ok()?,
+            ),
+        )),
+        ("filters", "highlights") => Some((
+            vec![
+                Column::Text("mask", "prefs-skip-pattern"),
+                Column::Colour("colour", "prefs-highlight-colour"),
+            ],
+            "prefs-highlight-add",
+            fresh(
+                toml::Value::try_from(Highlight {
+                    mask: String::new(),
+                    colour: "#ffc233".to_owned(),
+                })
+                .ok()?,
+            ),
+        )),
+        _ => None,
+    }
+}
+
+/// A list edited row by row: a header, the rows with their fields, and for
+/// each row the buttons that move it or take it out. Order matters in all
+/// of these lists: the first rule, or mask, that matches wins.
+fn rows_editor(
+    ui: &mut egui::Ui,
+    items: &mut Vec<toml::Value>,
+    columns: &[Column],
+    (add, fresh): (&str, &toml::Table),
+    salt: (&str, &str),
+    i18n: &I18n,
+) {
+    enum Change {
+        Up(usize),
+        Down(usize),
+        Remove(usize),
+    }
+    let mut change = None;
+    let count = items.len();
+    ui.vertical(|ui| {
+        egui::Grid::new(("preferences_rows", salt))
+            .num_columns(columns.len() + 1)
+            .spacing([8.0, 5.0])
+            .show(ui, |ui| {
+                // The headings name the fields under them, for the eye and
+                // for a screen reader alike.
+                let mut headings = Vec::new();
+                if count > 0 {
+                    for column in columns {
+                        let (Column::Text(_, label)
+                        | Column::Choice(_, label, _, _)
+                        | Column::Colour(_, label)) = column;
+                        headings.push(ui.weak(i18n.t(label)).id);
+                    }
+                    ui.end_row();
+                }
+                for (index, item) in items.iter_mut().enumerate() {
+                    let Some(row) = item.as_table_mut() else {
+                        continue;
+                    };
+                    for (column, heading) in columns.iter().zip(&headings) {
+                        cell(ui, row, column, ((salt, index), *heading), i18n);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(index > 0, |ui| {
+                            if ui.small_button(i18n.t("prefs-up")).clicked() {
+                                change = Some(Change::Up(index));
+                            }
+                        });
+                        ui.add_enabled_ui(index + 1 < count, |ui| {
+                            if ui.small_button(i18n.t("prefs-down")).clicked() {
+                                change = Some(Change::Down(index));
+                            }
+                        });
+                        if ui.small_button(i18n.t("action-delete")).clicked() {
+                            change = Some(Change::Remove(index));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        if ui.button(i18n.t(add)).clicked() {
+            items.push(toml::Value::Table(fresh.clone()));
+        }
+    });
+    match change {
+        Some(Change::Up(index)) if index > 0 => items.swap(index, index - 1),
+        Some(Change::Down(index)) if index + 1 < items.len() => items.swap(index, index + 1),
+        Some(Change::Remove(index)) if index < items.len() => {
+            items.remove(index);
+        }
+        _ => {}
+    }
+}
+
+/// One field of one row.
+fn cell(
+    ui: &mut egui::Ui,
+    row: &mut toml::Table,
+    column: &Column,
+    (salt, heading): (((&str, &str), usize), egui::Id),
+    i18n: &I18n,
+) {
+    match column {
+        Column::Text(key, label) => {
+            if let Some(toml::Value::String(text)) = row.get_mut(*key) {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .desired_width(180.0)
+                        .hint_text(i18n.t(label)),
+                )
+                .labelled_by(heading);
+            } else {
+                ui.label("");
+            }
+        }
+        Column::Choice(key, _, names, optional) => {
+            let current = row
+                .get(*key)
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let any = i18n.t("choice-any");
+            let shown = if current.is_empty() {
+                any.clone()
+            } else {
+                i18n.t(&choice_key(&current))
+            };
+            let mut chosen = current.clone();
+            egui::ComboBox::from_id_salt(("preferences_cell", salt, *key))
+                .selected_text(shown)
+                .width(118.0)
+                .show_ui(ui, |ui| {
+                    if *optional {
+                        ui.selectable_value(&mut chosen, String::new(), any);
+                    }
+                    for name in names {
+                        ui.selectable_value(&mut chosen, name.clone(), i18n.t(&choice_key(name)));
+                    }
+                })
+                .response
+                .labelled_by(heading);
+            if chosen != current {
+                if chosen.is_empty() {
+                    row.remove(*key);
+                } else {
+                    row.insert((*key).to_owned(), toml::Value::String(chosen));
+                }
+            }
+        }
+        Column::Colour(key, _) => {
+            if let Some(toml::Value::String(text)) = row.get_mut(*key) {
+                ui.horizontal(|ui| {
+                    let mut rgb = crate::theme::parse_colour(text)
+                        .map_or([128, 128, 128], |colour| {
+                            [colour.r(), colour.g(), colour.b()]
+                        });
+                    if ui
+                        .color_edit_button_srgb(&mut rgb)
+                        .labelled_by(heading)
+                        .changed()
+                    {
+                        *text = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                    }
+                    ui.add(egui::TextEdit::singleline(text).desired_width(80.0))
+                        .labelled_by(heading);
+                });
+            }
         }
     }
 }
