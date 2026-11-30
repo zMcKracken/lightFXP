@@ -120,6 +120,8 @@ services:
 
   # OpenSSH 10 (Debian 13), SFTP only on 22 (internal-sftp, chroot /srv/sftp, writable dir /upload).
   # tester/tester or key certs/ssh/client_ed25519; host keys are the fixed ones in certs/ssh.
+  # A second server on 2222: password only as keyboard-interactive (PAM), CBC ciphers and hmac-sha1 on,
+  # and a user shell/shell with a real shell and no chroot (commands over SSH, custom SFTP server).
   sftp:
     build: { context: ./deb, args: { PKGS: "openssh-server" } }
     image: lfxplab-sftp:deb13

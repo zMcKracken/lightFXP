@@ -59,7 +59,7 @@ pub(crate) fn run(lab_dir: &Path, args: &[String]) -> Result<(), String> {
 }
 
 /// The services LightFXP's lab tests talk to.
-const TEST_SERVICES: [&str; 9] = [
+const TEST_SERVICES: [&str; 10] = [
     "gl1",
     "gl2",
     "proftpd",
@@ -69,15 +69,17 @@ const TEST_SERVICES: [&str; 9] = [
     "drftpd-slave",
     "proxy",
     "legacy",
+    "sftp",
 ];
 
 /// The test binaries that need the lab: package and test name.
 /// Package, test binary, and the features it is built with.
-const LAB_TESTS: [(&str, &str, &str); 5] = [
+const LAB_TESTS: [(&str, &str, &str); 6] = [
     ("lightfxp-ftp", "lab", ""),
     ("lightfxp-engine", "lab_fxp", ""),
     ("lightfxp-engine", "lab_queue", "legacy-tls"),
     ("lightfxp-ftp", "lab_proxy", ""),
+    ("lightfxp-sftp", "lab", ""),
     ("lightfxp-legacy-tls", "lab_legacy", ""),
 ];
 

@@ -1,6 +1,6 @@
 [package]
 name = "lightfxp-sftp"
-description = "SFTP session."
+description = "SFTP sessions over SSH."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,15 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
+lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+russh = "0.65.4"
+russh-sftp = { version = "4.0.0", features = ["raw-string"] }
+thiserror = "2"
+tokio = { version = "1.54.1", features = ["io-util", "net", "time", "sync", "rt"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["full"] }

@@ -991,3 +991,29 @@ Only ProFTPD (mod_deflate) compresses; glftpd, Pure-FTPd and vsftpd refuse `MODE
 - A `MODE`, `TYPE`, `PROT` or `SSCN` typed as a raw command changes the server's state behind the
   session's back; the session now follows what was typed.
 
+
+## 9. SFTP (2026-11-30)
+
+Two OpenSSH 10 servers in the `sftp` container. Port **22**: password or public key, defaults
+otherwise, everyone locked into `/srv/sftp` with nothing but SFTP. Port **2222**: the password is
+asked only as keyboard-interactive (through PAM), the CBC ciphers are on, the SHA-1 MACs are the
+only ones accepted, and the user `shell`/`shell` has a shell and no chroot.
+
+- **sshd drops and then shuts out a client that connects a lot or fails to log in.** With its
+  defaults (`MaxStartups 10:30:100`, `PerSourcePenalties` on) eighteen tests at once lost four
+  connections with a bare disconnect before the key exchange. Both lab servers have
+  `MaxStartups 200` and `PerSourcePenalties no`. Against a real server this is why a refused
+  login is never tried again by itself.
+- The host key presented to this client is the Ed25519 one
+  (`SHA256:SFRTL3Jq2+19s2qDUmMaInj8aGeERQYsraLCD/VTFbQ`); the RSA one is offered too but not chosen.
+- OpenSSH's defaults refuse a client that offers only a CBC cipher. `hmac-sha1` and
+  `hmac-sha1-etm@openssh.com` are still accepted by default.
+- With a cipher that authenticates by itself (ChaCha20-Poly1305, AES-GCM) no MAC has to be in
+  common: such a connection reaches port 2222 while offering only SHA-2 MACs.
+- `3des-cbc`, Blowfish, CAST, Arcfour and the MD5 and RIPEMD MACs of FlashFXP's lists do not exist in
+  the SSH library and cannot be chosen. `none` exists in the library and is never offered.
+- Keyboard-interactive needs `UsePAM yes`, and in a container PAM's `pam_loginuid` must be made
+  optional or every login fails.
+- A custom SFTP server (`/usr/lib/openssh/sftp-server` started as a command) works for a user with
+  a shell; a user under `ForceCommand internal-sftp` gets the built-in one whatever is asked.
+- 40 MB go up in about half a second and down in under a second (debug build, same machine).

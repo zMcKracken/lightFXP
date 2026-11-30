@@ -10,6 +10,10 @@ PermitRootLogin no
 UsePAM no
 UseDNS no
 LogLevel VERBOSE
+# The tests connect many times at once and log in wrongly on purpose: without these two lines sshd drops
+# connections at random beyond ten unauthenticated ones and then shuts out the address that failed.
+MaxStartups 200
+PerSourcePenalties no
 Subsystem sftp internal-sftp
 AllowUsers tester
 ChrootDirectory /srv/sftp

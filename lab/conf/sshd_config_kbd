@@ -1,0 +1,28 @@
+# Second OpenSSH server of the lab, on 2222 (test credentials only). What the first one does not have:
+# - the password is asked "keyboard-interactive" (through PAM), never as a plain password;
+# - the old CBC ciphers are on and the SHA-1 MACs are the only ones, to check that an explicit choice is
+#   what gets offered;
+# - the user "shell" has a real shell and no chroot, for commands over SSH and a custom SFTP server.
+Port 2222
+HostKey /etc/ssh/lab/ssh_host_ed25519_key
+HostKey /etc/ssh/lab/ssh_host_rsa_key
+PasswordAuthentication no
+KbdInteractiveAuthentication yes
+PubkeyAuthentication no
+UsePAM yes
+PermitRootLogin no
+UseDNS no
+LogLevel VERBOSE
+# The tests connect many times at once and log in wrongly on purpose: without these two lines sshd drops
+# connections at random beyond ten unauthenticated ones and then shuts out the address that failed.
+MaxStartups 200
+PerSourcePenalties no
+Ciphers +aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc
+MACs hmac-sha1,hmac-sha1-etm@openssh.com
+Subsystem sftp internal-sftp
+AllowUsers tester shell
+AllowTcpForwarding no
+X11Forwarding no
+Match User tester
+    ChrootDirectory /srv/sftp
+    ForceCommand internal-sftp
