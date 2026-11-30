@@ -15,6 +15,7 @@ pub mod model;
 pub mod profile;
 pub mod theme;
 pub mod ui;
+pub mod url;
 
 pub use app::App;
 pub use i18n::Language;

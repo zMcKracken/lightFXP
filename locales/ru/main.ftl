@@ -102,6 +102,7 @@ action-delete = Удалить
 action-rename = Переименовать
 action-new-folder = Новая папка
 action-show-hidden = Показывать скрытые файлы
+action-copy-url = Копировать URL
 pane-connect = Подключить
 pane-connect-hint = Выберите, что показывает эта панель: файлы этого компьютера или сайт. Если в каждой панели открыт сайт, файлы передаются напрямую с одного сайта на другой (FXP).
 pane-show-local = Файлы этого компьютера
@@ -136,6 +137,24 @@ status-address-invalid = Неверный адрес сайта: { $reason }
 menu-queue-stop = Остановить после текущей передачи
 queue-kind-action = Действие
 queue-state-skipped = Пропущено
+queue-remove = Удалить из очереди
+queue-move-top = В начало
+queue-move-up = Выше
+queue-move-down = Ниже
+queue-move-bottom = В конец
+queue-open-source = Открыть исходную папку
+queue-open-target = Открыть папку назначения
+queue-reset = Повторить
+queue-mark-failed = Пометить как неудавшийся
+queue-reset-all-failed = Повторить все неудавшиеся
+queue-clear-failed = Удалить все неудавшиеся
+queue-confirm-remove =
+    { $count ->
+        [one] Удалить этот элемент из очереди?
+        [few] Удалить { $count } элемента из очереди?
+       *[other] Удалить { $count } элементов из очереди?
+    }
+queue-confirm-clear = Удалить всё из очереди?
 ask-title = Файл уже существует
 ask-question = { $name } уже есть в месте назначения.
 ask-source = Источник: { $size }

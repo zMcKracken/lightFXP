@@ -24,6 +24,8 @@ pub enum VaultState {
 /// Preferences, sites and secrets, and where they are kept.
 pub struct Profile {
     store: Option<Store>,
+    /// What is remembered from the last run.
+    pub remembered: Remembered,
     /// The preferences.
     pub settings: Settings,
     /// The Site Manager's contents.
@@ -38,6 +40,22 @@ pub struct Profile {
     keeper: Option<Box<dyn MasterPasswordKeeper>>,
 }
 
+/// What the application remembers from one run to the next that is not a
+/// preference: where the person was. Kept in `remembered.toml`; losing it
+/// loses nothing that matters, so a file that cannot be read is an empty one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Remembered {
+    /// The site connected to last: FlashFXP "Remember last used site in
+    /// Site Manager".
+    pub last_site: String,
+    /// The folder of this computer shown last: FlashFXP "Use last working
+    /// folder".
+    pub local_folder: String,
+}
+
+const REMEMBERED_FILE: &str = "remembered.toml";
+
 /// The commands a fresh installation has: the usual ones of glftpd sites.
 fn starting_commands() -> CommandBook {
     let mut book = CommandBook::new();
@@ -51,6 +69,7 @@ impl Profile {
     pub fn in_memory() -> Self {
         Self {
             store: None,
+            remembered: Remembered::default(),
             settings: Settings::new(),
             book: SiteBook::new(),
             commands: starting_commands(),
@@ -124,7 +143,12 @@ impl Profile {
         } else {
             starting_commands()
         };
+        let remembered = std::fs::read_to_string(store.folder().join(REMEMBERED_FILE))
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default();
         Ok(Self {
+            remembered,
             settings: store.load_settings()?,
             book: store.load_sites()?,
             commands,
@@ -143,6 +167,14 @@ impl Profile {
     #[must_use]
     pub fn store(&self) -> Option<&Store> {
         self.store.as_ref()
+    }
+
+    /// Writes what is remembered from this run. Not being able to is not
+    /// worth a word: the next run starts where a first run would.
+    pub fn save_remembered(&self) {
+        if let (Some(store), Ok(text)) = (&self.store, toml::to_string(&self.remembered)) {
+            let _ = std::fs::write(store.folder().join(REMEMBERED_FILE), text);
+        }
     }
 
     /// Writes the preferences.

@@ -208,7 +208,7 @@ pub fn local_path(path: &Name) -> PathBuf {
     }
 }
 
-fn parent_of(path: &Name) -> Name {
+pub(crate) fn parent_of(path: &Name) -> Name {
     let bytes = path
         .as_bytes()
         .strip_suffix(b"/")

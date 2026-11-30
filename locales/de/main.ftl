@@ -101,6 +101,7 @@ action-delete = Löschen
 action-rename = Umbenennen
 action-new-folder = Neuer Ordner
 action-show-hidden = Versteckte Dateien anzeigen
+action-copy-url = URL kopieren
 pane-connect = Verbinden
 pane-connect-hint = Legt fest, was dieses Fenster zeigt: die Dateien dieses Computers oder einen Server. Mit einem Server in jedem Fenster gehen Dateien direkt von einem Server zum anderen (FXP).
 pane-show-local = Dateien dieses Computers
@@ -135,6 +136,23 @@ status-address-invalid = Ungültige Serveradresse: { $reason }
 menu-queue-stop = Nach aktueller Übertragung anhalten
 queue-kind-action = Aktion
 queue-state-skipped = Übersprungen
+queue-remove = Aus der Warteschlange entfernen
+queue-move-top = Ganz nach oben
+queue-move-up = Nach oben
+queue-move-down = Nach unten
+queue-move-bottom = Ganz nach unten
+queue-open-source = Quellordner öffnen
+queue-open-target = Zielordner öffnen
+queue-reset = Erneut versuchen
+queue-mark-failed = Als fehlgeschlagen markieren
+queue-reset-all-failed = Alle fehlgeschlagenen erneut versuchen
+queue-clear-failed = Alle fehlgeschlagenen entfernen
+queue-confirm-remove =
+    { $count ->
+        [one] Diesen Eintrag aus der Warteschlange entfernen?
+       *[other] { $count } Einträge aus der Warteschlange entfernen?
+    }
+queue-confirm-clear = Alles aus der Warteschlange entfernen?
 ask-title = Datei existiert bereits
 ask-question = { $name } ist am Ziel bereits vorhanden.
 ask-source = Quelle: { $size }

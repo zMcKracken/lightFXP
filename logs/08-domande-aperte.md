@@ -57,14 +57,14 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **106 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **100 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
-| `General` | 3 di 10 | `use_last_working_folder`, `restore_queue_dialog`, `autosave_queue_on_exit` |
-| `Behaviour` | 8 di 14 | `minimize_to_tray`, `extended_tray_tooltip`, `activate_on_connect`, `popup_login_messages`, `start_with_transfer_status`, `remember_last_site`, `screen_reader_caption`, `single_colour_icon` |
-| `Actions` | 6 di 10 | `drag_drop`, `drag_from_system`, `local_to_local`, `double_click_queue`, `clipboard_monitor`, `clipboard_auto_transfer` |
-| `Confirmations` | 2 di 8 | `delete_queue_items`, `delete_saved_queue` |
+| `General` | 2 di 10 | `restore_queue_dialog`, `autosave_queue_on_exit` |
+| `Behaviour` | 7 di 14 | `minimize_to_tray`, `extended_tray_tooltip`, `activate_on_connect`, `popup_login_messages`, `start_with_transfer_status`, `screen_reader_caption`, `single_colour_icon` |
+| `Actions` | 5 di 10 | `drag_drop`, `drag_from_system`, `local_to_local`, `clipboard_monitor`, `clipboard_auto_transfer` |
+| `Confirmations` | 1 di 8 | `delete_saved_queue` |
 | `Updates` | 7 di 7 | `check_automatically`, `check_every_days`, `channel`, `web_proxy`, `web_proxy_address`, `web_proxy_port`, `web_proxy_user` |
 | `Sounds` | 10 di 14 | `connection_lost`, `queue_complete`, `file_exists`, `keep_alive_sent`, `transfer_error`, `schedule_start`, `schedule_end`, `search_completed`, `space_calculated`, `edit_uploaded` |
 | `ViewEdit` | 8 di 8 | `viewer`, `editor`, `on_save`, `show_active_edits`, `remember_history`, `history_includes_uploads`, `backup_before_upload`, `temporary_folder` |
@@ -75,6 +75,6 @@ Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salva
 | `FileBrowser` | 8 di 16 | `autosize_file_columns`, `autosize_queue_columns`, `full_row_select`, `grid_lines`, `tree_auto_expand`, `tree_double_click`, `folders_in_selection_size`, `delete_to_bin` |
 | `Fonts` | 4 di 5 | `application`, `file_list`, `status`, `graph` |
 | `Graph` | 12 di 13 | `clear_on_connect`, `monitor`, `scale`, `no_hint`, `grid`, `maximum_kbps`, `colour_transfer`, `colour_text`, `colour_grid`, `colour_border`, `colour_graph_background`, `colour_background` |
-| `SiteOptions` | 12 di 61 | `cache_directories`, `cache_refresh_on_transfer`, `cache_expiry_minutes`, `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `http_url`, `http_root_path`, `sftp_version` |
+| `SiteOptions` | 10 di 61 | `cache_directories`, `cache_refresh_on_transfer`, `cache_expiry_minutes`, `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `sftp_version` |
 
 Come leggerlo: molte sono aspetti dell'interfaccia (colori, caratteri, grafico, albero delle cartelle, barra di sistema), altre sono intere funzioni ancora da scrivere (suoni, visualizza e modifica, aggiornamenti, monitor degli appunti, cache delle cartelle, trasferimenti simultanei, `CCC`, NOOP durante il trasferimento, programma da eseguire dopo un trasferimento). `sftp_version` e `tls_compression` non avranno effetto per scelta (vedi T11 e la fase 8).

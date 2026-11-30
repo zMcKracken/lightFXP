@@ -613,3 +613,450 @@ fn the_password_of_a_site_is_shown_while_selected_only_if_the_preferences_say_so
     harness.run_steps(4);
     assert!(!shown(&harness), "no longer selected");
 }
+
+#[test]
+fn queue_items_are_selected_moved_set_aside_shown_and_removed_as_the_preferences_say() {
+    use lightfxp_config::choices::QueueDoubleClick;
+    use lightfxp_gui::app::QueuePrompt;
+    use lightfxp_gui::model::QueueState;
+    use lightfxp_gui::ui::queue::{QueueAction, Shift};
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("incoming")).unwrap();
+    std::fs::create_dir(local.path().join("a")).unwrap();
+    std::fs::write(local.path().join("a/one.bin"), vec![1u8; 2048]).unwrap();
+    std::fs::write(local.path().join("two.bin"), vec![2u8; 2048]).unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = harness_for(app);
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "both listings", |app| {
+        names(app, PaneId::Left) == ["a", "two.bin"] && names(app, PaneId::Right) == ["incoming"]
+    });
+    let ids = |app: &App| app.queue.iter().map(|item| item.id).collect::<Vec<u64>>();
+    let queued = |app: &App| {
+        app.queue
+            .iter()
+            .map(|item| item.name.clone())
+            .collect::<Vec<String>>()
+    };
+    let at_the_top = |app: &App| Path::new(&app.left.path) == local.path() && app.right.path == "/";
+    let go_to_the_top = |harness: &mut Harness<'_, App>| {
+        harness
+            .state_mut()
+            .open_local(PaneId::Left, local.path().to_owned());
+        harness.state_mut().go_to(PaneId::Right, "/");
+        wait_until(harness, "both panes at the top", |app| {
+            at_the_top(app) && names(app, PaneId::Left) == ["a", "two.bin"]
+        });
+    };
+
+    // Two items: one from the top folders, one from a folder below on each side.
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Left;
+        app.left.selected = [1].into();
+        app.queue_selection();
+    }
+    wait_until(&mut harness, "the first item", |app| app.queue.len() == 1);
+    harness.state_mut().open_row(PaneId::Left, 0);
+    harness.state_mut().open_row(PaneId::Right, 0);
+    wait_until(&mut harness, "the folders below", |app| {
+        names(app, PaneId::Left) == ["one.bin"] && app.right.path == "/incoming"
+    });
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Left;
+        app.left.selected = [0].into();
+        app.queue_selection();
+    }
+    wait_until(&mut harness, "the second item", |app| app.queue.len() == 2);
+    assert_eq!(queued(harness.state()), ["two.bin", "one.bin"]);
+    let (two, one) = (ids(harness.state())[0], ids(harness.state())[1]);
+    go_to_the_top(&mut harness);
+
+    // A double click does nothing until the preferences say what.
+    harness.state_mut().open_queue_item(one);
+    harness.run_steps(10);
+    assert!(at_the_top(harness.state()));
+    // Both folders: each pane goes to its end of the item.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .actions
+        .double_click_queue = QueueDoubleClick::OpenBoth;
+    harness.state_mut().open_queue_item(one);
+    wait_until(&mut harness, "both folders of the item", |app| {
+        app.left.path.ends_with("/a") && app.right.path == "/incoming"
+    });
+    go_to_the_top(&mut harness);
+    // One end only, from the preferences and from the menu.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .actions
+        .double_click_queue = QueueDoubleClick::OpenSource;
+    harness.state_mut().open_queue_item(one);
+    wait_until(&mut harness, "the source folder", |app| {
+        app.left.path.ends_with("/a")
+    });
+    harness.run_steps(10);
+    assert_eq!(harness.state().right.path, "/");
+    harness.state_mut().queue_action(QueueAction::Reveal {
+        id: one,
+        target: true,
+    });
+    wait_until(&mut harness, "the target folder", |app| {
+        app.right.path == "/incoming"
+    });
+
+    // A click selects; the menu of a right click moves what is selected.
+    // (The row of the queue: the one below the file of the same name.)
+    harness
+        .query_all_by_label("one.bin")
+        .max_by(|one, other| one.rect().top().total_cmp(&other.rect().top()))
+        .unwrap()
+        .click_secondary();
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .queue_selected
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [one]
+    );
+    harness.get_by_label("Move to top").click();
+    wait_until(&mut harness, "the new order", |app| {
+        queued(app) == ["one.bin", "two.bin"]
+    });
+    harness
+        .state_mut()
+        .queue_action(QueueAction::Move(Shift::Bottom));
+    wait_until(&mut harness, "the old order", |app| {
+        queued(app) == ["two.bin", "one.bin"]
+    });
+    harness.state_mut().queue_action(QueueAction::Select {
+        id: two,
+        additive: true,
+    });
+    assert_eq!(harness.state().queue_selected.len(), 2);
+    harness.state_mut().queue_action(QueueAction::Select {
+        id: two,
+        additive: false,
+    });
+    assert_eq!(
+        harness
+            .state()
+            .queue_selected
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [two]
+    );
+
+    // Set aside as failed, and given another chance.
+    harness.state_mut().queue_action(QueueAction::MarkFailed);
+    wait_until(&mut harness, "the item set aside", |app| {
+        matches!(app.queue[0].state, QueueState::Failed(_))
+    });
+    assert_eq!(harness.state().queue[1].state, QueueState::Pending);
+    harness.state_mut().queue_action(QueueAction::Reset);
+    wait_until(&mut harness, "the item waiting again", |app| {
+        app.queue[0].state == QueueState::Pending
+    });
+    harness.state_mut().queue_action(QueueAction::MarkFailed);
+    wait_until(&mut harness, "the item set aside again", |app| {
+        matches!(app.queue[0].state, QueueState::Failed(_))
+    });
+    harness
+        .state_mut()
+        .queue_action(QueueAction::ResetAllFailed);
+    wait_until(&mut harness, "nothing failed", |app| {
+        app.queue
+            .iter()
+            .all(|item| item.state == QueueState::Pending)
+    });
+
+    // Removing asks first only if the preferences say so.
+    assert!(
+        !harness
+            .state()
+            .profile
+            .settings
+            .confirmations
+            .delete_queue_items
+    );
+    harness.state_mut().queue_action(QueueAction::Remove);
+    assert!(harness.state().queue_prompt().is_none());
+    wait_until(&mut harness, "one item left", |app| {
+        queued(app) == ["one.bin"]
+    });
+    assert!(harness.state().queue_selected.is_empty());
+    // Nothing selected: nothing to remove, nothing asked.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .confirmations
+        .delete_queue_items = true;
+    harness.state_mut().queue_action(QueueAction::Remove);
+    assert!(harness.state().queue_prompt().is_none());
+    harness.state_mut().queue_action(QueueAction::Point(one));
+    harness.state_mut().queue_action(QueueAction::Remove);
+    assert_eq!(
+        harness.state().queue_prompt(),
+        Some(&QueuePrompt::Remove(vec![one]))
+    );
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.render().unwrap();
+    harness.state_mut().answer_queue_prompt(false);
+    harness.run_steps(10);
+    assert_eq!(queued(harness.state()), ["one.bin"]);
+
+    // Emptying the queue asks, as FlashFXP does unless told not to.
+    harness.state_mut().queue_action(QueueAction::Clear);
+    assert_eq!(harness.state().queue_prompt(), Some(&QueuePrompt::Clear));
+    harness.run();
+    harness
+        .get_by_label("Remove everything from the queue?")
+        .hover();
+    harness
+        .query_all_by_label("Clear Queue")
+        .max_by(|one, other| one.rect().top().total_cmp(&other.rect().top()))
+        .unwrap()
+        .click();
+    wait_until(&mut harness, "an empty queue", |app| app.queue.is_empty());
+    assert!(harness.state().queue_prompt().is_none());
+    // An empty queue is not asked about.
+    harness.state_mut().queue_action(QueueAction::Clear);
+    assert!(harness.state().queue_prompt().is_none());
+    // Nothing was ever sent to the site.
+    assert!(!remote.path().join("two.bin").exists());
+    assert!(!remote.path().join("incoming/one.bin").exists());
+}
+
+#[test]
+fn the_next_run_starts_in_the_last_folder_and_on_the_last_site_if_the_preferences_say_so() {
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let downloads = tempfile::tempdir().unwrap();
+    let worked_in = tempfile::tempdir().unwrap();
+    std::fs::write(downloads.path().join("in-downloads.txt"), b"1").unwrap();
+    std::fs::write(worked_in.path().join("worked-here.txt"), b"2").unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+    let selected = |app: &App| match &app.site_manager.selection {
+        Selection::Site(id) => app.profile.book.site(id).map(|site| site.name.clone()),
+        _ => None,
+    };
+
+    // The first run: nothing to remember, so the download folder it is.
+    let second = {
+        let mut app = app_at(data.path());
+        app.profile.settings.general.default_download_folder =
+            downloads.path().display().to_string();
+        app.profile.save_settings().unwrap();
+        drop(app);
+        let mut harness = harness_for(app_at(data.path()));
+        wait_until(&mut harness, "the download folder", |app| {
+            names(app, PaneId::Left) == ["in-downloads.txt"]
+        });
+        let app = harness.state_mut();
+        app.profile.create_vault("master").unwrap();
+        let mut ids = Vec::new();
+        for name in ["First box", "Second box"] {
+            app.site_manager.new_site(&app.i18n);
+            {
+                let draft = app.site_manager.draft.as_mut().unwrap();
+                draft.entry.name = name.to_owned();
+                draft.entry.connection = ConnectionType::Ftp;
+                draft.addresses = format!("127.0.0.1:{}", address.port());
+                draft.entry.user = "tester".to_owned();
+                draft.password = "not-a-real-password".to_owned();
+            }
+            assert!(app.site_manager.save(&mut app.profile, &app.i18n));
+            let Selection::Site(id) = app.site_manager.selection.clone() else {
+                panic!("a site should be selected");
+            };
+            ids.push(id);
+        }
+        // Work somewhere else, on the second site.
+        app.open_local(PaneId::Left, worked_in.path().to_owned());
+        app.connect_site(PaneId::Right, &ids[1]);
+        wait_until(&mut harness, "the other folder and the site", |app| {
+            names(app, PaneId::Left) == ["worked-here.txt"] && app.right.security == Security::Plain
+        });
+        ids.remove(1)
+    };
+    let kept = std::fs::read_to_string(data.path().join("remembered.toml")).unwrap();
+    assert!(kept.contains(&second), "{kept}");
+    assert!(
+        !kept.contains("not-a-real-password"),
+        "nothing secret is remembered there"
+    );
+
+    // The next run starts where that one was, and the Site Manager opens
+    // on the site used last, not on the first of the list.
+    {
+        let mut harness = harness_for(app_at(data.path()));
+        wait_until(&mut harness, "the folder worked in", |app| {
+            names(app, PaneId::Left) == ["worked-here.txt"]
+        });
+        harness.state_mut().site_manager.open = true;
+        harness.run();
+        assert_eq!(selected(harness.state()).as_deref(), Some("Second box"));
+    }
+
+    // Told not to: the download folder, and the first site of the list.
+    {
+        let mut app = app_at(data.path());
+        app.profile.settings.general.use_last_working_folder = false;
+        app.profile.settings.behaviour.remember_last_site = false;
+        app.profile.save_settings().unwrap();
+        drop(app);
+        let mut harness = harness_for(app_at(data.path()));
+        wait_until(&mut harness, "the download folder again", |app| {
+            names(app, PaneId::Left) == ["in-downloads.txt"]
+        });
+        harness.state_mut().site_manager.open = true;
+        harness.run();
+        assert_eq!(selected(harness.state()).as_deref(), Some("First box"));
+    }
+
+    // A folder that is gone, a site that was deleted, a file that is not
+    // what it should be: the run starts as a first run would.
+    std::fs::write(
+        data.path().join("remembered.toml"),
+        "last_site = \"gone\"\nlocal_folder = \"/no/such/folder/anywhere\"\n",
+    )
+    .unwrap();
+    for broken in [false, true] {
+        if broken {
+            std::fs::write(data.path().join("remembered.toml"), b"\xff\xfe not toml [").unwrap();
+        }
+        let mut app = app_at(data.path());
+        app.profile.settings.general.use_last_working_folder = true;
+        app.profile.settings.behaviour.remember_last_site = true;
+        app.profile.save_settings().unwrap();
+        drop(app);
+        let mut harness = harness_for(app_at(data.path()));
+        wait_until(&mut harness, "the download folder once more", |app| {
+            names(app, PaneId::Left) == ["in-downloads.txt"]
+        });
+        harness.state_mut().site_manager.open = true;
+        harness.run();
+        assert_eq!(selected(harness.state()).as_deref(), Some("First box"));
+    }
+}
+
+#[test]
+fn the_address_of_a_file_on_a_site_is_copied_with_the_sites_web_mapping_if_it_has_one() {
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("www")).unwrap();
+    std::fs::write(remote.path().join("www/logo 1.png"), b"png").unwrap();
+    std::fs::write(remote.path().join("readme.nfo"), b"hello").unwrap();
+    std::fs::write(local.path().join("mine.txt"), b"mine").unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+    let port = address.port();
+
+    let mut harness = harness_for(app_at(data.path()));
+    {
+        let app = harness.state_mut();
+        app.profile.create_vault("master").unwrap();
+        app.site_manager.new_site(&app.i18n);
+        {
+            let draft = app.site_manager.draft.as_mut().unwrap();
+            draft.entry.name = "Web box".to_owned();
+            draft.entry.connection = ConnectionType::Ftp;
+            draft.addresses = format!("127.0.0.1:{port}");
+            draft.entry.user = "tester".to_owned();
+            draft.password = "not-a-real-password".to_owned();
+            draft.entry.options.http_url = Some("https://www.example.net/".to_owned());
+            draft.entry.options.http_root_path = Some("/www".to_owned());
+        }
+        assert!(app.site_manager.save(&mut app.profile, &app.i18n));
+        let Selection::Site(id) = app.site_manager.selection.clone() else {
+            panic!("a site should be selected");
+        };
+        app.open_local(PaneId::Left, local.path().to_owned());
+        app.connect_site(PaneId::Right, &id);
+    }
+    wait_until(&mut harness, "both listings", |app| {
+        names(app, PaneId::Left) == ["mine.txt"]
+            && names(app, PaneId::Right) == ["www", "readme.nfo"]
+    });
+
+    // The web root itself is the web address; outside it, the address on
+    // the site, without who logs in.
+    harness.state_mut().right.selected = [0, 1].into();
+    assert_eq!(
+        harness.state().selection_urls(PaneId::Right),
+        [
+            "https://www.example.net".to_owned(),
+            format!("ftp://127.0.0.1:{port}/readme.nfo")
+        ]
+    );
+    // A file of this computer has no address to give, and no such entry in its menu.
+    harness.state_mut().left.selected = [0].into();
+    assert!(harness.state().selection_urls(PaneId::Left).is_empty());
+    harness.get_by_label("mine.txt").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Copy URL").is_none());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    // Under the web root: the web address, from the menu, on the clipboard.
+    harness.state_mut().open_row(PaneId::Right, 0);
+    wait_until(&mut harness, "the web folder", |app| {
+        names(app, PaneId::Right) == ["logo 1.png"]
+    });
+    harness.run();
+    harness.get_by_label("logo 1.png").click_secondary();
+    harness.run();
+    harness.get_by_label("Copy URL").click();
+    harness.step();
+    let copied: Vec<String> = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied, ["https://www.example.net/logo%201.png"]);
+
+    // Disconnected, there is nothing to give an address to.
+    harness.state_mut().disconnect(PaneId::Right);
+    wait_until(&mut harness, "the pane closed", |app| {
+        app.right.security == Security::Offline
+    });
+    assert!(harness.state().selection_urls(PaneId::Right).is_empty());
+}

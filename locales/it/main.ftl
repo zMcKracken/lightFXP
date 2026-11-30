@@ -101,6 +101,7 @@ action-delete = Elimina
 action-rename = Rinomina
 action-new-folder = Nuova cartella
 action-show-hidden = Mostra i file nascosti
+action-copy-url = Copia URL
 pane-connect = Collega
 pane-connect-hint = Scegli cosa mostra questo pannello: i file di questo computer oppure un sito. Con un sito in ogni pannello i file passano direttamente da un sito all’altro (FXP).
 pane-show-local = File di questo computer
@@ -135,6 +136,23 @@ status-address-invalid = Indirizzo del sito non valido: { $reason }
 menu-queue-stop = Ferma dopo il trasferimento in corso
 queue-kind-action = Azione
 queue-state-skipped = Saltato
+queue-remove = Rimuovi dalla coda
+queue-move-top = Sposta in cima
+queue-move-up = Sposta su
+queue-move-down = Sposta giù
+queue-move-bottom = Sposta in fondo
+queue-open-source = Apri la cartella di origine
+queue-open-target = Apri la cartella di destinazione
+queue-reset = Riprova
+queue-mark-failed = Segna come non riuscito
+queue-reset-all-failed = Riprova tutti i non riusciti
+queue-clear-failed = Rimuovi tutti i non riusciti
+queue-confirm-remove =
+    { $count ->
+        [one] Rimuovere questo elemento dalla coda?
+       *[other] Rimuovere { $count } elementi dalla coda?
+    }
+queue-confirm-clear = Rimuovere tutto dalla coda?
 ask-title = Il file esiste già
 ask-question = { $name } è già presente nella destinazione.
 ask-source = Sorgente: { $size }

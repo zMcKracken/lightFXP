@@ -37,6 +37,8 @@ pub enum PaneAction {
     Rename,
     /// Asked for a new folder here.
     NewFolder,
+    /// Asked for the addresses of what is selected to be copied.
+    CopyUrl,
     /// Asked for hidden files to be shown, or not shown any more.
     ToggleHidden,
     /// Asked for this pane to show the files of this computer.
@@ -326,7 +328,11 @@ fn connect_menu(
 }
 
 /// The menu of a right click on a row. Returns what was chosen.
-fn row_menu(ui: &mut egui::Ui, i18n: &I18n, hidden_shown: bool) -> Option<PaneAction> {
+fn row_menu(
+    ui: &mut egui::Ui,
+    i18n: &I18n,
+    (hidden_shown, on_a_site): (bool, bool),
+) -> Option<PaneAction> {
     let mut chosen = None;
     for (key, action) in [
         ("action-transfer", PaneAction::Transfer),
@@ -341,6 +347,11 @@ fn row_menu(ui: &mut egui::Ui, i18n: &I18n, hidden_shown: bool) -> Option<PaneAc
             chosen = Some(action);
             ui.close();
         }
+    }
+    // FlashFXP "Copy URL": a file on this computer has no address to give.
+    if on_a_site && ui.button(i18n.t("action-copy-url")).clicked() {
+        chosen = Some(PaneAction::CopyUrl);
+        ui.close();
     }
     chosen.or_else(|| folder_menu(ui, i18n, hidden_shown))
 }
@@ -390,6 +401,7 @@ fn table(
     let selected = &pane.selected;
     let path_of_pane = pane.path.as_str();
     let hidden_shown = pane.show_hidden;
+    let on_a_site = matches!(pane.security, Security::Plain | Security::Encrypted(_));
     // The first row is `..` wherever there is a folder above this one.
     let parent_rows = usize::from(pane.has_parent());
 
@@ -511,7 +523,7 @@ fn table(
                         context = Some(index);
                     }
                     response.context_menu(|ui| {
-                        if let Some(action) = row_menu(ui, i18n, hidden_shown) {
+                        if let Some(action) = row_menu(ui, i18n, (hidden_shown, on_a_site)) {
                             chosen = Some(action);
                         }
                     });

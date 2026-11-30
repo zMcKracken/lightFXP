@@ -102,6 +102,7 @@ action-delete = Delete
 action-rename = Rename
 action-new-folder = New folder
 action-show-hidden = Show hidden files
+action-copy-url = Copy URL
 pane-connect = Connect
 pane-connect-hint = Choose what this panel shows: the files of this computer, or a site. With a site in each panel, files go straight from one site to the other (FXP).
 pane-show-local = Files of this computer
@@ -136,6 +137,23 @@ status-address-invalid = Not a site address: { $reason }
 menu-queue-stop = Stop after current transfer
 queue-kind-action = Action
 queue-state-skipped = Skipped
+queue-remove = Remove from queue
+queue-move-top = Move to top
+queue-move-up = Move up
+queue-move-down = Move down
+queue-move-bottom = Move to bottom
+queue-open-source = Open source folder
+queue-open-target = Open target folder
+queue-reset = Try again
+queue-mark-failed = Mark as failed
+queue-reset-all-failed = Try all failed again
+queue-clear-failed = Remove all failed
+queue-confirm-remove =
+    { $count ->
+        [one] Remove this item from the queue?
+       *[other] Remove { $count } items from the queue?
+    }
+queue-confirm-clear = Remove everything from the queue?
 ask-title = File already exists
 ask-question = { $name } is already at the destination.
 ask-source = Source: { $size }

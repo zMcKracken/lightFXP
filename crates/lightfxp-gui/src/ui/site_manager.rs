@@ -274,11 +274,19 @@ impl SiteManager {
     /// Selects the first site, if nothing is selected: what the window shows
     /// when it opens.
     pub fn select_something(&mut self, profile: &Profile) {
-        if self.selection == Selection::Nothing
-            && self.draft.is_none()
-            && let Some(first) = profile.book.sites.first()
-        {
-            self.select(profile, Selection::Site(first.id.clone()));
+        if self.selection != Selection::Nothing || self.draft.is_some() {
+            return;
+        }
+        // FlashFXP "Remember last used site in Site Manager": the site
+        // connected to last, if it is still there; the first one otherwise.
+        let last = profile
+            .settings
+            .behaviour
+            .remember_last_site
+            .then_some(profile.remembered.last_site.as_str())
+            .and_then(|id| profile.book.site(id));
+        if let Some(site) = last.or_else(|| profile.book.sites.first()) {
+            self.select(profile, Selection::Site(site.id.clone()));
         }
     }
 

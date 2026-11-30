@@ -25,8 +25,10 @@ use crate::theme::{self, Palette, Theme};
 use crate::ui::file_pane::{Look, Marks, PaneAction, SiteChoice};
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
+use crate::ui::queue::{QueueAction, Shift};
 use crate::ui::site_manager::{Outcome, SiteManager};
 use crate::ui::{file_pane, log, queue, site_manager};
+use crate::url::UrlBase;
 use crate::{demo, format};
 
 /// The log never keeps fewer lines than this, whatever the preferences say.
@@ -46,14 +48,21 @@ fn clock() -> String {
     )
 }
 
-/// FlashFXP "Default download folder": where a local pane starts.
-fn starting_folder(settings: &lightfxp_config::Settings) -> std::path::PathBuf {
-    let start = std::path::PathBuf::from(settings.general.default_download_folder.trim());
-    if start.is_dir() {
-        start
-    } else {
-        live::home_directory()
-    }
+/// Where a local pane starts: the folder shown last, if FlashFXP's "Use
+/// last working folder" is on and there is one; else the "Default download
+/// folder"; else the person's own folder.
+fn starting_folder(profile: &Profile) -> std::path::PathBuf {
+    let general = &profile.settings.general;
+    let last = general
+        .use_last_working_folder
+        .then_some(profile.remembered.local_folder.as_str());
+    [last, Some(general.default_download_folder.trim())]
+        .into_iter()
+        .flatten()
+        .filter(|folder| !folder.is_empty())
+        .map(std::path::PathBuf::from)
+        .find(|folder| folder.is_dir())
+        .unwrap_or_else(live::home_directory)
 }
 
 /// Who made this.
@@ -163,6 +172,15 @@ pub enum FilePrompt {
     },
 }
 
+/// Something about the queue that is being asked first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueuePrompt {
+    /// Whether to remove these items.
+    Remove(Vec<u64>),
+    /// Whether to empty the queue.
+    Clear,
+}
+
 /// The password of a proxy whose profile says to ask for it.
 struct ProxyPrompt {
     pane: PaneId,
@@ -236,6 +254,13 @@ pub struct App {
     certificate: Option<CertificatePrompt>,
     host_key: Option<HostKeyPrompt>,
     encryption: Option<EncryptionPrompt>,
+    /// The items selected in the queue, by their identifier.
+    pub queue_selected: BTreeSet<u64>,
+    queue_prompt: Option<QueuePrompt>,
+    /// What the addresses of the files in each pane start with.
+    url_bases: [Option<UrlBase>; 2],
+    /// Text waiting to go to the clipboard at the next frame.
+    to_clipboard: Option<String>,
     /// Whether the window that says what this program is is open.
     pub about_open: bool,
     /// The logo shown there, with the theme it was made for.
@@ -302,6 +327,10 @@ impl App {
             certificate: None,
             host_key: None,
             encryption: None,
+            queue_selected: BTreeSet::new(),
+            queue_prompt: None,
+            url_bases: [None, None],
+            to_clipboard: None,
             about_open: false,
             about_logo: None,
             file_prompt: None,
@@ -350,7 +379,7 @@ impl App {
         };
         live.send(Request::OpenLocal {
             pane: PaneId::Left,
-            path: starting_folder(&profile.settings),
+            path: starting_folder(&profile),
         });
         let mut app = Self {
             left: empty(Security::Local),
@@ -637,6 +666,40 @@ impl App {
         }
     }
 
+    /// Connects a pane, and keeps what the addresses of its files will
+    /// start with, for "Copy URL".
+    fn connect_pane(&mut self, pane: PaneId, spec: Box<ConnectionSpec>) {
+        if let Some(slot) = self.url_bases.get_mut(usize::from(pane == PaneId::Right)) {
+            *slot = Some(UrlBase::of(&spec));
+        }
+        self.send(Request::Connect { pane, spec });
+    }
+
+    /// FlashFXP "Copy URL": the addresses of what is selected in a pane
+    /// that shows a site, one to a line. Never with a user name or a
+    /// password in them.
+    #[must_use]
+    pub fn selection_urls(&self, pane: PaneId) -> Vec<String> {
+        let view = match pane {
+            PaneId::Left => &self.left,
+            PaneId::Right => &self.right,
+        };
+        let connected = matches!(view.security, Security::Plain | Security::Encrypted(_));
+        let base = self
+            .url_bases
+            .get(usize::from(pane == PaneId::Right))
+            .and_then(Option::as_ref)
+            .filter(|_| connected);
+        let Some(base) = base else {
+            return Vec::new();
+        };
+        view.selected
+            .iter()
+            .filter_map(|index| view.rows.get(*index))
+            .map(|row| base.url_of(&view.path, &row.name))
+            .collect()
+    }
+
     fn send(&self, request: Request) {
         if let Some(live) = &self.live {
             live.send(request);
@@ -689,6 +752,12 @@ impl App {
                 view.path = String::from_utf8_lossy(&path).into_owned();
                 view.rows = rows;
                 view.selected.clear();
+                // Where the next run starts, if it is to start where this one was.
+                let shown = view.path.clone();
+                if local && self.profile.remembered.local_folder != shown {
+                    self.profile.remembered.local_folder = shown;
+                    self.profile.save_remembered();
+                }
             }
             Event::Log { pane, kind, text } => {
                 let side = match pane {
@@ -796,7 +865,10 @@ impl App {
                 });
                 self.queue.splice(index..index, rows);
             }
-            Event::QueueRemoved { ids } => self.queue.retain(|item| !ids.contains(&item.id)),
+            Event::QueueRemoved { ids } => {
+                self.queue.retain(|item| !ids.contains(&item.id));
+                self.queue_selected.retain(|id| !ids.contains(id));
+            }
             Event::QueueOrder { ids } => {
                 // Finished rows first, as they were; then the rest as the engine has them.
                 let position = |item: &QueueItem| ids.iter().position(|id| *id == item.id);
@@ -904,10 +976,7 @@ impl App {
                     proxy_password.as_deref(),
                 );
                 match spec {
-                    Ok(spec) => self.send(Request::Connect {
-                        pane: self.active,
-                        spec: Box::new(spec),
-                    }),
+                    Ok(spec) => self.connect_pane(self.active, Box::new(spec)),
                     Err(error) => self.notice = Some(error.to_string()),
                 }
             }
@@ -959,6 +1028,10 @@ impl App {
             return;
         };
         self.notice = None;
+        if self.profile.remembered.last_site != id {
+            id.clone_into(&mut self.profile.remembered.last_site);
+            self.profile.save_remembered();
+        }
         // Over SSH a key, or the agent, is enough: a stored password is
         // used to fall back on, and none is asked for.
         let key_based = entry.connection == ConnectionType::Sftp
@@ -1049,10 +1122,7 @@ impl App {
                         path: entry.local_path.clone().into(),
                     });
                 }
-                self.send(Request::Connect {
-                    pane,
-                    spec: Box::new(spec),
-                });
+                self.connect_pane(pane, Box::new(spec));
             }
             Err(SpecError::NoPassword | SpecError::NoUser) => self.ask_password(pane, entry),
             Err(SpecError::NoProxyPassword(proxy)) => {
@@ -1403,6 +1473,7 @@ impl App {
         let display = self.display();
         let log_options = (interface.log_timestamps, interface.log_side_tags);
         let mut send_raw = false;
+        let mut queue_actions = Vec::new();
         egui::Panel::bottom("lower")
             .resizable(true)
             .default_size(250.0)
@@ -1417,16 +1488,33 @@ impl App {
                         .min_size(200.0)
                         .show(ui, |ui| send_raw = self.log_panel(ui, palette, log_options));
                     egui::CentralPanel::default().show(ui, |ui| {
-                        queue::show(ui, &self.queue, &self.i18n, palette, display);
+                        queue_actions = queue::show(
+                            ui,
+                            &self.queue,
+                            &self.queue_selected,
+                            &self.i18n,
+                            palette,
+                            display,
+                        );
                     });
                 } else if show_log {
                     send_raw = self.log_panel(ui, palette, log_options);
                 } else {
-                    queue::show(ui, &self.queue, &self.i18n, palette, display);
+                    queue_actions = queue::show(
+                        ui,
+                        &self.queue,
+                        &self.queue_selected,
+                        &self.i18n,
+                        palette,
+                        display,
+                    );
                 }
             });
         if send_raw {
             self.send_raw_command();
+        }
+        for action in queue_actions {
+            self.queue_action(action);
         }
     }
 
@@ -2187,6 +2275,152 @@ impl App {
         }
     }
 
+    /// Does what was asked for in the queue.
+    pub fn queue_action(&mut self, action: QueueAction) {
+        use lightfxp_engine::queue::Move;
+        let selected = || self.queue_selected.iter().copied().collect::<Vec<u64>>();
+        match action {
+            QueueAction::Select { id, additive } => {
+                if !additive {
+                    self.queue_selected.clear();
+                }
+                if !self.queue_selected.remove(&id) {
+                    self.queue_selected.insert(id);
+                }
+            }
+            // The menu speaks of what is under the pointer.
+            QueueAction::Point(id) => {
+                if !self.queue_selected.contains(&id) {
+                    self.queue_selected = BTreeSet::from([id]);
+                }
+            }
+            QueueAction::Open(id) => self.open_queue_item(id),
+            QueueAction::Reveal { id, target } => self.send(Request::Reveal {
+                id,
+                source: !target,
+                target,
+            }),
+            QueueAction::Remove => self.ask_remove_from_queue(),
+            QueueAction::Move(shift) => self.send(Request::MoveItems {
+                ids: selected(),
+                how: match shift {
+                    Shift::Top => Move::Top,
+                    Shift::Up => Move::Up,
+                    Shift::Down => Move::Down,
+                    Shift::Bottom => Move::Bottom,
+                },
+            }),
+            QueueAction::Reset => self.send(Request::ResetItems(selected())),
+            QueueAction::MarkFailed => self.send(Request::MarkFailed(selected())),
+            QueueAction::ResetAllFailed => self.send(Request::ResetAllFailed),
+            QueueAction::ClearFailed => self.send(Request::ClearFailed),
+            QueueAction::Clear => self.ask_clear_queue(),
+        }
+    }
+
+    /// FlashFXP "Mouse Click: Double Click > Queue List": shows in the
+    /// panes the folders the item works in, as the preferences say.
+    pub fn open_queue_item(&mut self, id: u64) {
+        use lightfxp_config::choices::QueueDoubleClick;
+        let (source, target) = match self.profile.settings.actions.double_click_queue {
+            QueueDoubleClick::Nothing => return,
+            QueueDoubleClick::OpenSource => (true, false),
+            QueueDoubleClick::OpenTarget => (false, true),
+            QueueDoubleClick::OpenBoth => (true, true),
+        };
+        self.send(Request::Reveal { id, source, target });
+    }
+
+    /// Removes the selected items from the queue: at once, or after
+    /// asking, as FlashFXP's "Confirmations: Delete queue items" says.
+    pub fn ask_remove_from_queue(&mut self) {
+        if self.queue_selected.is_empty() {
+            return;
+        }
+        let ids = self.queue_selected.iter().copied().collect();
+        self.queue_prompt = Some(QueuePrompt::Remove(ids));
+        if !self.profile.settings.confirmations.delete_queue_items {
+            self.answer_queue_prompt(true);
+        }
+    }
+
+    /// Empties the queue: at once, or after asking, as FlashFXP's
+    /// "Confirmations: Clear queue" says. An empty queue is not asked about.
+    pub fn ask_clear_queue(&mut self) {
+        if self.queue.is_empty() {
+            return;
+        }
+        self.queue_prompt = Some(QueuePrompt::Clear);
+        if !self.profile.settings.confirmations.clear_queue {
+            self.answer_queue_prompt(true);
+        }
+    }
+
+    /// What is being asked about the queue, if anything.
+    #[must_use]
+    pub fn queue_prompt(&self) -> Option<&QueuePrompt> {
+        self.queue_prompt.as_ref()
+    }
+
+    /// Answers the question about the queue. Rows of finished items are
+    /// kept on screen only: they go without the engine being told.
+    pub fn answer_queue_prompt(&mut self, go_ahead: bool) {
+        let Some(prompt) = self.queue_prompt.take() else {
+            return;
+        };
+        if !go_ahead {
+            return;
+        }
+        match prompt {
+            QueuePrompt::Remove(ids) => {
+                self.queue
+                    .retain(|item| item.state.is_live() || !ids.contains(&item.id));
+                self.queue_selected.retain(|id| !ids.contains(id));
+                self.send(Request::RemoveItems(ids));
+            }
+            QueuePrompt::Clear => {
+                self.queue.retain(|item| item.state.is_live());
+                self.queue_selected.clear();
+                self.send(Request::ClearQueue);
+            }
+        }
+    }
+
+    /// Asks before removing from the queue, when the preferences say to.
+    fn queue_prompt_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &self.queue_prompt else {
+            return;
+        };
+        let i18n = &self.i18n;
+        let (question, go) = match prompt {
+            QueuePrompt::Remove(ids) => (
+                i18n.t_with("queue-confirm-remove", &[("count", ids.len().into())]),
+                "queue-remove",
+            ),
+            QueuePrompt::Clear => (i18n.t("queue-confirm-clear"), "menu-queue-clear"),
+        };
+        let mut decision = None;
+        egui::Window::new(i18n.t("pane-queue"))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.label(question);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(i18n.t(go)).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(i18n.t("action-cancel")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if let Some(go_ahead) = decision {
+            self.answer_queue_prompt(go_ahead);
+        }
+    }
+
     /// FlashFXP "Abort": stops the transfer in progress and the queue.
     pub fn abort(&mut self) {
         self.send(Request::Abort);
@@ -2227,6 +2461,7 @@ impl App {
             || self.host_key.is_some()
             || self.encryption.is_some()
             || self.file_prompt.is_some()
+            || self.queue_prompt.is_some()
             || self.command_prompt.is_some()
             || self.vault_prompt.is_some()
             || self.password_prompt.is_some()
@@ -2282,6 +2517,20 @@ impl App {
         }
     }
 
+    /// Closes what a pane shows.
+    pub fn disconnect(&mut self, pane: PaneId) {
+        self.send(Request::Disconnect { pane });
+    }
+
+    /// Takes a pane to the folder with this path, as typing it in the
+    /// pane's path box does.
+    pub fn go_to(&mut self, pane: PaneId, path: &str) {
+        self.send(Request::ChangeDirectory {
+            pane,
+            path: path.as_bytes().to_vec(),
+        });
+    }
+
     /// Does what a double click on a row does: enters a folder; for a file,
     /// what the preferences say.
     pub fn open_row(&mut self, pane: PaneId, index: usize) {
@@ -2294,10 +2543,7 @@ impl App {
                 PaneAction::Activate => self.active = pane,
                 PaneAction::Refresh => self.send(Request::Refresh { pane }),
                 PaneAction::GoUp => self.browse(pane, b"..".to_vec()),
-                PaneAction::GoTo(path) => self.send(Request::ChangeDirectory {
-                    pane,
-                    path: path.into_bytes(),
-                }),
+                PaneAction::GoTo(path) => self.go_to(pane, &path),
                 PaneAction::Transfer => {
                     self.active = pane;
                     self.transfer_selection();
@@ -2309,13 +2555,19 @@ impl App {
                 PaneAction::Delete => self.ask_delete(pane),
                 PaneAction::Rename => self.ask_rename(pane),
                 PaneAction::NewFolder => self.ask_new_folder(pane),
+                PaneAction::CopyUrl => {
+                    let urls = self.selection_urls(pane);
+                    if !urls.is_empty() {
+                        self.to_clipboard = Some(urls.join("\n"));
+                    }
+                }
                 PaneAction::ToggleHidden => self.toggle_hidden(pane),
                 PaneAction::ShowLocal => {
-                    let path = starting_folder(&self.profile.settings);
+                    let path = starting_folder(&self.profile);
                     self.open_local(pane, path);
                 }
                 PaneAction::Connect(id) => self.connect_site(pane, &id),
-                PaneAction::Disconnect => self.send(Request::Disconnect { pane }),
+                PaneAction::Disconnect => self.disconnect(pane),
                 PaneAction::SiteManager => {
                     self.active = pane;
                     self.site_manager.open = true;
@@ -2404,6 +2656,9 @@ impl App {
         });
         self.apply(PaneId::Left, left_actions);
         self.apply(PaneId::Right, right_actions);
+        if let Some(text) = self.to_clipboard.take() {
+            ctx.copy_text(text);
+        }
 
         let outcomes = site_manager::show(
             &ctx,
@@ -2422,6 +2677,7 @@ impl App {
             self.settings_changed();
         }
         self.file_prompt_window(&ctx);
+        self.queue_prompt_window(&ctx);
         self.import_window(&ctx);
         self.key_manager_window(&ctx);
         self.command_windows(&ctx);
@@ -2963,10 +3219,7 @@ impl App {
         if let Some(sftp) = &mut prompt.spec.sftp {
             sftp.host_keys.push(key);
         }
-        self.send(Request::Connect {
-            pane: prompt.pane,
-            spec: prompt.spec,
-        });
+        self.connect_pane(prompt.pane, prompt.spec);
     }
 
     /// The host whose outdated encryption the user is being asked about, if any.
@@ -2997,10 +3250,7 @@ impl App {
                 self.notice = Some(error.to_string());
             }
         }
-        self.send(Request::Connect {
-            pane: prompt.pane,
-            spec: prompt.spec,
-        });
+        self.connect_pane(prompt.pane, prompt.spec);
     }
 
     /// The fingerprint of the certificate the user is being asked about, if any.
@@ -3031,10 +3281,7 @@ impl App {
                 }
             }
             prompt.spec.trust.pinned.push(prompt.fingerprint);
-            self.send(Request::Connect {
-                pane: prompt.pane,
-                spec: prompt.spec,
-            });
+            self.connect_pane(prompt.pane, prompt.spec);
         }
     }
 
@@ -3171,7 +3418,7 @@ impl App {
             self.send(request);
         }
         if clear_queue {
-            self.clear_queue();
+            self.ask_clear_queue();
         }
     }
 

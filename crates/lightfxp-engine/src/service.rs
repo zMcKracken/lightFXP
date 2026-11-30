@@ -179,6 +179,17 @@ pub enum Request {
         /// Which way.
         how: Move,
     },
+    /// FlashFXP "Double Click > Queue List": show, in the panes that are
+    /// at those places, the folder an item comes from, the one it goes to,
+    /// or both. An end no pane is at is left alone.
+    Reveal {
+        /// The item.
+        id: u64,
+        /// Show where it comes from.
+        source: bool,
+        /// Show where it goes.
+        target: bool,
+    },
     /// FlashFXP "Failed > Reset Selected".
     ResetItems(Vec<u64>),
     /// FlashFXP "Failed > Reset All Failed".
@@ -921,6 +932,9 @@ impl Service {
                     self.unsaved = true;
                 }
             }
+            Request::Reveal { id, source, target } => {
+                self.reveal(id, source, target, requests).await;
+            }
             Request::ResetItems(ids) => {
                 let ids = self.queue.reset(&ids);
                 self.waiting_again(&ids);
@@ -1549,6 +1563,59 @@ impl Service {
     }
 
     // ---- Browsing ----------------------------------------------------------
+
+    /// Takes the panes to the folders a queue item works in: each end goes
+    /// to a pane that is at that end's place, and no pane serves both.
+    async fn reveal(
+        &mut self,
+        id: u64,
+        source: bool,
+        target: bool,
+        requests: &mut UnboundedReceiver<Request>,
+    ) {
+        let Some(item) = self.queue.get(id) else {
+            return;
+        };
+        let (from, to) = match &item.work {
+            Work::Transfer { source, target, .. } => (Some(source.clone()), Some(target.clone())),
+            Work::Delete { at, .. } => (Some(at.clone()), None),
+            Work::Rename { place, from, .. } => (
+                Some(Location {
+                    place: place.clone(),
+                    path: from.clone(),
+                }),
+                None,
+            ),
+            Work::Command { .. } => (None, None),
+        };
+        let mut taken = Vec::new();
+        let ends = [from.filter(|_| source), to.filter(|_| target)];
+        for location in ends.into_iter().flatten() {
+            let pane = PaneId::BOTH.into_iter().find(|pane| {
+                let view = self.slots.get(pane.index()).map(|slot| &slot.view);
+                let shown = match (&location.place, view) {
+                    (Place::Local, Some(View::Local { .. })) => true,
+                    (Place::Site { key, .. }, Some(View::Remote { key: shown, .. })) => {
+                        key == shown
+                    }
+                    _ => false,
+                };
+                shown && !taken.contains(pane)
+            });
+            let Some(pane) = pane else {
+                continue;
+            };
+            taken.push(pane);
+            let folder = match location.place {
+                Place::Local => runner::local_path(&location.path).parent().map(local_name),
+                Place::Site { .. } => Some(runner::parent_of(&location.path)),
+            };
+            if let Some(folder) = folder {
+                self.change_directory(pane, folder.as_bytes(), requests)
+                    .await;
+            }
+        }
+    }
 
     async fn change_directory(
         &mut self,

@@ -2,7 +2,9 @@
 
 //! The transfer queue.
 
-use eframe::egui::{self, Align, Layout, RichText};
+use std::collections::BTreeSet;
+
+use eframe::egui::{self, Align, Layout, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 
 use crate::format;
@@ -13,14 +15,111 @@ use crate::ui::icons::{self, Icon};
 
 const ROW_HEIGHT: f32 = 22.0;
 
-/// Draws the queue panel.
+/// Where selected items are moved to within the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shift {
+    /// Before everything else.
+    Top,
+    /// One place up.
+    Up,
+    /// One place down.
+    Down,
+    /// After everything else.
+    Bottom,
+}
+
+/// What the user did in the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueAction {
+    /// Clicked an item: it is selected, alone or with the others.
+    Select {
+        /// The item.
+        id: u64,
+        /// Whether the others stay selected.
+        additive: bool,
+    },
+    /// Right-clicked an item: selected alone, unless it already was selected.
+    Point(u64),
+    /// Double-clicked an item.
+    Open(u64),
+    /// Asked to show the folder an item comes from, or the one it goes to.
+    Reveal {
+        /// The item.
+        id: u64,
+        /// The folder it goes to, not the one it comes from.
+        target: bool,
+    },
+    /// Asked to remove the selected items.
+    Remove,
+    /// Asked to move the selected items.
+    Move(Shift),
+    /// Asked to try the selected failed items again.
+    Reset,
+    /// Asked to set the selected items aside as failed.
+    MarkFailed,
+    /// Asked to try every failed item again.
+    ResetAllFailed,
+    /// Asked to remove every failed item.
+    ClearFailed,
+    /// Asked to empty the queue.
+    Clear,
+}
+
+/// The menu of a right click on an item. Returns what was chosen.
+fn item_menu(ui: &mut egui::Ui, id: u64, i18n: &I18n) -> Option<QueueAction> {
+    let groups: [&[(&str, QueueAction)]; 5] = [
+        &[("queue-remove", QueueAction::Remove)],
+        &[
+            ("queue-move-top", QueueAction::Move(Shift::Top)),
+            ("queue-move-up", QueueAction::Move(Shift::Up)),
+            ("queue-move-down", QueueAction::Move(Shift::Down)),
+            ("queue-move-bottom", QueueAction::Move(Shift::Bottom)),
+        ],
+        &[
+            (
+                "queue-open-source",
+                QueueAction::Reveal { id, target: false },
+            ),
+            (
+                "queue-open-target",
+                QueueAction::Reveal { id, target: true },
+            ),
+        ],
+        &[
+            ("queue-reset", QueueAction::Reset),
+            ("queue-mark-failed", QueueAction::MarkFailed),
+        ],
+        &[
+            ("queue-reset-all-failed", QueueAction::ResetAllFailed),
+            ("queue-clear-failed", QueueAction::ClearFailed),
+            ("menu-queue-clear", QueueAction::Clear),
+        ],
+    ];
+    let mut chosen = None;
+    for (index, group) in groups.into_iter().enumerate() {
+        if index > 0 {
+            ui.separator();
+        }
+        for (key, action) in group {
+            if ui.button(i18n.t(key)).clicked() {
+                chosen = Some(*action);
+                ui.close();
+            }
+        }
+    }
+    chosen
+}
+
+/// Draws the queue panel and returns what the user did in it.
 pub fn show(
     ui: &mut egui::Ui,
     queue: &[QueueItem],
+    selected: &BTreeSet<u64>,
     i18n: &I18n,
     palette: &Palette,
     display: format::Display,
-) {
+) -> Vec<QueueAction> {
+    let mut actions = Vec::new();
     ui.horizontal(|ui| {
         ui.label(RichText::new(i18n.t("pane-queue")).strong());
         ui.weak(i18n.t_with("queue-items", &[("count", queue.len().into())]));
@@ -30,6 +129,7 @@ pub fn show(
         .id_salt("queue")
         .striped(true)
         .resizable(true)
+        .sense(Sense::click())
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::remainder().at_least(150.0).clip(true))
         .column(Column::auto().at_least(190.0))
@@ -54,8 +154,9 @@ pub fn show(
                 let Some(item) = queue.get(row.index()) else {
                     return;
                 };
+                row.set_selected(selected.contains(&item.id));
                 row.col(|ui| {
-                    ui.add(egui::Label::new(&item.name).truncate());
+                    ui.add(egui::Label::new(&item.name).truncate().selectable(false));
                 });
                 row.col(|ui| route(ui, item, i18n, palette));
                 row.col(|ui| {
@@ -66,8 +167,29 @@ pub fn show(
                     });
                 });
                 row.col(|ui| state(ui, &item.state, i18n, palette, display));
+
+                let response = row.response();
+                if response.double_clicked() {
+                    actions.push(QueueAction::Open(item.id));
+                } else if response.clicked() {
+                    let additive = response
+                        .ctx
+                        .input(|input| input.modifiers.command || input.modifiers.shift);
+                    actions.push(QueueAction::Select {
+                        id: item.id,
+                        additive,
+                    });
+                } else if response.secondary_clicked() {
+                    actions.push(QueueAction::Point(item.id));
+                }
+                response.context_menu(|ui| {
+                    if let Some(action) = item_menu(ui, item.id, i18n) {
+                        actions.push(action);
+                    }
+                });
             });
         });
+    actions
 }
 
 /// Source, an arrow that tells the kind of transfer, target.
