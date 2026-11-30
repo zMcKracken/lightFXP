@@ -32,6 +32,12 @@ menu-view = Ver
 menu-view-theme-dark = Tema oscuro
 menu-view-theme-light = Tema claro
 menu-view-language = Idioma
+menu-view-status = Ventana de estado
+menu-view-queue = Ventana de la cola
+menu-view-raw = Línea de comandos directos
+menu-view-graph = Gráfico de transferencias
+graph-now = Velocidad ahora: { $speed }. Tope del gráfico: { $top }.
+graph-hint = { $speed }, hace { $seconds } s
 menu-help = Ayuda
 menu-help-about = Acerca de { -brand }
 

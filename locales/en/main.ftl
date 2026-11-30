@@ -33,6 +33,12 @@ menu-view = View
 menu-view-theme-dark = Dark Theme
 menu-view-theme-light = Light Theme
 menu-view-language = Language
+menu-view-status = Status Window
+menu-view-queue = Queue Window
+menu-view-raw = Raw Command Line
+menu-view-graph = Transfer Graph
+graph-now = Speed now: { $speed }. Top of the graph: { $top }.
+graph-hint = { $speed }, { $seconds } s ago
 menu-help = Help
 menu-help-about = About { -brand }
 

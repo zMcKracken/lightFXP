@@ -1219,3 +1219,135 @@ fn fonts_columns_and_the_total_of_the_selection_follow_the_preferences() {
     }
     harness.render().unwrap();
 }
+
+#[test]
+fn the_transfer_graph_is_shown_where_the_preferences_say_and_reads_when_they_say() {
+    use lightfxp_config::choices::{GraphGrid, GraphMonitor, GraphPosition, GraphScale, GraphType};
+    use lightfxp_gui::graph::Moment;
+
+    let mut harness = harness_for(App::demo(Language::English));
+    harness.run_steps(4);
+    let graph = |harness: &Harness<'_, App>| {
+        harness
+            .query_by_label_contains("Top of the graph")
+            .map(|node| node.rect())
+    };
+    assert!(graph(&harness).is_none(), "not shown until asked for");
+    assert_eq!(harness.state().speed_graph.readings().len(), 0);
+
+    // From the View menu: shown at the bottom, as wide as the window.
+    harness.get_by_label("View").click();
+    harness.run_steps(3);
+    harness.get_by_label("Transfer Graph").click();
+    harness.run_steps(4);
+    assert!(harness.state().profile.settings.interface.show_graph);
+    let bottom = graph(&harness).expect("the graph is on screen");
+    assert!(bottom.width() > 1200.0, "{bottom:?}");
+    // The demonstration has no queue running: "only during transfer"
+    // reads nothing; "continuously" does, and reads the speed shown.
+    assert_eq!(harness.state().speed_graph.readings().len(), 0);
+    assert_eq!(
+        harness.state().speed_moment(),
+        Moment {
+            speed: 11_534_336,
+            transferring: false,
+            connected: true
+        }
+    );
+    {
+        let app = harness.state_mut();
+        app.profile.settings.graph.monitor = GraphMonitor::Continuously;
+        for speed in [0, 2_000_000, 9_000_000, 4_000_000, 11_534_336] {
+            app.speed_graph.read(
+                GraphMonitor::Continuously,
+                Moment {
+                    speed,
+                    transferring: true,
+                    connected: true,
+                },
+            );
+        }
+    }
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("Speed now: 11.0 MB/s")
+            .is_some()
+    );
+
+    // Under the status window, and under the queue.
+    let status = harness
+        .query_all_by_label("Status")
+        .map(|node| node.rect())
+        .next()
+        .unwrap();
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .interface
+        .graph_position = GraphPosition::UnderStatus;
+    harness.run_steps(4);
+    let under_status = graph(&harness).unwrap();
+    assert!(
+        under_status.left() >= status.left() - 20.0,
+        "{under_status:?} {status:?}"
+    );
+    assert!(under_status.top() > status.top() && under_status.width() < 800.0);
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .interface
+        .graph_position = GraphPosition::UnderQueue;
+    harness.run_steps(4);
+    let under_queue = graph(&harness).unwrap();
+    assert!(
+        under_queue.right() <= status.left() + 20.0,
+        "{under_queue:?} {status:?}"
+    );
+    // With the queue put away there is nothing to be under: at the bottom.
+    harness.state_mut().profile.settings.interface.show_queue = false;
+    harness.run_steps(4);
+    assert!(graph(&harness).unwrap().width() > 1200.0);
+    harness.state_mut().profile.settings.interface.show_queue = true;
+
+    // Every kind, grid and scale, with colours of its own and in every
+    // language, is drawn without anything falling over.
+    {
+        let settings = &mut harness.state_mut().profile.settings.graph;
+        settings.colour_transfer = "#ff8800".to_owned();
+        settings.colour_text = "#ffffff".to_owned();
+        settings.colour_grid = "#335577".to_owned();
+        settings.colour_border = "#88aacc".to_owned();
+        settings.colour_graph_background = "#001122".to_owned();
+        settings.colour_background = "#000000".to_owned();
+        settings.maximum_kbps = 100_000;
+        settings.no_hint = true;
+    }
+    harness.state_mut().profile.settings.fonts.graph = "13".to_owned();
+    for (kind, grid, scale) in [
+        (GraphType::Solid, GraphGrid::Dotted, GraphScale::Left),
+        (GraphType::Line, GraphGrid::Solid, GraphScale::Right),
+        (GraphType::ThreeD, GraphGrid::None, GraphScale::Both),
+        (GraphType::Solid, GraphGrid::None, GraphScale::None),
+    ] {
+        let settings = &mut harness.state_mut().profile.settings.graph;
+        (settings.kind, settings.grid, settings.scale) = (kind, grid, scale);
+        harness.run_steps(3);
+        harness.render().unwrap();
+    }
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    // A value chosen for the top of the graph is the one told.
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("Top of the graph: 11.9 MB/s")
+            .is_some(),
+        "100 mbps is 12.5 million bytes a second"
+    );
+}

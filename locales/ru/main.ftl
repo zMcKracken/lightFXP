@@ -32,6 +32,12 @@ menu-view = Вид
 menu-view-theme-dark = Тёмная тема
 menu-view-theme-light = Светлая тема
 menu-view-language = Язык
+menu-view-status = Окно состояния
+menu-view-queue = Окно очереди
+menu-view-raw = Строка прямых команд
+menu-view-graph = График передачи
+graph-now = Скорость сейчас: { $speed }. Верх графика: { $top }.
+graph-hint = { $speed }, { $seconds } с назад
 menu-help = Справка
 menu-help-about = О программе { -brand }
 

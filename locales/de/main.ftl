@@ -32,6 +32,12 @@ menu-view = Ansicht
 menu-view-theme-dark = Dunkles Design
 menu-view-theme-light = Helles Design
 menu-view-language = Sprache
+menu-view-status = Statusfenster
+menu-view-queue = Warteschlangenfenster
+menu-view-raw = Direkte Befehlszeile
+menu-view-graph = Übertragungsdiagramm
+graph-now = Geschwindigkeit jetzt: { $speed }. Oberer Rand des Diagramms: { $top }.
+graph-hint = { $speed }, vor { $seconds } s
 menu-help = Hilfe
 menu-help-about = Über { -brand }
 

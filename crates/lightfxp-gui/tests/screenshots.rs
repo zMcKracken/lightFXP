@@ -376,3 +376,31 @@ fn panes_stacked_with_grid_lines() {
     settings.colours.log_queue_completed = "#66bb6a".to_owned();
     render("layout-stacked-it", app);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn transfer_graph_italian() {
+    use lightfxp_config::choices::GraphMonitor;
+    use lightfxp_gui::graph::Moment;
+
+    let mut app = App::demo(Language::Italian);
+    app.profile.settings.interface.show_graph = true;
+    for second in 0..400u64 {
+        // A transfer that speeds up, wavers and stalls for a moment.
+        let wave = (second % 37) * 90_000;
+        let speed = match second {
+            0..120 => second * 60_000 + wave,
+            200..215 => 0,
+            _ => 7_500_000 + wave,
+        };
+        app.speed_graph.read(
+            GraphMonitor::Continuously,
+            Moment {
+                speed,
+                transferring: true,
+                connected: true,
+            },
+        );
+    }
+    render("graph-dark-it", app);
+}

@@ -10,6 +10,7 @@ pub mod caption;
 pub mod demo;
 pub mod edits;
 pub mod format;
+pub mod graph;
 pub mod i18n;
 pub mod live;
 pub mod logfile;

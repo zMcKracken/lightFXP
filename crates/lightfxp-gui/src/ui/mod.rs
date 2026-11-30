@@ -5,6 +5,7 @@
 
 pub mod edits;
 pub mod file_pane;
+pub mod graph;
 pub mod icons;
 pub mod log;
 pub mod preferences;

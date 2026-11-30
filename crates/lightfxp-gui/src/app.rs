@@ -303,6 +303,10 @@ pub struct App {
     caption_shown: String,
     /// The size of ordinary text last set, when the preferences set one.
     text_size_applied: Option<f32>,
+    /// FlashFXP "Transfer Graph": the speed over the last minutes.
+    pub speed_graph: crate::graph::SpeedGraph,
+    /// When the speed was last read for the graph.
+    graph_read_at: Option<std::time::Instant>,
     /// FlashFXP "Activate window on connect": to do at the next frame.
     focus_pending: bool,
     /// What a site said at login, while it is shown in a window: the
@@ -409,6 +413,8 @@ impl App {
             queue_started: None,
             caption_shown: String::new(),
             text_size_applied: None,
+            speed_graph: crate::graph::SpeedGraph::default(),
+            graph_read_at: None,
             focus_pending: false,
             login_message: None,
             save_queue: None,
@@ -1039,6 +1045,10 @@ impl App {
                     let behaviour = &self.profile.settings.behaviour;
                     // FlashFXP "Activate FlashFXP window on connect".
                     self.focus_pending |= behaviour.activate_on_connect;
+                    // FlashFXP "Clear graph on connect".
+                    if self.profile.settings.graph.clear_on_connect {
+                        self.speed_graph.clear();
+                    }
                     // FlashFXP "Pop up window for login messages".
                     if behaviour.popup_login_messages {
                         let side = match pane {
@@ -1866,6 +1876,8 @@ impl App {
         }
         let display = self.display();
         let log_options = (interface.log_timestamps, interface.log_side_tags);
+        let under_queue =
+            self.graph_place() == Some(lightfxp_config::choices::GraphPosition::UnderQueue);
         // FlashFXP "Fonts: Queue Window" and "Auto size queue list columns".
         let queue_look = (
             display,
@@ -1900,6 +1912,9 @@ impl App {
                         .resizable(true)
                         .show(ui, |ui| send_raw = self.log_panel(ui, palette, log_options));
                     egui::CentralPanel::default().show(ui, |ui| {
+                        if under_queue {
+                            self.graph_panel(ui, "graph_under_queue");
+                        }
                         queue_actions = queue::show(
                             ui,
                             &self.queue,
@@ -1912,6 +1927,9 @@ impl App {
                 } else if show_log {
                     send_raw = self.log_panel(ui, palette, log_options);
                 } else {
+                    if under_queue {
+                        self.graph_panel(ui, "graph_under_queue");
+                    }
                     queue_actions = queue::show(
                         ui,
                         &self.queue,
@@ -1934,6 +1952,9 @@ impl App {
     /// ask for one. Returns whether a command was entered.
     fn log_panel(&mut self, ui: &mut egui::Ui, palette: &Palette, options: (bool, bool)) -> bool {
         let mut entered = false;
+        if self.graph_place() == Some(lightfxp_config::choices::GraphPosition::UnderStatus) {
+            self.graph_panel(ui, "graph_under_status");
+        }
         // FlashFXP "View > Raw Command Line".
         if self.profile.settings.interface.show_raw_command_line {
             egui::Panel::bottom("raw_command_line").show(ui, |ui| {
@@ -2891,6 +2912,83 @@ impl App {
         };
         let written = crate::caption::fill(template, &facts);
         if written.is_empty() { brand } else { written }
+    }
+
+    /// Where the graph is drawn, if it is shown at all: FlashFXP "View >
+    /// Graph" and "Position: Transfer Graph". Under the status window or
+    /// under the queue only while that one is shown; at the bottom otherwise.
+    fn graph_place(&self) -> Option<lightfxp_config::choices::GraphPosition> {
+        use lightfxp_config::choices::GraphPosition;
+        let interface = &self.profile.settings.interface;
+        if !interface.show_graph {
+            return None;
+        }
+        Some(match interface.graph_position {
+            GraphPosition::UnderStatus if interface.show_status => GraphPosition::UnderStatus,
+            GraphPosition::UnderQueue if interface.show_queue => GraphPosition::UnderQueue,
+            _ => GraphPosition::Bottom,
+        })
+    }
+
+    /// Takes a reading of the speed once a second while the graph is
+    /// shown, as FlashFXP's "Monitor" says.
+    fn read_speed(&mut self, ctx: &egui::Context) {
+        if !self.profile.settings.interface.show_graph {
+            return;
+        }
+        // Nothing else may draw a frame while the graph has to move on.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let now = std::time::Instant::now();
+        if self
+            .graph_read_at
+            .is_some_and(|last| now.duration_since(last) < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        self.graph_read_at = Some(now);
+        let moment = self.speed_moment();
+        self.speed_graph
+            .read(self.profile.settings.graph.monitor, moment);
+    }
+
+    /// What is going on now, as the graph needs to know it.
+    #[must_use]
+    pub fn speed_moment(&self) -> crate::graph::Moment {
+        let on_a_site =
+            |view: &Pane| matches!(view.security, Security::Plain | Security::Encrypted(_));
+        crate::graph::Moment {
+            speed: self
+                .queue
+                .iter()
+                .find_map(|item| match item.state {
+                    QueueState::Active {
+                        bytes_per_second, ..
+                    } => Some(bytes_per_second),
+                    _ => None,
+                })
+                .unwrap_or(0),
+            transferring: self.queue_running,
+            connected: on_a_site(&self.left) || on_a_site(&self.right),
+        }
+    }
+
+    /// Draws the graph in a panel at the bottom of `ui`.
+    fn graph_panel(&self, ui: &mut egui::Ui, id: &'static str) {
+        let display = self.display();
+        egui::Panel::bottom(id)
+            .resizable(true)
+            .default_size(86.0)
+            .min_size(40.0)
+            .show(ui, |ui| {
+                crate::ui::graph::show(
+                    ui,
+                    &self.speed_graph,
+                    &self.profile.settings.graph,
+                    &self.i18n,
+                    display,
+                    theme::font_size(&self.profile.settings.fonts.graph),
+                );
+            });
     }
 
     /// Gives the window its caption when that changed, and brings it to
@@ -3868,6 +3966,10 @@ impl App {
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+        self.read_speed(&ctx);
+        if self.graph_place() == Some(lightfxp_config::choices::GraphPosition::Bottom) {
+            self.graph_panel(ui, "graph");
+        }
 
         self.lower_panel(ui, &palette);
 
@@ -4520,6 +4622,7 @@ impl App {
         let mut open_import = false;
         let mut open_keys = false;
         let mut open_about = false;
+        let mut view_changed = false;
         let mut edit_commands = false;
         let mut run_command = None;
         let mut compare = false;
@@ -4596,6 +4699,17 @@ impl App {
                     theme = Some(Theme::Light);
                 }
                 ui.separator();
+                // FlashFXP "View": the parts of the window that can be put away.
+                let interface = &mut self.profile.settings.interface;
+                for (shown, key) in [
+                    (&mut interface.show_status, "menu-view-status"),
+                    (&mut interface.show_queue, "menu-view-queue"),
+                    (&mut interface.show_raw_command_line, "menu-view-raw"),
+                    (&mut interface.show_graph, "menu-view-graph"),
+                ] {
+                    view_changed |= ui.checkbox(shown, t(key)).changed();
+                }
+                ui.separator();
                 ui.menu_button(t("menu-view-language"), |ui| {
                     for candidate in Language::ALL {
                         if ui
@@ -4613,6 +4727,9 @@ impl App {
         });
         if open_about {
             self.about_open = true;
+        }
+        if view_changed && let Err(error) = self.profile.save_settings() {
+            self.notice = Some(error.to_string());
         }
 
         if open_site_manager {
