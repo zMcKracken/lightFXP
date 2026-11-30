@@ -38,6 +38,11 @@ pub struct ControlChannel {
     parser: ReplyParser,
     observer: Arc<dyn Observer>,
     reply_timeout: Duration,
+    /// Commands sent whose final reply has not been read. More than none
+    /// after whoever was waiting gave up (a task that was cancelled, a
+    /// timeout) means replies are still on their way, and the next command
+    /// would be answered by them.
+    awaited: u32,
 }
 
 impl ControlChannel {
@@ -54,7 +59,20 @@ impl ControlChannel {
             parser: ReplyParser::new(),
             observer,
             reply_timeout,
+            awaited: 0,
         }
+    }
+
+    /// How many commands were sent whose final reply has not been read.
+    #[must_use]
+    pub const fn awaited(&self) -> u32 {
+        self.awaited
+    }
+
+    /// Stops expecting the replies that never came: the server is one of
+    /// those that answer less than they should.
+    pub const fn forget_awaited(&mut self) {
+        self.awaited = 0;
     }
 
     /// The observer this connection reports to.
@@ -73,6 +91,9 @@ impl ControlChannel {
     pub async fn send(&mut self, command: &Command) -> Result<(), FtpError> {
         self.observer.command(&command.display());
         self.stream.write_all(&command.to_wire()).await?;
+        // Counted before the flush: once written, an answer will come,
+        // whether or not anyone is still here to read it.
+        self.awaited += 1;
         self.stream.flush().await?;
         Ok(())
     }
@@ -90,6 +111,10 @@ impl ControlChannel {
             while let Some(line) = self.lines.next_line()? {
                 if let Some(reply) = self.parser.push_line(&line)? {
                     self.observer.reply(&reply);
+                    // A preliminary reply (1xx) announces another one.
+                    if !reply.is_positive_preliminary() {
+                        self.awaited = self.awaited.saturating_sub(1);
+                    }
                     return Ok(reply);
                 }
             }
@@ -163,6 +188,51 @@ mod tests {
         let control =
             ControlChannel::new(client, recorder.clone(), Duration::from_millis(timeout_ms));
         (control, server, recorder)
+    }
+
+    #[tokio::test]
+    async fn the_replies_still_owed_are_counted() {
+        let (mut control, mut server, _) = channel(200);
+        // A greeting nobody asked for is owed by no command.
+        server.write_all(b"220 Ready\r\n").await.unwrap();
+        control.read_reply().await.unwrap();
+        assert_eq!(control.awaited(), 0);
+
+        // A command sent and never heard answered leaves one owed.
+        control.send(&Command::new("PASV")).await.unwrap();
+        assert_eq!(control.awaited(), 1);
+        // A transfer: its first reply announces another one.
+        control.send(&Command::new("MLSD")).await.unwrap();
+        assert_eq!(control.awaited(), 2);
+        server
+            .write_all(b"227 Entering Passive Mode (127,0,0,1,4,0)\r\n150 Here it comes\r\n")
+            .await
+            .unwrap();
+        assert_eq!(control.read_reply().await.unwrap().code(), 227);
+        assert_eq!(control.awaited(), 1);
+        assert_eq!(control.read_reply().await.unwrap().code(), 150);
+        assert_eq!(control.awaited(), 1, "the listing is not over");
+        server.write_all(b"226 Done\r\n").await.unwrap();
+        assert_eq!(control.read_reply().await.unwrap().code(), 226);
+        assert_eq!(control.awaited(), 0);
+
+        // A refusal answers its command as much as an acceptance does.
+        server.write_all(b"550 No such file\r\n").await.unwrap();
+        control.execute(&Command::new("NOOP")).await.unwrap();
+        assert_eq!(control.awaited(), 0);
+
+        // A reply that never comes stays owed, until it is given up on.
+        control.send(&Command::new("NOOP")).await.unwrap();
+        assert!(matches!(
+            control.read_reply().await,
+            Err(FtpError::Timeout { .. })
+        ));
+        assert_eq!(control.awaited(), 1);
+        control.forget_awaited();
+        assert_eq!(control.awaited(), 0);
+        let mut sent = vec![0u8; 64];
+        let read = server.read(&mut sent).await.unwrap();
+        assert!(read > 0);
     }
 
     #[tokio::test]

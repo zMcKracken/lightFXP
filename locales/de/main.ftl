@@ -325,3 +325,10 @@ queue-saved =
 queue-load-title = Warteschlange laden
 queue-load-none = Keine gespeicherten Warteschlangen.
 queue-load-go = Laden
+
+## End of the queue, and the welcome of a site
+
+completion-title = Warteschlange abgeschlossen
+completion-question = { $action } in { $seconds } Sekunden.
+completion-now = Jetzt ausführen
+login-message-title = Nachricht von { $site }

@@ -693,10 +693,13 @@ impl Link {
         answered.map_err(|error| self.learn(error))
     }
 
-    /// Brings back to order a connection left in the middle of a transfer.
-    /// One that cannot be is marked as broken.
+    /// Brings back to order a connection left in the middle of a transfer,
+    /// of a listing or of a command. One that cannot be is marked as broken.
     pub async fn settle(&mut self) {
-        if !self.unsettled {
+        // In the middle of a transfer, or of anything else: a command
+        // sent and never heard answered leaves its reply for the next one.
+        let out_of_step = matches!(&self.remote, Remote::Ftp(session) if session.is_out_of_step());
+        if !self.unsettled && !out_of_step {
             return;
         }
         self.unsettled = false;

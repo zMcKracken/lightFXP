@@ -1927,3 +1927,101 @@ async fn the_queue_is_saved_to_a_named_file_and_loaded_back() {
     .await;
     assert!(remote.path().join("two.bin").exists());
 }
+
+/// A transfer can be stopped at any moment: while the folder it goes to is
+/// being listed, while the data connection is being asked for, while the
+/// bytes move. Whenever it is, the connection is brought back in step, and
+/// the next transfer goes through on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_stopped_at_any_moment_leaves_a_connection_that_still_works() {
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("slow.bin"), vec![6u8; 300_000]).unwrap();
+    std::fs::write(local.path().join("small.bin"), b"small").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), local.path(), spec(address)).await;
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    send(
+        &engine,
+        Request::SetSpeedLimits {
+            download: None,
+            upload: Some(30),
+        },
+    );
+
+    // Stopped sooner and later after the item becomes the one worked on.
+    for pause in [0, 1, 3, 6, 10, 15, 25, 40, 80, 200] {
+        let _ = std::fs::remove_file(remote.path().join("slow.bin"));
+        let _ = std::fs::remove_file(remote.path().join("small.bin"));
+        send(
+            &engine,
+            Request::Refresh {
+                pane: PaneId::Right,
+            },
+        );
+        listing(&mut engine, PaneId::Right).await;
+        send(
+            &engine,
+            Request::Transfer {
+                from: PaneId::Left,
+                names: vec![b"slow.bin".to_vec()],
+            },
+        );
+        wait_for(&mut engine, |event| {
+            matches!(
+                event,
+                Event::ItemState {
+                    state: ItemState::Active,
+                    ..
+                }
+            )
+            .then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+        send(&engine, Request::Abort);
+        wait_for(&mut engine, |event| match event {
+            Event::ItemState {
+                state: ItemState::Waiting,
+                ..
+            } => Some(()),
+            Event::QueueFinished { .. } => panic!("pause {pause}: it was to be stopped"),
+            _ => None,
+        })
+        .await;
+        send(&engine, Request::ClearQueue);
+
+        // The same connection, in step: a file goes through at once.
+        send(
+            &engine,
+            Request::Transfer {
+                from: PaneId::Left,
+                names: vec![b"small.bin".to_vec()],
+            },
+        );
+        let mut reconnected = false;
+        let mut said = Vec::new();
+        wait_for(&mut engine, |event| match event {
+            Event::Log { text, .. } => {
+                reconnected |= text.contains("again");
+                said.push(text.clone());
+                None
+            }
+            Event::QueueFinished { done, failed, .. } => {
+                assert_eq!((*done, *failed), (1, 0), "pause {pause}: {said:#?}");
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        assert!(
+            !reconnected,
+            "pause {pause}: the connection was kept: {said:#?}"
+        );
+        assert_eq!(
+            std::fs::read(remote.path().join("small.bin")).unwrap(),
+            b"small",
+            "pause {pause}"
+        );
+    }
+}

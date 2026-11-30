@@ -194,8 +194,32 @@ pub struct LogLine {
     pub kind: LogKind,
     /// The text.
     pub text: String,
-    /// When it was logged, as `HH:MM:SS` in UTC. Empty for canned lines.
+    /// When it was logged, as `HH:MM:SS` on this computer's clock. Empty
+    /// for canned lines.
     pub time: String,
+}
+
+/// FlashFXP "Pop up window for login messages": what a site said when it
+/// let us in, from the log of the connection that was just made. The
+/// lines of the `230` reply but the last, which only says the login worked.
+/// `None` when the site said nothing more than that.
+#[must_use]
+pub fn login_banner(log: &[LogLine], side: LogSide) -> Option<String> {
+    // Back to where this connection began.
+    let since = log
+        .iter()
+        .rposition(|line| line.side == side && line.text.starts_with("Connecting to"))
+        .unwrap_or(0);
+    let lines: Vec<&str> = log
+        .get(since..)
+        .unwrap_or_default()
+        .iter()
+        .filter(|line| line.side == side && line.kind == LogKind::Reply)
+        .filter_map(|line| line.text.strip_prefix("230-"))
+        .map(|text| text.strip_prefix(' ').unwrap_or(text))
+        .collect();
+    let said = lines.join("\n");
+    (!said.trim().is_empty()).then_some(said)
 }
 
 /// How a file list is ordered: FlashFXP's "File List Default Sort" and the
@@ -562,5 +586,61 @@ mod tests {
             ..Sorting::default()
         });
         assert_eq!(neither, mixed);
+    }
+
+    #[test]
+    fn the_welcome_of_a_site_is_what_its_login_reply_said_before_the_last_line() {
+        let line = |side, kind, text: &str| LogLine {
+            side,
+            kind,
+            text: text.to_owned(),
+            time: String::new(),
+        };
+        let log = vec![
+            line(
+                LogSide::Right,
+                LogKind::Info,
+                "Connecting to old.example.net:21",
+            ),
+            line(LogSide::Right, LogKind::Reply, "230- An older welcome"),
+            line(LogSide::Right, LogKind::Reply, "230 Logged in."),
+            line(
+                LogSide::Left,
+                LogKind::Info,
+                "Connecting to other.example.net:21",
+            ),
+            line(LogSide::Left, LogKind::Reply, "230-Not for the right side"),
+            line(
+                LogSide::Right,
+                LogKind::Info,
+                "Connecting to site.example.net:21",
+            ),
+            line(LogSide::Right, LogKind::Reply, "220 Ready"),
+            line(LogSide::Right, LogKind::Command, "USER tester"),
+            line(LogSide::Right, LogKind::Reply, "230- Welcome to the site"),
+            line(LogSide::Right, LogKind::Reply, "230-   Slots: 2 of 5"),
+            line(LogSide::Right, LogKind::Reply, "230-"),
+            line(LogSide::Right, LogKind::Reply, "230 User tester logged in."),
+        ];
+        // Of this connection only, of this side only, without the codes.
+        assert_eq!(
+            login_banner(&log, LogSide::Right).as_deref(),
+            Some("Welcome to the site\n  Slots: 2 of 5\n")
+        );
+        assert_eq!(
+            login_banner(&log, LogSide::Left).as_deref(),
+            Some("Not for the right side")
+        );
+        // A site that only says the login worked has no welcome.
+        let plain = vec![
+            line(
+                LogSide::Right,
+                LogKind::Info,
+                "Connecting to site.example.net:21",
+            ),
+            line(LogSide::Right, LogKind::Reply, "230 Logged in."),
+        ];
+        assert_eq!(login_banner(&plain, LogSide::Right), None);
+        assert_eq!(login_banner(&[], LogSide::Right), None);
     }
 }

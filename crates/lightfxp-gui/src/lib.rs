@@ -6,6 +6,7 @@
 //! window: [`App::show`] draws the whole main window into any `egui::Ui`.
 
 pub mod app;
+pub mod caption;
 pub mod demo;
 pub mod edits;
 pub mod format;
@@ -13,6 +14,7 @@ pub mod i18n;
 pub mod live;
 pub mod logfile;
 pub mod model;
+pub mod power;
 pub mod profile;
 pub mod theme;
 pub mod ui;

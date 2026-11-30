@@ -24,6 +24,15 @@ const ENDINGS: [(OnComplete, &str); 7] = [
     (OnComplete::Sleep, "choice-sleep"),
 ];
 
+/// The key of the name of an ending.
+#[must_use]
+pub fn ending_key(ending: OnComplete) -> &'static str {
+    ENDINGS
+        .iter()
+        .find(|(known, _)| *known == ending)
+        .map_or("choice-idle", |(_, key)| key)
+}
+
 /// The schedule window: what is typed in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleWindow {

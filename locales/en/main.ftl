@@ -326,3 +326,10 @@ queue-saved =
 queue-load-title = Load Queue
 queue-load-none = No saved queues.
 queue-load-go = Load
+
+## End of the queue, and the welcome of a site
+
+completion-title = Queue Completed
+completion-question = { $action } in { $seconds } seconds.
+completion-now = Do it now
+login-message-title = Message from { $site }

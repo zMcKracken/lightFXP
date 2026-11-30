@@ -325,3 +325,10 @@ queue-saved =
 queue-load-title = Charger une file
 queue-load-none = Aucune file enregistrée.
 queue-load-go = Charger
+
+## End of the queue, and the welcome of a site
+
+completion-title = File terminée
+completion-question = { $action } dans { $seconds } secondes.
+completion-now = Le faire maintenant
+login-message-title = Message de { $site }

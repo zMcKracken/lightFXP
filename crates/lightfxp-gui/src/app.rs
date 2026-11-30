@@ -39,6 +39,10 @@ use crate::ui::{file_pane, log, queue, site_manager};
 use crate::url::UrlBase;
 use crate::{demo, format};
 
+/// FlashFXP "Show confirmation": how long the countdown before the ending
+/// of a queue lasts.
+const COMPLETION_COUNTDOWN: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// The log never keeps fewer lines than this, whatever the preferences say.
 const LOG_FLOOR: usize = 100;
 
@@ -288,6 +292,20 @@ pub struct App {
     pub schedule_window: Option<ScheduleWindow>,
     /// The schedule the engine is waiting on, if any.
     pub scheduled: Option<lightfxp_engine::Schedule>,
+    /// What may be done to the system at the end of a queue: nothing,
+    /// until [`Self::allow_power_actions`] says otherwise.
+    power: fn(OnComplete) -> Result<(), String>,
+    /// The ending waiting to be carried out, and when it will be.
+    completion: Option<(OnComplete, std::time::Instant)>,
+    /// When the queue was started, for the caption.
+    queue_started: Option<std::time::Instant>,
+    /// What the window was last told to be called.
+    caption_shown: String,
+    /// FlashFXP "Activate window on connect": to do at the next frame.
+    focus_pending: bool,
+    /// What a site said at login, while it is shown in a window: the
+    /// site's name and the text.
+    pub login_message: Option<(String, String)>,
     /// FlashFXP "Save Queue", while it asks for a name.
     pub save_queue: Option<SaveQueueWindow>,
     /// FlashFXP "Load Queue", while it lists the saved queues.
@@ -384,6 +402,12 @@ impl App {
             texts: Vec::new(),
             schedule_window: None,
             scheduled: None,
+            power: crate::power::refuse,
+            completion: None,
+            queue_started: None,
+            caption_shown: String::new(),
+            focus_pending: false,
+            login_message: None,
             save_queue: None,
             load_queue: None,
             queue_restore: None,
@@ -1007,6 +1031,22 @@ impl App {
                     PaneSecurity::Clear => Security::Plain,
                     PaneSecurity::Encrypted(protocol) => Security::Encrypted(protocol),
                 };
+                if view.security != Security::Local {
+                    let site = view.title.clone();
+                    let behaviour = &self.profile.settings.behaviour;
+                    // FlashFXP "Activate FlashFXP window on connect".
+                    self.focus_pending |= behaviour.activate_on_connect;
+                    // FlashFXP "Pop up window for login messages".
+                    if behaviour.popup_login_messages {
+                        let side = match pane {
+                            PaneId::Left => LogSide::Left,
+                            PaneId::Right => LogSide::Right,
+                        };
+                        if let Some(said) = model::login_banner(&self.log, side) {
+                            self.login_message = Some((site, said));
+                        }
+                    }
+                }
             }
             Event::PaneClosed { pane } => {
                 // What was found there can no longer be fetched or gone to.
@@ -1261,6 +1301,7 @@ impl App {
                     self.queue.retain(|item| item.state.is_live());
                 }
                 self.queue_running = running;
+                self.queue_started = running.then(std::time::Instant::now);
             }
             Event::QueueFinished {
                 action,
@@ -1274,9 +1315,7 @@ impl App {
                 }
                 self.flash_pending = self.profile.settings.transfer.flash_on_complete;
                 self.ask = None;
-                if action == OnComplete::Quit {
-                    self.quit_when_possible = true;
-                }
+                self.queue_ended(action);
             }
             Event::Ask {
                 name,
@@ -2626,6 +2665,224 @@ impl App {
         }
     }
 
+    /// Lets the endings that act on the system (turn off, log off, sleep,
+    /// hibernate) be carried out. The program itself asks for this when it
+    /// starts; nothing else does, so that nothing but a real run can turn
+    /// a computer off.
+    pub fn allow_power_actions(&mut self) {
+        self.power = crate::power::run;
+    }
+
+    /// The queue ended with something to do: at once, or after a
+    /// countdown that can be stopped, as FlashFXP's "Show confirmation"
+    /// says. Disconnecting needs neither: the engine has done it.
+    fn queue_ended(&mut self, action: OnComplete) {
+        if matches!(action, OnComplete::Idle | OnComplete::Disconnect) {
+            return;
+        }
+        if self.profile.settings.transfer.confirm_completion_action {
+            let when = std::time::Instant::now() + COMPLETION_COUNTDOWN;
+            self.completion = Some((action, when));
+        } else {
+            self.carry_out(action);
+        }
+    }
+
+    /// Whether the window is about to close because a queue ended with
+    /// "quit" (or was allowed to after its countdown).
+    #[must_use]
+    pub const fn is_quitting(&self) -> bool {
+        self.quit_when_possible || self.exit_confirmed
+    }
+
+    /// The ending that is waiting for its countdown, if any.
+    #[must_use]
+    pub fn pending_completion(&self) -> Option<OnComplete> {
+        self.completion.map(|(action, _)| action)
+    }
+
+    /// Answers the countdown: carry the ending out now, or not at all.
+    pub fn answer_completion(&mut self, go_ahead: bool) {
+        if let Some((action, _)) = self.completion.take()
+            && go_ahead
+        {
+            self.carry_out(action);
+        }
+    }
+
+    fn carry_out(&mut self, action: OnComplete) {
+        match action {
+            OnComplete::Idle | OnComplete::Disconnect => {}
+            OnComplete::Quit => self.quit_when_possible = true,
+            system => {
+                if let Err(reason) = (self.power)(system) {
+                    self.notice = Some(reason);
+                }
+            }
+        }
+    }
+
+    fn completion_window(&mut self, ctx: &egui::Context) {
+        let Some((action, when)) = self.completion else {
+            return;
+        };
+        let left = when.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return self.answer_completion(true);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        let name = self.i18n.t(schedule::ending_key(action));
+        let mut decision = None;
+        egui::Window::new(self.i18n.t("completion-title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(self.i18n.t_with(
+                    "completion-question",
+                    &[
+                        ("action", name.into()),
+                        ("seconds", (left.as_secs() + 1).into()),
+                    ],
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(self.i18n.t("completion-now")).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(self.i18n.t("action-cancel")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if let Some(go_ahead) = decision {
+            self.answer_completion(go_ahead);
+        }
+    }
+
+    fn login_message_window(&mut self, ctx: &egui::Context) {
+        let Some((site, said)) = &self.login_message else {
+            return;
+        };
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new(
+            self.i18n
+                .t_with("login-message-title", &[("site", site.clone().into())]),
+        )
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(520.0)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(said).monospace()).wrap());
+                });
+            ui.add_space(6.0);
+            close = ui.button(self.i18n.t("action-close")).clicked();
+        });
+        if close || !open {
+            self.login_message = None;
+        }
+    }
+
+    /// FlashFXP "Taskbar Caption": what the window is called now. While a
+    /// file moves, the caption of the preferences for that kind of
+    /// transfer; otherwise the program's name, after the site's if
+    /// "Screen reader friendly taskbar caption" is on.
+    #[must_use]
+    pub fn caption(&self) -> String {
+        let brand = self.i18n.t("app-title");
+        let settings = &self.profile.settings;
+        let moving = self.queue.iter().find_map(|item| match item.state {
+            QueueState::Active {
+                progress,
+                bytes_per_second,
+            } if self.queue_running => Some((item, progress, bytes_per_second)),
+            _ => None,
+        });
+        let Some((item, progress, speed)) = moving else {
+            let on_a_site =
+                |view: &Pane| matches!(view.security, Security::Plain | Security::Encrypted(_));
+            let active = match self.active {
+                PaneId::Left => &self.left,
+                PaneId::Right => &self.right,
+            };
+            return if settings.behaviour.screen_reader_caption && on_a_site(active) {
+                format!("{} - {brand}", active.title)
+            } else {
+                brand
+            };
+        };
+        let waiting = |folders: bool| {
+            self.queue
+                .iter()
+                .filter(|other| other.state.is_live() && other.folder == folders)
+                .count()
+        };
+        // What is left of this file, and of everything that waits.
+        let fraction_left = f64::from((1.0 - progress).clamp(0.0, 1.0));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "an estimate in whole bytes of a non-negative amount"
+        )]
+        let left_of_this = item.size.map(|size| (size as f64 * fraction_left) as u64);
+        let left_of_others: u64 = self
+            .queue
+            .iter()
+            .filter(|other| other.id != item.id && other.state == QueueState::Pending)
+            .filter_map(|other| other.size)
+            .sum();
+        let seconds = |bytes: u64| (speed > 0).then(|| bytes / speed);
+        let (from_site, to_site) = match item.kind {
+            QueueKind::Download => (item.source.clone(), String::new()),
+            QueueKind::Upload => (String::new(), item.target.clone()),
+            QueueKind::SiteToSite => (item.source.clone(), item.target.clone()),
+            QueueKind::Copy | QueueKind::Action => (String::new(), String::new()),
+        };
+        let facts = crate::caption::Facts {
+            files: waiting(false),
+            folders: waiting(true),
+            speed: self.display().speed(speed),
+            progress: format!("{:.0}%", progress * 100.0),
+            name: item.name.clone(),
+            elapsed: self.queue_started.map(|since| since.elapsed().as_secs()),
+            remaining: left_of_this.and_then(seconds),
+            queue_remaining: left_of_this.and_then(|this| seconds(this + left_of_others)),
+            site: if to_site.is_empty() {
+                from_site.clone()
+            } else {
+                to_site.clone()
+            },
+            from_site,
+            to_site,
+        };
+        let template = if item.kind == QueueKind::SiteToSite {
+            &settings.transfer.caption_site_to_site
+        } else {
+            &settings.transfer.caption_transfer
+        };
+        let written = crate::caption::fill(template, &facts);
+        if written.is_empty() { brand } else { written }
+    }
+
+    /// Gives the window its caption when that changed, and brings it to
+    /// the front when a connection asked for that.
+    fn follow_window(&mut self, ctx: &egui::Context) {
+        let caption = self.caption();
+        if caption != self.caption_shown {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(caption.clone()));
+            self.caption_shown = caption;
+        }
+        if std::mem::take(&mut self.focus_pending) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     /// FlashFXP "Queue > Schedule At..": opens the window that says when
     /// the queue is to start by itself.
     pub fn open_schedule(&mut self) {
@@ -2954,6 +3211,7 @@ impl App {
             || self.file_prompt.is_some()
             || self.queue_prompt.is_some()
             || self.queue_restore.is_some()
+            || self.completion.is_some()
             || self.save_queue.is_some()
             || self.load_queue.is_some()
             || self.edit_question.is_some()
@@ -3369,6 +3627,9 @@ impl App {
 
     /// The windows of the tools: search, space used, schedule, view and edit.
     fn tool_windows(&mut self, ctx: &egui::Context) {
+        self.follow_window(ctx);
+        self.completion_window(ctx);
+        self.login_message_window(ctx);
         self.queue_file_windows(ctx);
         self.space_window(ctx);
         self.search_window(ctx);

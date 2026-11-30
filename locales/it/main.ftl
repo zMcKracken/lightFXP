@@ -325,3 +325,10 @@ queue-saved =
 queue-load-title = Carica coda
 queue-load-none = Nessuna coda salvata.
 queue-load-go = Carica
+
+## End of the queue, and the welcome of a site
+
+completion-title = Coda completata
+completion-question = { $action } tra { $seconds } secondi.
+completion-now = Fallo ora
+login-message-title = Messaggio da { $site }

@@ -62,11 +62,14 @@ fn main() -> eframe::Result {
                 let language = Language::from_code(&profile.settings.general.language)
                     .filter(|_| language_from_args().is_none())
                     .unwrap_or(language);
-                App::with_profile(
+                let mut app = App::with_profile(
                     language,
                     lightfxp_gui::live::Live::start(creation.egui_ctx.clone())?,
                     profile,
-                )
+                );
+                // A real run: "On Transfer Complete" may turn the computer off.
+                app.allow_power_actions();
+                app
             };
             Ok(Box::new(app))
         }),

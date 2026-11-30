@@ -1192,18 +1192,31 @@ impl Session {
     /// until the control connection is quiet again.
     pub async fn abort(&mut self) -> Result<(), FtpError> {
         self.control.send(&Command::new("ABOR")).await?;
-        // The server answers the interrupted transfer (often 426) and then
-        // the ABOR itself (225 or 226); some send only one of the two.
+        // Every command still owed its reply gets it now: the interrupted
+        // transfer (often 426), a command nobody stayed to hear answered,
+        // and the ABOR itself (225 or 226). Some servers answer less than
+        // that: after a quiet while, what did not come is no longer expected.
         let quiet = Duration::from_secs(3);
-        let mut replies = 0;
-        while replies < 2 {
+        while self.control.awaited() > 0 {
             match self.control.read_reply_within(quiet).await {
-                Ok(_) => replies += 1,
-                Err(FtpError::Timeout { .. }) => break,
+                Ok(_) => {}
+                Err(FtpError::Timeout { .. }) => {
+                    self.control.forget_awaited();
+                    break;
+                }
                 Err(error) => return Err(error),
             }
         }
         Ok(())
+    }
+
+    /// Whether replies are still owed to commands sent on the control
+    /// connection: whoever sent them stopped waiting (its task was
+    /// cancelled). Until [`Self::abort`] has read them, the next command
+    /// would take one of them for its own answer.
+    #[must_use]
+    pub const fn is_out_of_step(&self) -> bool {
+        self.control.awaited() > 0
     }
 
     /// Sends the transfer command and waits for the server to accept it.

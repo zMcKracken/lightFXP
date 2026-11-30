@@ -325,3 +325,10 @@ queue-saved =
 queue-load-title = Cargar cola
 queue-load-none = No hay colas guardadas.
 queue-load-go = Cargar
+
+## End of the queue, and the welcome of a site
+
+completion-title = Cola completada
+completion-question = { $action } en { $seconds } segundos.
+completion-now = Hacerlo ahora
+login-message-title = Mensaje de { $site }

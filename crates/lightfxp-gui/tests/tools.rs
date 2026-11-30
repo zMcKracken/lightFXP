@@ -1235,3 +1235,204 @@ fn queues_are_saved_by_name_loaded_deleted_and_the_last_one_asked_about_at_the_s
     );
     assert!(harness.state_mut().leave());
 }
+
+#[test]
+fn the_window_is_called_after_what_moves_and_the_end_of_a_queue_is_counted_down() {
+    use lightfxp_config::choices::OnComplete;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("slow.bin"), vec![7u8; 400_000]).unwrap();
+    std::fs::write(local.path().join("small.bin"), vec![8u8; 1000]).unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = harness_for(app);
+    // What the window is told to be called, frame by frame.
+    let titles = |harness: &Harness<'_, App>| -> Vec<String> {
+        harness
+            .output()
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter())
+            .filter_map(|command| match command {
+                egui::ViewportCommand::Title(title) => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let asked_to_focus = |harness: &Harness<'_, App>| {
+        harness
+            .output()
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter())
+            .any(|command| matches!(command, egui::ViewportCommand::Focus))
+    };
+    // Named at the first frame, which building the harness drew; not
+    // again while nothing changes.
+    harness.step();
+    assert!(titles(&harness).is_empty());
+
+    {
+        let app = harness.state_mut();
+        app.open_local(PaneId::Left, local.path().to_owned());
+        // Thirteen seconds' worth of upload for the larger file.
+        app.profile.settings.site.upload_limit_kbps = 30;
+        app.profile.settings.behaviour.activate_on_connect = true;
+        app.apply_settings();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    // "Activate window on connect": asked for when the site opens.
+    let started = Instant::now();
+    let mut focused = false;
+    while harness.state().right.security != Security::Plain || !focused {
+        harness.step();
+        focused |= asked_to_focus(&harness);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "connected and focused"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_until(&mut harness, "the local list", |app| {
+        app.left.rows.len() == 2
+    });
+
+    // Idle: the program's name; the site's first when a screen reader is to be told.
+    assert_eq!(harness.state().caption(), "LightFXP");
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .screen_reader_caption = true;
+    assert_eq!(harness.state().caption(), "127.0.0.1 - LightFXP");
+    harness.state_mut().active = PaneId::Left;
+    assert_eq!(
+        harness.state().caption(),
+        "LightFXP",
+        "the local pane has no site"
+    );
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .screen_reader_caption = false;
+
+    // While a file moves: the caption of the preferences, written out.
+    assert_eq!(harness.state().left.rows[0].name, "slow.bin");
+    harness.state_mut().left.selected = [0].into();
+    harness.state_mut().transfer_selection();
+    wait_until(&mut harness, "the transfer under way", |app| {
+        app.queue_running && app.caption().contains("slow.bin")
+    });
+    let caption = harness.state().caption();
+    assert!(caption.starts_with("LightFXP "), "{caption}");
+    assert!(caption.contains('%') && caption.contains("/s"), "{caption}");
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .transfer
+        .caption_transfer = "%n to %tsite, %f left".to_owned();
+    assert_eq!(harness.state().caption(), "slow.bin to 127.0.0.1, 1 left");
+    harness.step();
+    assert_eq!(titles(&harness), ["slow.bin to 127.0.0.1, 1 left"]);
+    harness.state_mut().abort();
+    // Stopped, and the item back to waiting: only then can it be cleared.
+    wait_until(&mut harness, "the queue stopped", |app| {
+        !app.queue_running
+            && app
+                .queue
+                .iter()
+                .all(|item| item.state == lightfxp_gui::model::QueueState::Pending)
+    });
+    assert_eq!(harness.state().caption(), "LightFXP");
+    harness.state_mut().clear_queue();
+    wait_until(&mut harness, "an empty queue", |app| {
+        !app.queue.iter().any(|item| item.state.is_live())
+    });
+
+    // Takes the small file off the site, and lets the pane see that it is
+    // gone: a file the pane believes is there would be left alone.
+    let forget_small = |harness: &mut Harness<'_, App>| {
+        wait_until(harness, "the queue at rest", |app| !app.queue_running);
+        std::fs::remove_file(remote.path().join("small.bin")).unwrap();
+        harness.state_mut().refresh(PaneId::Right);
+        wait_until(harness, "the site without the file", |app| {
+            app.right.rows.iter().all(|row| row.name != "small.bin")
+        });
+    };
+
+    // The queue ends with "quit": counted down first, and stopped by a word.
+    {
+        let app = harness.state_mut();
+        app.profile.settings.site.upload_limit_kbps = 0;
+        app.profile.settings.transfer.on_complete = OnComplete::Quit;
+        app.apply_settings();
+        assert_eq!(app.left.rows[1].name, "small.bin");
+        app.left.selected = [1].into();
+        app.transfer_selection();
+    }
+    wait_until(&mut harness, "the countdown", |app| {
+        app.pending_completion() == Some(OnComplete::Quit)
+    });
+    assert!(!harness.state().is_quitting());
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.step();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.step();
+    assert!(
+        harness
+            .query_by_label_contains("Exit the application in")
+            .is_some()
+    );
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(4);
+    assert_eq!(harness.state().pending_completion(), None);
+    assert!(!harness.state().is_quitting());
+
+    // Not confirmed, and an ending that is the system's: this run was
+    // never told it may act on the system, and says so instead.
+    forget_small(&mut harness);
+    {
+        let app = harness.state_mut();
+        app.profile.settings.transfer.on_complete = OnComplete::ShutDown;
+        app.profile.settings.transfer.confirm_completion_action = false;
+        app.apply_settings();
+        app.left.selected = [1].into();
+        app.transfer_selection();
+    }
+    wait_until(&mut harness, "the refusal", |app| {
+        app.notice()
+            .is_some_and(|notice| notice.contains("not allowed in this run"))
+    });
+    assert_eq!(harness.state().pending_completion(), None);
+
+    // Confirmed "quit" with "do it now".
+    forget_small(&mut harness);
+    {
+        let app = harness.state_mut();
+        app.profile.settings.transfer.on_complete = OnComplete::Quit;
+        app.profile.settings.transfer.confirm_completion_action = true;
+        app.apply_settings();
+        app.left.selected = [1].into();
+        app.transfer_selection();
+    }
+    wait_until(&mut harness, "the countdown again", |app| {
+        app.pending_completion() == Some(OnComplete::Quit)
+    });
+    harness.state_mut().answer_completion(true);
+    assert!(harness.state().is_quitting());
+}

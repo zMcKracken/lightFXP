@@ -329,3 +329,10 @@ queue-saved =
 queue-load-title = Загрузить очередь
 queue-load-none = Сохранённых очередей нет.
 queue-load-go = Загрузить
+
+## End of the queue, and the welcome of a site
+
+completion-title = Очередь завершена
+completion-question = { $action } через { $seconds } с.
+completion-now = Выполнить сейчас
+login-message-title = Сообщение от { $site }
