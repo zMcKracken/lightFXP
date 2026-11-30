@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, Align, Layout, RichText};
 use lightfxp_config::choices::{ConnectionType, FileAction, LoginType, OnComplete, ProxyChoice};
-use lightfxp_config::{Site, SiteEntry};
+use lightfxp_config::{Site, SiteEntry, Store};
 use lightfxp_engine::service::{
     Event, ItemState, LogKind as EngineLogKind, PaneId, PaneSecurity, Request, TransferKind,
 };
@@ -15,6 +15,7 @@ use lightfxp_net::Fingerprint;
 
 use crate::i18n::{I18n, Language};
 use crate::live::{self, Live};
+use crate::logfile::{Activity, Fate, SessionLog};
 use crate::model::{
     self, FileKind, LogKind, LogLine, LogSide, Pane, QueueItem, QueueKind, QueueState, Security,
     TransferMode,
@@ -190,6 +191,11 @@ pub struct App {
     host_key: Option<HostKeyPrompt>,
     file_prompt: Option<FilePrompt>,
     import: Option<ImportWindow>,
+    /// FlashFXP "Logging": the files of this session, and the settings
+    /// they were started with.
+    session_log: Option<(lightfxp_config::settings::Logging, SessionLog)>,
+    /// What the queue is working on, to file the dialogue under.
+    logged_activity: Activity,
     /// What is typed in the raw command line.
     pub raw_command: String,
     vault_prompt: Option<VaultPrompt>,
@@ -233,6 +239,8 @@ impl App {
             host_key: None,
             file_prompt: None,
             import: None,
+            session_log: None,
+            logged_activity: Activity::Session,
             raw_command: String::new(),
             vault_prompt: None,
             password_prompt: None,
@@ -362,8 +370,76 @@ impl App {
         self.apply_settings();
     }
 
+    /// Starts, stops or restarts the log files as the preferences say. The
+    /// files of a session are kept while its settings stay the same.
+    fn follow_logging_settings(&mut self) {
+        let wanted = self.profile.settings.logging.clone();
+        if self
+            .session_log
+            .as_ref()
+            .is_some_and(|(with, _)| *with == wanted)
+        {
+            return;
+        }
+        // FlashFXP "Log Folder", or the one next to the settings.
+        let folder = if wanted.folder.trim().is_empty() {
+            self.profile.store().map(Store::logs_folder)
+        } else {
+            Some(std::path::PathBuf::from(wanted.folder.trim()))
+        };
+        self.session_log = folder
+            .and_then(|folder| SessionLog::start(&wanted, &folder))
+            .map(|files| (wanted, files));
+    }
+
+    /// Where this session's dialogue is being written, if it is.
+    #[must_use]
+    pub fn session_log_path(&self) -> Option<&std::path::Path> {
+        self.session_log
+            .as_ref()
+            .map(|(_, files)| files.session_path())
+    }
+
+    /// Notes in the log files how a queue item ended, and what the queue
+    /// moved on to.
+    fn log_item_state(&mut self, id: u64, state: &ItemState) {
+        let Some(item) = self.queue.iter().find(|item| item.id == id) else {
+            return;
+        };
+        let activity = match item.kind {
+            QueueKind::Upload => Activity::Upload,
+            QueueKind::Download => Activity::Download,
+            QueueKind::SiteToSite => Activity::SiteToSite,
+            QueueKind::Action | QueueKind::Copy => Activity::Session,
+        };
+        let name = format!("{}  {} -> {}", item.name, item.source, item.target);
+        let folder = item.folder;
+        let ended = match state {
+            ItemState::Active => {
+                self.logged_activity = activity;
+                return;
+            }
+            ItemState::Waiting => {
+                self.logged_activity = Activity::Session;
+                return;
+            }
+            ItemState::Done => (Fate::Successful, String::new()),
+            ItemState::Skipped(reason) => (Fate::Skipped, reason.clone()),
+            ItemState::Failed(reason) => (Fate::Failed, reason.clone()),
+        };
+        self.logged_activity = Activity::Session;
+        // A folder that was opened into its contents is not a transfer.
+        if folder && ended.0 == Fate::Successful {
+            return;
+        }
+        if let Some((_, files)) = &mut self.session_log {
+            files.transfer(ended.0, &name, &ended.1);
+        }
+    }
+
     /// Tells the engine the preferences. Call after changing them.
     pub fn apply_settings(&mut self) {
+        self.follow_logging_settings();
         self.transfer_mode = match self.profile.settings.transfer.mode {
             lightfxp_config::choices::TransferMode::Auto => TransferMode::Auto,
             lightfxp_config::choices::TransferMode::Binary => TransferMode::Binary,
@@ -457,6 +533,14 @@ impl App {
                     EngineLogKind::Note => LogKind::Info,
                     EngineLogKind::Error => LogKind::Error,
                 };
+                if let Some((_, files)) = &mut self.session_log {
+                    let tag = match side {
+                        LogSide::Left => "[L]",
+                        LogSide::Right => "[R]",
+                        LogSide::App => "   ",
+                    };
+                    files.line(self.logged_activity, tag, &text);
+                }
                 self.log.push(LogLine {
                     side,
                     kind,
@@ -538,6 +622,7 @@ impl App {
                     .sort_by_key(|item| position(item).map_or(0, |index| index + 1));
             }
             Event::ItemState { id, state } => {
+                self.log_item_state(id, &state);
                 let opened_folder = state == ItemState::Done
                     && self.queue.iter().any(|item| item.id == id && item.folder);
                 if opened_folder {
@@ -572,7 +657,16 @@ impl App {
                 }
                 self.queue_running = running;
             }
-            Event::QueueFinished { action, .. } => {
+            Event::QueueFinished {
+                action,
+                done,
+                failed,
+                skipped,
+            } => {
+                self.logged_activity = Activity::Session;
+                if let Some((_, files)) = &mut self.session_log {
+                    files.summary(done, failed, skipped);
+                }
                 self.ask = None;
                 if action == OnComplete::Quit {
                     self.quit_when_possible = true;

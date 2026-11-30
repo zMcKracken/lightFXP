@@ -727,6 +727,15 @@ async fn move_bytes(
                 std::fs::create_dir_all(parent)
                     .map_err(|error| Failure::of_local(parent, &error))?;
             }
+            // FlashFXP "Check for free space before download".
+            if settings.transfer.check_free_space
+                && let Some(parent) = path.parent()
+                && let Some(size) = movement.total
+            {
+                let free = fs4::available_space(parent).ok();
+                enough_space(free, size.saturating_sub(offset))
+                    .map_err(|reason| Failure::fatal(&format!("{}: {reason}", path.display())))?;
+            }
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -816,6 +825,17 @@ async fn move_bytes(
         }
     };
     Ok(moved)
+}
+
+/// Whether what is still to arrive fits in the space that is free. Where
+/// the system cannot say how much is free, the download is not held back.
+fn enough_space(free: Option<u64>, needed: u64) -> Result<(), String> {
+    match free {
+        Some(free) if free < needed => Err(format!(
+            "not enough free space: {needed} bytes are to arrive and {free} are free"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A transfer straight from one FTP server to the other (FXP).
@@ -1544,6 +1564,26 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counting<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_needs_room_for_what_is_still_to_arrive() {
+        assert_eq!(enough_space(Some(1000), 1000), Ok(()));
+        assert_eq!(enough_space(Some(1000), 0), Ok(()));
+        assert_eq!(enough_space(Some(0), 0), Ok(()));
+        assert_eq!(
+            enough_space(None, u64::MAX),
+            Ok(()),
+            "unknown is not a refusal"
+        );
+        let refused = enough_space(Some(999), 1000).unwrap_err();
+        assert!(
+            refused.contains("1000") && refused.contains("999"),
+            "{refused}"
+        );
+        // This computer says how much is free here, and it is not nothing.
+        let here = fs4::available_space(std::env::temp_dir()).unwrap();
+        assert!(here > 0);
+    }
 
     #[test]
     fn parents() {

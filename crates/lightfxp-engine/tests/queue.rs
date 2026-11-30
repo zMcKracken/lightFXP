@@ -1853,3 +1853,86 @@ async fn the_queue_ends_by_disconnecting_when_the_preferences_say_so() {
         .await;
     assert!(bench.commands().contains(&"QUIT"));
 }
+
+/// FlashFXP "Check for free space before download": a file that would not
+/// fit is not even asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_would_not_fit_is_not_started_when_free_space_is_checked() {
+    use lightfxp_engine::queue::{Location, Name, Synchronization};
+
+    for check in [true, false] {
+        let mut settings = settings();
+        settings.transfer.check_free_space = check;
+        settings.transfer.retry_downloads = 0;
+        let mut bench = Bench::with(
+            settings,
+            |_, remote| std::fs::write(remote.join("huge.bin"), b"small in truth").unwrap(),
+            |_| {},
+        )
+        .await;
+        let target = bench.local.path().join("huge.bin");
+        // The listing this item was made from said the file was enormous.
+        bench.send(Request::AddItems {
+            items: vec![Item::new(Work::Transfer {
+                folder: false,
+                source: Location {
+                    place: bench.site(),
+                    path: Name::from("/huge.bin"),
+                },
+                target: Location {
+                    place: Place::Local,
+                    path: Name::from(target.to_string_lossy().as_ref()),
+                },
+                size: Some(1 << 60),
+                synchronization: Synchronization::OneWay,
+            })],
+            position: Position::Bottom,
+        });
+        bench.send(Request::Start);
+        let mut reasons = Vec::new();
+        let tally = bench
+            .wait("the end", |event| match event {
+                Event::ItemState {
+                    state: ItemState::Failed(reason),
+                    ..
+                } => {
+                    reasons.push(reason.clone());
+                    None
+                }
+                Event::QueueFinished {
+                    done,
+                    failed,
+                    skipped,
+                    ..
+                } => Some((*done, *failed, *skipped)),
+                _ => None,
+            })
+            .await;
+        assert_eq!(tally, (0, 1, 0), "check {check}: {reasons:?}");
+        let asked = bench
+            .commands()
+            .iter()
+            .any(|command| command.starts_with("RETR"));
+        if check {
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.contains("not enough free space")),
+                "{reasons:?}"
+            );
+            assert!(
+                !asked,
+                "the site was not asked for a file there is no room for"
+            );
+            assert!(!target.exists(), "and no empty file was left behind");
+        } else {
+            // Unchecked, the download is attempted; it then fails for
+            // being far shorter than announced.
+            assert!(asked);
+            assert!(
+                !reasons.iter().any(|reason| reason.contains("free space")),
+                "{reasons:?}"
+            );
+        }
+    }
+}

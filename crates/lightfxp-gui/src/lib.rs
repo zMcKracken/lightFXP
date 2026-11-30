@@ -10,6 +10,7 @@ pub mod demo;
 pub mod format;
 pub mod i18n;
 pub mod live;
+pub mod logfile;
 pub mod model;
 pub mod profile;
 pub mod theme;

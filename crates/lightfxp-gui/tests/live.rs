@@ -584,3 +584,108 @@ fn files_are_deleted_renamed_and_folders_made_from_the_panes() {
         app.log.iter().any(|line| line.text == "NOOP")
     });
 }
+
+#[test]
+fn the_session_and_the_transfers_are_logged_to_files_when_asked() {
+    use lightfxp_config::Store;
+    use lightfxp_gui::profile::Profile;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("down.bin"), vec![5u8; 40_000]).unwrap();
+    std::fs::write(local.path().join("up.bin"), vec![6u8; 30_000]).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+
+    let mut app = App::with_profile(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+        Profile::load(Store::at(data.path())).unwrap(),
+    );
+    assert!(app.session_log_path().is_none(), "off unless asked for");
+    {
+        let logging = &mut app.profile.settings.logging;
+        logging.enabled = true;
+        logging.folder = logs.path().to_string_lossy().into_owned();
+        logging.uploads = false;
+        logging.skipped = true;
+    }
+    app.profile.settings.rules.no_match = lightfxp_config::rules::RuleAction::Skip;
+    app.settings_changed();
+    let session = app.session_log_path().expect("logging is on").to_owned();
+    assert!(session.starts_with(logs.path()));
+    let transfers = session.with_file_name("transfers.log");
+
+    let mut harness = connected(&server_runtime, local.path(), remote.path(), app);
+    wait_until(&mut harness, "the listings", |app| {
+        names(app, PaneId::Left) == ["up.bin"] && names(app, PaneId::Right) == ["down.bin"]
+    });
+    let finished = |harness: &mut Harness<'_, App>, what: &str| {
+        wait_until(harness, what, |app| {
+            !app.queue_running && app.queue.iter().all(|item| !item.state.is_live())
+        });
+    };
+
+    // A download, an upload, and a download of what is already here.
+    select(harness.state_mut(), PaneId::Right, "down.bin");
+    harness.state_mut().transfer_selection();
+    wait_until(&mut harness, "the download", |app| {
+        names(app, PaneId::Left).contains(&"down.bin".to_owned())
+    });
+    finished(&mut harness, "the queue to end");
+    select(harness.state_mut(), PaneId::Left, "up.bin");
+    harness.state_mut().transfer_selection();
+    wait_until(&mut harness, "the upload", |app| {
+        names(app, PaneId::Right).contains(&"up.bin".to_owned())
+    });
+    finished(&mut harness, "the queue to end again");
+    select(harness.state_mut(), PaneId::Right, "down.bin");
+    harness.state_mut().transfer_selection();
+    wait_until(&mut harness, "the skip", |app| {
+        app.queue
+            .iter()
+            .any(|item| matches!(item.state, QueueState::Skipped(_)))
+    });
+    finished(&mut harness, "the queue to end a third time");
+
+    let dialogue = std::fs::read_to_string(&session).unwrap();
+    assert!(dialogue.contains("[R] USER tester"), "{dialogue}");
+    assert!(dialogue.contains("RETR /down.bin"), "{dialogue}");
+    assert!(
+        !dialogue.contains("STOR"),
+        "the dialogue of uploads was switched off: {dialogue}"
+    );
+    assert!(
+        !dialogue.contains("not-a-real-password"),
+        "no password is ever in the log"
+    );
+    let fates = std::fs::read_to_string(&transfers).unwrap();
+    let lines: Vec<&str> = fates.lines().collect();
+    assert!(
+        lines.iter().any(|line| line.contains("OK       down.bin")),
+        "{fates}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("OK       up.bin")),
+        "{fates}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("SKIPPED  down.bin")),
+        "{fates}"
+    );
+    assert_eq!(
+        lines.iter().filter(|line| line.contains("SUMMARY")).count(),
+        3,
+        "one summary per run of the queue: {fates}"
+    );
+
+    // Switched off, nothing more is written; the files that are there stay.
+    let size = std::fs::metadata(&session).unwrap().len();
+    harness.state_mut().profile.settings.logging.enabled = false;
+    harness.state_mut().settings_changed();
+    assert!(harness.state().session_log_path().is_none());
+    harness.state_mut().refresh(PaneId::Right);
+    harness.run_steps(20);
+    assert_eq!(std::fs::metadata(&session).unwrap().len(), size);
+}
