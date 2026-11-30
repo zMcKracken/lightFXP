@@ -28,6 +28,9 @@ use crate::ui::file_pane::{Look, Marks, PaneAction, SiteChoice};
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
 use crate::ui::queue::{QueueAction, Shift};
+use crate::ui::queue_files::{
+    self, LoadQueueWindow, QueueFilesAction, RestoreAnswer, SaveQueueWindow,
+};
 use crate::ui::schedule::{self, ScheduleAction, ScheduleWindow};
 use crate::ui::search::{self, Ended, SearchAction, SearchWindow};
 use crate::ui::site_manager::{Outcome, SiteManager};
@@ -285,6 +288,18 @@ pub struct App {
     pub schedule_window: Option<ScheduleWindow>,
     /// The schedule the engine is waiting on, if any.
     pub scheduled: Option<lightfxp_engine::Schedule>,
+    /// FlashFXP "Save Queue", while it asks for a name.
+    pub save_queue: Option<SaveQueueWindow>,
+    /// FlashFXP "Load Queue", while it lists the saved queues.
+    pub load_queue: Option<LoadQueueWindow>,
+    /// The queue left from the last run, while it is being asked about:
+    /// its text, how many items it has, and whether throwing it away is
+    /// being confirmed.
+    queue_restore: Option<(String, usize, bool)>,
+    /// Since when the window waits, before closing, for the queue to be saved.
+    leaving: Option<std::time::Instant>,
+    /// The queue was saved for the exit in progress.
+    saved_for_exit: bool,
     /// The items selected in the queue, by their identifier.
     pub queue_selected: BTreeSet<u64>,
     queue_prompt: Option<QueuePrompt>,
@@ -369,6 +384,11 @@ impl App {
             texts: Vec::new(),
             schedule_window: None,
             scheduled: None,
+            save_queue: None,
+            load_queue: None,
+            queue_restore: None,
+            leaving: None,
+            saved_for_exit: false,
             queue_selected: BTreeSet::new(),
             queue_prompt: None,
             url_bases: [None, None],
@@ -688,16 +708,233 @@ impl App {
         });
     }
 
-    /// Puts back in the queue what an earlier run left unfinished. Nothing
-    /// starts by itself: the sites have to be connected first.
-    fn restore_queue(&self) {
+    /// Puts back in the queue what an earlier run left unfinished, or asks
+    /// first, as FlashFXP's "Display restore queue dialog on startup"
+    /// says. Nothing starts by itself: the sites have to be connected first.
+    fn restore_queue(&mut self) {
         let Some(path) = self.queue_file() else {
             return;
         };
-        if let Ok(text) = std::fs::read_to_string(path)
-            && !text.trim().is_empty()
-        {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let count = lightfxp_engine::Queue::from_toml(&text).map_or(0, |queue| queue.items().len());
+        if count == 0 {
+            return;
+        }
+        if self.profile.settings.general.restore_queue_dialog {
+            self.queue_restore = Some((text, count, false));
+        } else {
             self.send(Request::LoadQueue { text });
+        }
+    }
+
+    /// How many items the queue left from the last run has, while what to
+    /// do with it is being asked.
+    #[must_use]
+    pub fn queue_restore(&self) -> Option<usize> {
+        self.queue_restore.as_ref().map(|(_, count, _)| *count)
+    }
+
+    /// Answers the question about the queue left from the last run.
+    /// Throwing it away is asked about once more if FlashFXP's "Delete
+    /// queue in the restore queue" confirmation is on.
+    pub fn answer_queue_restore(&mut self, answer: RestoreAnswer) {
+        let Some((text, count, confirming)) = self.queue_restore.take() else {
+            return;
+        };
+        let confirm = self.profile.settings.confirmations.delete_saved_queue;
+        match (answer, confirming) {
+            (RestoreAnswer::Restore, _) => self.send(Request::LoadQueue { text }),
+            (RestoreAnswer::Delete, false) if confirm => {
+                self.queue_restore = Some((text, count, true));
+            }
+            (RestoreAnswer::Delete, _) => {
+                if let Some(path) = self.queue_file() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            // Not thrown away after all: back to the question.
+            (RestoreAnswer::Later, true) => self.queue_restore = Some((text, count, false)),
+            (RestoreAnswer::Later, false) => {}
+        }
+    }
+
+    /// The folder saved queues are kept in, if anything is kept on disk.
+    fn queues_folder(&self) -> Option<std::path::PathBuf> {
+        self.profile
+            .store()
+            .map(lightfxp_config::Store::queues_folder)
+    }
+
+    /// FlashFXP "Save Queue": asks under which name. An empty queue, or a
+    /// profile that is not kept on disk, has nothing to save or nowhere to.
+    pub fn open_save_queue(&mut self) {
+        self.notice = if !self.queue.iter().any(|item| item.state.is_live()) {
+            Some(self.i18n.t("queue-save-empty"))
+        } else if self.queues_folder().is_none() {
+            Some(self.i18n.t("queue-save-no-folder"))
+        } else {
+            self.save_queue = Some(SaveQueueWindow::default());
+            None
+        };
+    }
+
+    /// FlashFXP "Load Queue": lists the saved queues.
+    pub fn open_load_queue(&mut self) {
+        match self.queues_folder() {
+            Some(folder) => {
+                self.notice = None;
+                self.load_queue = Some(LoadQueueWindow {
+                    names: queue_files::saved_queues(&folder),
+                    deleting: None,
+                });
+            }
+            None => self.notice = Some(self.i18n.t("queue-save-no-folder")),
+        }
+    }
+
+    /// Does what was asked for about the files of queues.
+    pub fn queue_files_action(&mut self, action: QueueFilesAction) {
+        let Some(folder) = self.queues_folder() else {
+            return;
+        };
+        match action {
+            QueueFilesAction::Save => {
+                let Some(window) = &mut self.save_queue else {
+                    return;
+                };
+                match queue_files::safe_name(&window.name) {
+                    Some(name) => {
+                        self.save_queue = None;
+                        self.send(Request::SaveQueue {
+                            to: queue_files::file_of(&folder, &name),
+                        });
+                    }
+                    None => window.problem = Some("queue-save-bad-name"),
+                }
+            }
+            QueueFilesAction::CancelSave => self.save_queue = None,
+            QueueFilesAction::Load(name) => {
+                match std::fs::read_to_string(queue_files::file_of(&folder, &name)) {
+                    Ok(text) => {
+                        self.load_queue = None;
+                        self.queue_selected.clear();
+                        self.send(Request::LoadQueue { text });
+                    }
+                    Err(error) => self.notice = Some(format!("{name}: {error}")),
+                }
+            }
+            QueueFilesAction::Delete(name) => {
+                // FlashFXP "Confirmations: Delete queue in the restore queue".
+                if self.profile.settings.confirmations.delete_saved_queue {
+                    if let Some(window) = &mut self.load_queue {
+                        window.deleting = Some(name);
+                    }
+                } else {
+                    self.delete_saved_queue(&folder, &name);
+                }
+            }
+            QueueFilesAction::ConfirmDelete(go_ahead) => {
+                let asked = self
+                    .load_queue
+                    .as_mut()
+                    .and_then(|window| window.deleting.take());
+                if let (Some(name), true) = (asked, go_ahead) {
+                    self.delete_saved_queue(&folder, &name);
+                }
+            }
+            QueueFilesAction::CloseLoad => self.load_queue = None,
+        }
+    }
+
+    fn delete_saved_queue(&mut self, folder: &std::path::Path, name: &str) {
+        if let Err(error) = std::fs::remove_file(queue_files::file_of(folder, name)) {
+            self.notice = Some(format!("{name}: {error}"));
+        }
+        if let Some(window) = &mut self.load_queue {
+            window.names = queue_files::saved_queues(folder);
+        }
+    }
+
+    /// A queue was written to a file, or could not be: the one saved
+    /// before leaving lets the window close, a named one is said in the log.
+    fn queue_saved(&mut self, to: &std::path::Path, outcome: Result<usize, String>) {
+        if self.leaving.is_some() && self.queue_file().as_deref() == Some(to) {
+            self.saved_for_exit = true;
+            return;
+        }
+        match outcome {
+            Ok(count) => {
+                let name = to
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                let name = name.strip_suffix(".queue.toml").unwrap_or(&name).to_owned();
+                let text = self.i18n.t_with(
+                    "queue-saved",
+                    &[("count", count.into()), ("name", name.into())],
+                );
+                self.log.push(LogLine {
+                    side: LogSide::App,
+                    kind: LogKind::Info,
+                    text,
+                    time: clock(),
+                });
+            }
+            Err(reason) => self.notice = Some(reason),
+        }
+    }
+
+    /// Someone asked to close the window, and nothing is to be asked about
+    /// it any more. Returns whether it may close now. With FlashFXP's "Auto
+    /// save queue on exit" the queue is written first, and the window
+    /// closes when that is done; with neither that nor "Auto save queue on
+    /// change" the queue of this run is not kept at all.
+    pub fn leave(&mut self) -> bool {
+        if !self.request_exit() {
+            return false;
+        }
+        if self.saved_for_exit {
+            return true;
+        }
+        if let Some(since) = self.leaving {
+            // A save that never answers does not hold the window for ever.
+            return since.elapsed() > std::time::Duration::from_secs(3);
+        }
+        let general = &self.profile.settings.general;
+        let (on_exit, on_change) = (
+            general.autosave_queue_on_exit,
+            general.autosave_queue_on_change,
+        );
+        match self.queue_file() {
+            Some(file) if on_exit && self.live.is_some() => {
+                self.leaving = Some(std::time::Instant::now());
+                self.send(Request::SaveQueue { to: file });
+                false
+            }
+            Some(file) if !on_exit && !on_change => {
+                let _ = std::fs::remove_file(file);
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn queue_file_windows(&mut self, ctx: &egui::Context) {
+        let mut actions = Vec::new();
+        if let Some(window) = &mut self.save_queue {
+            actions.extend(queue_files::save_window(ctx, window, &self.i18n));
+        }
+        if let Some(window) = &self.load_queue {
+            actions.extend(queue_files::load_window(ctx, window, &self.i18n));
+        }
+        for action in actions {
+            self.queue_files_action(action);
+        }
+        if let Some((_, count, confirming)) = &self.queue_restore
+            && let Some(answer) = queue_files::restore_window(ctx, *count, *confirming, &self.i18n)
+        {
+            self.answer_queue_restore(answer);
         }
     }
 
@@ -864,6 +1101,7 @@ impl App {
                     reason,
                 });
             }
+            Event::QueueSaved { to, outcome } => self.queue_saved(&to, outcome),
             Event::Fetched { to, outcome, .. } => self.fetched(&to, outcome),
             Event::PutBack { from, outcome, .. } => {
                 if let Some(edit) = self.edits.iter_mut().find(|edit| edit.local == from) {
@@ -2715,6 +2953,9 @@ impl App {
             || self.encryption.is_some()
             || self.file_prompt.is_some()
             || self.queue_prompt.is_some()
+            || self.queue_restore.is_some()
+            || self.save_queue.is_some()
+            || self.load_queue.is_some()
             || self.edit_question.is_some()
             || !self.texts.is_empty()
             || self.command_prompt.is_some()
@@ -3128,6 +3369,7 @@ impl App {
 
     /// The windows of the tools: search, space used, schedule, view and edit.
     fn tool_windows(&mut self, ctx: &egui::Context) {
+        self.queue_file_windows(ctx);
         self.space_window(ctx);
         self.search_window(ctx);
         self.schedule_window(ctx);
@@ -3409,8 +3651,17 @@ impl App {
 
     /// Holds the window open while its closing is being asked about.
     fn guard_exit(&mut self, ctx: &egui::Context) {
-        if ctx.input(|input| input.viewport().close_requested()) && !self.request_exit() {
+        if ctx.input(|input| input.viewport().close_requested()) && !self.leave() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        // The queue was being saved before leaving: once it is, leave.
+        if self.leaving.is_some() && self.exit_question.is_none() && self.leave() {
+            self.leaving = None;
+            self.saved_for_exit = true;
+            self.exit_confirmed = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.leaving.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let Some(reason) = self.exit_question else {
             return;
@@ -3955,6 +4206,7 @@ impl App {
         let mut edit_commands = false;
         let mut run_command = None;
         let mut compare = false;
+        let (mut load_queue, mut save_queue) = (false, false);
         let mut open_search = false;
         let mut open_space = false;
         let mut open_schedule = false;
@@ -3988,8 +4240,8 @@ impl App {
                 ui.separator();
                 open_schedule |= ui.button(t("menu-tools-schedule")).clicked();
                 ui.separator();
-                let _ = ui.button(t("menu-queue-load"));
-                let _ = ui.button(t("menu-queue-save"));
+                load_queue |= ui.button(t("menu-queue-load")).clicked();
+                save_queue |= ui.button(t("menu-queue-save")).clicked();
                 clear_queue |= ui.button(t("menu-queue-clear")).clicked();
             });
             ui.menu_button(t("menu-commands"), |ui| {
@@ -4063,6 +4315,12 @@ impl App {
         }
         if compare {
             self.compare_folders();
+        }
+        if load_queue {
+            self.open_load_queue();
+        }
+        if save_queue {
+            self.open_save_queue();
         }
         if open_search {
             self.open_search();

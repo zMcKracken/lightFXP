@@ -57,14 +57,12 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **86 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **83 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
-| `General` | 2 di 10 | `restore_queue_dialog`, `autosave_queue_on_exit` |
 | `Behaviour` | 7 di 14 | `minimize_to_tray`, `extended_tray_tooltip`, `activate_on_connect`, `popup_login_messages`, `start_with_transfer_status`, `screen_reader_caption`, `single_colour_icon` |
 | `Actions` | 5 di 10 | `drag_drop`, `drag_from_system`, `local_to_local`, `clipboard_monitor`, `clipboard_auto_transfer` |
-| `Confirmations` | 1 di 8 | `delete_saved_queue` |
 | `Updates` | 7 di 7 | `check_automatically`, `check_every_days`, `channel`, `web_proxy`, `web_proxy_address`, `web_proxy_port`, `web_proxy_user` |
 | `Sounds` | 10 di 14 | `connection_lost`, `queue_complete`, `file_exists`, `keep_alive_sent`, `transfer_error`, `schedule_start`, `schedule_end`, `search_completed`, `space_calculated`, `edit_uploaded` |
 | `ViewEdit` | 1 di 8 | `history_includes_uploads` |

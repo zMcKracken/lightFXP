@@ -1853,3 +1853,77 @@ async fn one_file_is_fetched_and_put_back_at_once_outside_the_queue() {
         b"third draft\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_queue_is_saved_to_a_named_file_and_loaded_back() {
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("one.bin"), b"one").unwrap();
+    std::fs::write(local.path().join("two.bin"), b"two").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), local.path(), spec(address)).await;
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    let saved = async |engine: &mut Engine| {
+        wait_for(engine, |event| match event {
+            Event::QueueSaved { outcome, .. } => Some(outcome.clone()),
+            _ => None,
+        })
+        .await
+    };
+
+    send(
+        &engine,
+        Request::Enqueue {
+            from: PaneId::Left,
+            names: vec![b"one.bin".to_vec(), b"two.bin".to_vec()],
+        },
+    );
+    // Into a folder that is made on the way.
+    let file = kept.path().join("queues/night.queue.toml");
+    send(&engine, Request::SaveQueue { to: file.clone() });
+    assert_eq!(saved(&mut engine).await, Ok(2));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        lightfxp_engine::Queue::from_toml(&text)
+            .unwrap()
+            .items()
+            .len(),
+        2
+    );
+    assert!(
+        !file.with_extension("tmp").exists(),
+        "nothing left beside it"
+    );
+
+    // Somewhere that cannot be written: said, and the engine goes on.
+    let impossible = file.join("inside-a-file.toml");
+    send(&engine, Request::SaveQueue { to: impossible });
+    assert!(saved(&mut engine).await.is_err());
+
+    // Emptied, and loaded back from the file: the two items again.
+    send(&engine, Request::ClearQueue);
+    send(&engine, Request::LoadQueue { text });
+    let loaded = wait_for(&mut engine, |event| match event {
+        Event::QueueAdded { items, .. } => Some(
+            items
+                .iter()
+                .map(|item| item.name.clone())
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    })
+    .await;
+    assert_eq!(loaded, ["one.bin", "two.bin"]);
+    // And what was loaded runs.
+    send(&engine, Request::Start);
+    wait_for(&mut engine, |event| match event {
+        Event::QueueFinished { done, failed, .. } => {
+            assert_eq!((*done, *failed), (2, 0));
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(remote.path().join("two.bin").exists());
+}

@@ -163,6 +163,12 @@ pub enum Request {
         /// The text of the file.
         text: String,
     },
+    /// FlashFXP "Save Queue": write the queue, as it is now, to a file.
+    /// Answered with [`Event::QueueSaved`].
+    SaveQueue {
+        /// The file. Folders on the way are made.
+        to: PathBuf,
+    },
     /// FlashFXP "Transfer": work through the queue.
     Start,
     /// FlashFXP "Stop queue after current transfer".
@@ -440,6 +446,14 @@ pub enum Event {
         kind: LogKind,
         /// The text.
         text: String,
+    },
+    /// A [`Request::SaveQueue`] ended: how many items were written, or why
+    /// the file was not.
+    QueueSaved {
+        /// The file.
+        to: PathBuf,
+        /// The number of items in it.
+        outcome: Result<usize, String>,
     },
     /// A [`Request::Fetch`] ended: the file is there, or why it is not.
     Fetched {
@@ -1088,6 +1102,17 @@ impl Service {
                 }
                 Err(error) => self.fail(None, error.to_string()),
             },
+            Request::SaveQueue { to } => {
+                let outcome = write_queue(&self.queue, &to).map(|()| self.queue.items().len());
+                if let Err(message) = &outcome {
+                    self.events.log(
+                        None,
+                        LogKind::Error,
+                        format!("The queue could not be saved: {message}"),
+                    );
+                }
+                self.events.send(Event::QueueSaved { to, outcome });
+            }
             Request::Start => self.start(),
             Request::StopAfterCurrent => {
                 if self.job.is_some() {
@@ -3046,17 +3071,7 @@ impl Service {
         if !self.settings.general.autosave_queue_on_change {
             return;
         }
-        let saved = self
-            .queue
-            .to_toml(None)
-            .map_err(|error| error.to_string())
-            .and_then(|text| {
-                // Written beside and renamed over, so a crash never leaves half a file.
-                let temporary = path.with_extension("tmp");
-                std::fs::write(&temporary, text)
-                    .and_then(|()| std::fs::rename(&temporary, path))
-                    .map_err(|error| format!("{}: {error}", path.display()))
-            });
+        let saved = write_queue(&self.queue, path);
         if let Err(message) = saved {
             self.events.log(
                 None,
@@ -3065,6 +3080,20 @@ impl Service {
             );
         }
     }
+}
+
+/// Writes a queue to a file: beside it first and renamed over, so that a
+/// crash never leaves half a file.
+fn write_queue(queue: &Queue, path: &Path) -> Result<(), String> {
+    let text = queue.to_toml(None).map_err(|error| error.to_string())?;
+    let io = |error: std::io::Error| format!("{}: {error}", path.display());
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(io)?;
+    }
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, text)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .map_err(io)
 }
 
 /// Something a pane is asked to do at once about the files it shows.

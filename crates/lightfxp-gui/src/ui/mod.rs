@@ -9,6 +9,7 @@ pub mod icons;
 pub mod log;
 pub mod preferences;
 pub mod queue;
+pub mod queue_files;
 pub mod schedule;
 pub mod search;
 pub mod site_manager;

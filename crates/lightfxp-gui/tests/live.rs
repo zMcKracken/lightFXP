@@ -428,6 +428,12 @@ fn what_is_left_in_the_queue_is_there_again_at_the_next_start() {
 
     // A new run: the item is back, waiting, and nothing has been transferred.
     let mut harness = harness_for(start());
+    // Asked about first, as FlashFXP does; and put back when told to.
+    assert_eq!(harness.state().queue_restore(), Some(1));
+    assert!(harness.state().queue.is_empty());
+    harness
+        .state_mut()
+        .answer_queue_restore(lightfxp_gui::ui::queue_files::RestoreAnswer::Restore);
     wait_until(&mut harness, "the restored queue", |app| {
         app.queue.len() == 1
     });

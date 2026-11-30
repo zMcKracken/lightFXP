@@ -968,3 +968,270 @@ fn the_space_used_under_a_folder_of_a_site_is_counted_as_a_whole_and_part_by_par
     });
     assert!(harness.state().space.is_none());
 }
+
+#[test]
+fn queues_are_saved_by_name_loaded_deleted_and_the_last_one_asked_about_at_the_start() {
+    use lightfxp_config::Store;
+    use lightfxp_gui::profile::Profile;
+    use lightfxp_gui::ui::queue_files::{QueueFilesAction, RestoreAnswer};
+
+    let data = tempfile::tempdir().unwrap();
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    std::fs::write(from.path().join("a.bin"), b"a").unwrap();
+    std::fs::write(from.path().join("b.bin"), b"b").unwrap();
+    let start = || {
+        App::with_profile(
+            Language::English,
+            Live::start(egui::Context::default()).unwrap(),
+            Profile::load(Store::at(data.path())).unwrap(),
+        )
+    };
+    let live_items = |app: &App| app.queue.iter().filter(|item| item.state.is_live()).count();
+    let queue_file = data.path().join("queue.toml");
+    let night = data.path().join("queues/night.queue.toml");
+
+    {
+        let mut harness = harness_for(start());
+        assert_eq!(
+            harness.state().queue_restore(),
+            None,
+            "a first run has none"
+        );
+        // Nothing in the queue: nothing to save, and that is said.
+        harness.state_mut().open_save_queue();
+        assert!(harness.state().save_queue.is_none());
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains("The queue is empty")
+                .is_some()
+        );
+
+        harness
+            .state_mut()
+            .open_local(PaneId::Left, from.path().to_owned());
+        harness
+            .state_mut()
+            .open_local(PaneId::Right, to.path().to_owned());
+        wait_until(&mut harness, "both folders", |app| {
+            app.left.rows.len() == 2 && app.right.security == Security::Local
+        });
+        {
+            let app = harness.state_mut();
+            app.active = PaneId::Left;
+            app.left.selected = [0, 1].into();
+            app.queue_selection();
+        }
+        wait_until(&mut harness, "two items", |app| live_items(app) == 2);
+
+        // Saved under a name; a name that cannot be a file is said.
+        harness.state_mut().open_save_queue();
+        harness.run();
+        for language in Language::ALL {
+            harness.state_mut().i18n.set_language(language);
+            harness.run();
+        }
+        harness.state_mut().i18n.set_language(Language::English);
+        harness.run();
+        harness.render().unwrap();
+        harness.state_mut().save_queue.as_mut().unwrap().name = "../night".to_owned();
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains("A name is made of")
+                .is_some()
+        );
+        assert!(!night.exists());
+        harness.state_mut().save_queue.as_mut().unwrap().name = " night ".to_owned();
+        harness.get_by_label("Save").click();
+        wait_until(&mut harness, "the saved queue", |app| {
+            night.is_file()
+                && app
+                    .log
+                    .iter()
+                    .any(|line| line.text == "2 items saved as night")
+        });
+        assert!(harness.state().save_queue.is_none());
+        assert!(
+            !data.path().join("night.queue.toml").exists(),
+            "nowhere but its folder"
+        );
+
+        // Emptied, and loaded back from the list of saved queues.
+        harness.state_mut().clear_queue();
+        wait_until(&mut harness, "an empty queue", |app| live_items(app) == 0);
+        harness.state_mut().open_load_queue();
+        assert_eq!(
+            harness.state().load_queue.as_ref().unwrap().names,
+            ["night"]
+        );
+        harness.run();
+        harness.render().unwrap();
+        harness.get_by_label("Load").click();
+        wait_until(&mut harness, "the loaded queue", |app| live_items(app) == 2);
+        assert!(harness.state().load_queue.is_none());
+
+        // Deleting a saved queue is asked about first, unless told not to.
+        harness.state_mut().open_load_queue();
+        harness
+            .state_mut()
+            .queue_files_action(QueueFilesAction::Delete("night".to_owned()));
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains("Delete the saved queue night?")
+                .is_some()
+        );
+        harness
+            .state_mut()
+            .queue_files_action(QueueFilesAction::ConfirmDelete(false));
+        assert!(night.is_file());
+        harness
+            .state_mut()
+            .queue_files_action(QueueFilesAction::Delete("night".to_owned()));
+        harness
+            .state_mut()
+            .queue_files_action(QueueFilesAction::ConfirmDelete(true));
+        assert!(!night.exists());
+        assert!(
+            harness
+                .state()
+                .load_queue
+                .as_ref()
+                .unwrap()
+                .names
+                .is_empty()
+        );
+        harness.run();
+        assert!(harness.query_by_label("No saved queues.").is_some());
+        harness
+            .state_mut()
+            .queue_files_action(QueueFilesAction::CloseLoad);
+
+        // Leaving: with "save on exit" and not "on change", the queue is
+        // written before the window may close.
+        {
+            let app = harness.state_mut();
+            app.profile.settings.general.autosave_queue_on_change = false;
+            app.profile.settings.general.autosave_queue_on_exit = true;
+            app.profile.settings.confirmations.exit_with_queue = false;
+            app.profile.save_settings().unwrap();
+            app.apply_settings();
+        }
+        let _ = std::fs::remove_file(&queue_file);
+        harness.run_steps(5);
+        assert!(!harness.state_mut().leave(), "the queue is saved first");
+        wait_until(&mut harness, "the window free to close", |_| {
+            queue_file.is_file()
+        });
+        let started = Instant::now();
+        while !harness.state_mut().leave() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            harness.step();
+        }
+    }
+    let left_behind = std::fs::read_to_string(&queue_file).unwrap();
+
+    // The next run asks what to do with it. Not now: nothing is put back,
+    // and it is still there the time after.
+    {
+        let mut harness = harness_for(start());
+        assert_eq!(harness.state().queue_restore(), Some(2));
+        for language in Language::ALL {
+            harness.state_mut().i18n.set_language(language);
+            harness.run();
+        }
+        harness.state_mut().i18n.set_language(Language::English);
+        harness.run();
+        harness.render().unwrap();
+        assert!(
+            harness
+                .query_by_label_contains("2 items were left in the queue last time")
+                .is_some()
+        );
+        harness.get_by_label("Not now").click();
+        harness.run();
+        assert_eq!(harness.state().queue_restore(), None);
+        harness.run_steps(10);
+        assert_eq!(live_items(harness.state()), 0);
+    }
+    assert!(queue_file.is_file());
+
+    // Thrown away: asked once more, taken back, then done.
+    {
+        let mut harness = harness_for(start());
+        harness
+            .state_mut()
+            .answer_queue_restore(RestoreAnswer::Delete);
+        assert_eq!(harness.state().queue_restore(), Some(2), "asked once more");
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains("Delete the queue left from last time?")
+                .is_some()
+        );
+        harness
+            .state_mut()
+            .answer_queue_restore(RestoreAnswer::Later);
+        assert!(queue_file.is_file());
+        assert_eq!(
+            harness.state().queue_restore(),
+            Some(2),
+            "back to the question"
+        );
+        harness
+            .state_mut()
+            .answer_queue_restore(RestoreAnswer::Delete);
+        harness
+            .state_mut()
+            .answer_queue_restore(RestoreAnswer::Delete);
+        assert_eq!(harness.state().queue_restore(), None);
+        assert!(!queue_file.exists());
+    }
+
+    // Put back when told to.
+    std::fs::write(&queue_file, &left_behind).unwrap();
+    {
+        let mut harness = harness_for(start());
+        harness
+            .state_mut()
+            .answer_queue_restore(RestoreAnswer::Restore);
+        wait_until(&mut harness, "the restored queue", |app| {
+            live_items(app) == 2
+        });
+    }
+    // Told not to ask: put back at once.
+    std::fs::write(&queue_file, &left_behind).unwrap();
+    {
+        let mut profile = Profile::load(Store::at(data.path())).unwrap();
+        profile.settings.general.restore_queue_dialog = false;
+        // Neither saved on change nor on exit: the queue of a run is not kept.
+        profile.settings.general.autosave_queue_on_exit = false;
+        profile.save_settings().unwrap();
+        let mut harness = harness_for(start());
+        assert_eq!(harness.state().queue_restore(), None);
+        wait_until(&mut harness, "the queue put back unasked", |app| {
+            live_items(app) == 2
+        });
+        assert!(queue_file.is_file());
+        assert!(harness.state_mut().leave());
+        assert!(!queue_file.exists(), "nothing is kept of this run");
+    }
+
+    // A profile that lives only in memory has nowhere to keep queues.
+    let mut harness = harness_for(App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    ));
+    harness.state_mut().open_load_queue();
+    assert!(harness.state().load_queue.is_none());
+    harness.run();
+    assert!(
+        harness
+            .query_by_label_contains("not kept on disk")
+            .is_some()
+    );
+    assert!(harness.state_mut().leave());
+}

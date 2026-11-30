@@ -298,3 +298,31 @@ space-column-files = Files
 space-column-folders = Folders
 space-no-folder = Say which folder to start in.
 search-busy = This site is being searched already: wait for that to end, or stop it.
+
+## Queues kept as files
+
+queue-restore-title = Queue From Last Time
+queue-restore-question =
+    { $count ->
+        [one] One item was left in the queue last time. Put it back?
+       *[other] { $count } items were left in the queue last time. Put them back?
+    }
+queue-restore-yes = Restore
+queue-restore-delete = Delete them
+queue-restore-later = Not now
+queue-restore-delete-question = Delete the queue left from last time? This cannot be undone.
+queue-delete-saved-question = Delete the saved queue { $name }? This cannot be undone.
+queue-delete-saved-go = Delete
+queue-save-title = Save Queue
+queue-save-name = Name
+queue-save-empty = The queue is empty: there is nothing to save.
+queue-save-no-folder = This profile is not kept on disk: there is nowhere to save a queue.
+queue-save-bad-name = A name is made of letters, digits, spaces, dots, dashes and underscores.
+queue-saved =
+    { $count ->
+        [one] One item saved as { $name }
+       *[other] { $count } items saved as { $name }
+    }
+queue-load-title = Load Queue
+queue-load-none = No saved queues.
+queue-load-go = Load

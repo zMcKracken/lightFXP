@@ -297,3 +297,31 @@ space-column-files = Dateien
 space-column-folders = Ordner
 space-no-folder = Geben Sie an, in welchem Ordner begonnen werden soll.
 search-busy = Auf diesem Server läuft bereits eine Suche: Warten Sie, bis sie endet, oder halten Sie sie an.
+
+## Queues kept as files
+
+queue-restore-title = Warteschlange vom letzten Mal
+queue-restore-question =
+    { $count ->
+        [one] Beim letzten Mal blieb ein Eintrag in der Warteschlange. Wiederherstellen?
+       *[other] Beim letzten Mal blieben { $count } Einträge in der Warteschlange. Wiederherstellen?
+    }
+queue-restore-yes = Wiederherstellen
+queue-restore-delete = Löschen
+queue-restore-later = Nicht jetzt
+queue-restore-delete-question = Die Warteschlange vom letzten Mal löschen? Das lässt sich nicht rückgängig machen.
+queue-delete-saved-question = Die gespeicherte Warteschlange { $name } löschen? Das lässt sich nicht rückgängig machen.
+queue-delete-saved-go = Löschen
+queue-save-title = Warteschlange speichern
+queue-save-name = Name
+queue-save-empty = Die Warteschlange ist leer: Es gibt nichts zu speichern.
+queue-save-no-folder = Dieses Profil wird nicht auf der Festplatte gehalten: Eine Warteschlange kann nirgends gespeichert werden.
+queue-save-bad-name = Ein Name besteht aus Buchstaben, Ziffern, Leerzeichen, Punkten, Bindestrichen und Unterstrichen.
+queue-saved =
+    { $count ->
+        [one] Ein Eintrag gespeichert als { $name }
+       *[other] { $count } Einträge gespeichert als { $name }
+    }
+queue-load-title = Warteschlange laden
+queue-load-none = Keine gespeicherten Warteschlangen.
+queue-load-go = Laden

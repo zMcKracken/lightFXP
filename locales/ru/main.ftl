@@ -299,3 +299,33 @@ space-column-files = Файлы
 space-column-folders = Папки
 space-no-folder = Укажите, с какой папки начать.
 search-busy = На этом сайте уже идёт поиск: дождитесь его окончания или остановите.
+
+## Queues kept as files
+
+queue-restore-title = Очередь с прошлого раза
+queue-restore-question =
+    { $count ->
+        [one] В прошлый раз в очереди остался { $count } элемент. Вернуть его?
+        [few] В прошлый раз в очереди осталось { $count } элемента. Вернуть их?
+       *[other] В прошлый раз в очереди осталось { $count } элементов. Вернуть их?
+    }
+queue-restore-yes = Восстановить
+queue-restore-delete = Удалить
+queue-restore-later = Не сейчас
+queue-restore-delete-question = Удалить очередь, оставшуюся с прошлого раза? Это нельзя отменить.
+queue-delete-saved-question = Удалить сохранённую очередь { $name }? Это нельзя отменить.
+queue-delete-saved-go = Удалить
+queue-save-title = Сохранить очередь
+queue-save-name = Имя
+queue-save-empty = Очередь пуста: сохранять нечего.
+queue-save-no-folder = Этот профиль не хранится на диске: очередь сохранить некуда.
+queue-save-bad-name = Имя состоит из букв, цифр, пробелов, точек, дефисов и подчёркиваний.
+queue-saved =
+    { $count ->
+        [one] { $count } элемент сохранён как { $name }
+        [few] { $count } элемента сохранено как { $name }
+       *[other] { $count } элементов сохранено как { $name }
+    }
+queue-load-title = Загрузить очередь
+queue-load-none = Сохранённых очередей нет.
+queue-load-go = Загрузить

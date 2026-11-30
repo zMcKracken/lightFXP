@@ -297,3 +297,31 @@ space-column-files = File
 space-column-folders = Cartelle
 space-no-folder = Indica da quale cartella partire.
 search-busy = Su questo sito è già in corso una ricerca: attendi che finisca oppure fermala.
+
+## Queues kept as files
+
+queue-restore-title = Coda dell'ultima volta
+queue-restore-question =
+    { $count ->
+        [one] L'ultima volta è rimasto un elemento in coda. Rimetterlo?
+       *[other] L'ultima volta sono rimasti { $count } elementi in coda. Rimetterli?
+    }
+queue-restore-yes = Ripristina
+queue-restore-delete = Eliminali
+queue-restore-later = Non ora
+queue-restore-delete-question = Eliminare la coda rimasta dall'ultima volta? Non si può annullare.
+queue-delete-saved-question = Eliminare la coda salvata { $name }? Non si può annullare.
+queue-delete-saved-go = Elimina
+queue-save-title = Salva coda
+queue-save-name = Nome
+queue-save-empty = La coda è vuota: non c'è nulla da salvare.
+queue-save-no-folder = Questo profilo non è tenuto su disco: non c'è dove salvare una coda.
+queue-save-bad-name = Un nome è fatto di lettere, cifre, spazi, punti, trattini e trattini bassi.
+queue-saved =
+    { $count ->
+        [one] Un elemento salvato come { $name }
+       *[other] { $count } elementi salvati come { $name }
+    }
+queue-load-title = Carica coda
+queue-load-none = Nessuna coda salvata.
+queue-load-go = Carica

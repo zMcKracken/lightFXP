@@ -297,3 +297,31 @@ space-column-files = Archivos
 space-column-folders = Carpetas
 space-no-folder = Indica en qué carpeta empezar.
 search-busy = Ya hay una búsqueda en curso en este sitio: espera a que termine o detenla.
+
+## Queues kept as files
+
+queue-restore-title = Cola de la última vez
+queue-restore-question =
+    { $count ->
+        [one] La última vez quedó un elemento en la cola. ¿Volver a ponerlo?
+       *[other] La última vez quedaron { $count } elementos en la cola. ¿Volver a ponerlos?
+    }
+queue-restore-yes = Restaurar
+queue-restore-delete = Eliminarlos
+queue-restore-later = Ahora no
+queue-restore-delete-question = ¿Eliminar la cola que quedó de la última vez? No se puede deshacer.
+queue-delete-saved-question = ¿Eliminar la cola guardada { $name }? No se puede deshacer.
+queue-delete-saved-go = Eliminar
+queue-save-title = Guardar cola
+queue-save-name = Nombre
+queue-save-empty = La cola está vacía: no hay nada que guardar.
+queue-save-no-folder = Este perfil no se guarda en disco: no hay dónde guardar una cola.
+queue-save-bad-name = Un nombre se compone de letras, cifras, espacios, puntos, guiones y guiones bajos.
+queue-saved =
+    { $count ->
+        [one] Un elemento guardado como { $name }
+       *[other] { $count } elementos guardados como { $name }
+    }
+queue-load-title = Cargar cola
+queue-load-none = No hay colas guardadas.
+queue-load-go = Cargar

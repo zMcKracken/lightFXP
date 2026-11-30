@@ -297,3 +297,31 @@ space-column-files = Fichiers
 space-column-folders = Dossiers
 space-no-folder = Indiquez dans quel dossier commencer.
 search-busy = Une recherche est déjà en cours sur ce site : attendez sa fin ou arrêtez-la.
+
+## Queues kept as files
+
+queue-restore-title = File de la dernière fois
+queue-restore-question =
+    { $count ->
+        [one] Un élément est resté dans la file la dernière fois. Le remettre ?
+       *[other] { $count } éléments sont restés dans la file la dernière fois. Les remettre ?
+    }
+queue-restore-yes = Restaurer
+queue-restore-delete = Les supprimer
+queue-restore-later = Pas maintenant
+queue-restore-delete-question = Supprimer la file restée de la dernière fois ? Cette action est irréversible.
+queue-delete-saved-question = Supprimer la file enregistrée { $name } ? Cette action est irréversible.
+queue-delete-saved-go = Supprimer
+queue-save-title = Enregistrer la file
+queue-save-name = Nom
+queue-save-empty = La file est vide : il n’y a rien à enregistrer.
+queue-save-no-folder = Ce profil n’est pas conservé sur disque : il n’y a nulle part où enregistrer une file.
+queue-save-bad-name = Un nom se compose de lettres, de chiffres, d’espaces, de points, de tirets et de tirets bas.
+queue-saved =
+    { $count ->
+        [one] Un élément enregistré sous { $name }
+       *[other] { $count } éléments enregistrés sous { $name }
+    }
+queue-load-title = Charger une file
+queue-load-none = Aucune file enregistrée.
+queue-load-go = Charger
