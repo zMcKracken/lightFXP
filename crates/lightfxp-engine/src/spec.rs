@@ -529,6 +529,14 @@ pub fn session_options(
         send_buffer: buffer(options.send_buffer),
         receive_buffer: buffer(options.receive_buffer),
         quality_of_service: connection.quality_of_service,
+        // FlashFXP "After login use Clear Command Channel".
+        clear_command_channel: options.clear_command_channel,
+        // FlashFXP "Send NOOP command during transfer", every `SKAI` seconds.
+        noop_during_transfer: options.noop_during_transfer.then(|| {
+            Duration::from_secs(u64::from(
+                options.noop_during_transfer_interval_seconds.max(1),
+            ))
+        }),
         ..SessionOptions::default()
     }
 }
@@ -953,6 +961,46 @@ mod tests {
         assert_eq!(
             spec(&entry, SiteOptions::default()).unwrap_err(),
             SpecError::NoAddress
+        );
+    }
+
+    #[test]
+    fn noops_during_transfers_and_the_clear_command_channel_are_for_sites_that_ask() {
+        let usual = session_options(&SiteOptions::default(), &Connection::default(), 21, true);
+        assert_eq!(usual.noop_during_transfer, None);
+        assert!(!usual.clear_command_channel);
+
+        let asking = SiteOptions {
+            noop_during_transfer: true,
+            clear_command_channel: true,
+            ..SiteOptions::default()
+        };
+        let asked = session_options(&asking, &Connection::default(), 21, true);
+        assert_eq!(
+            asked.noop_during_transfer,
+            Some(Duration::from_secs(45)),
+            "FlashFXP's interval unless another is set"
+        );
+        assert!(asked.clear_command_channel);
+        // The interval of the site; never none at all.
+        for (seconds, every) in [(10, 10), (0, 1)] {
+            let options = SiteOptions {
+                noop_during_transfer_interval_seconds: seconds,
+                ..asking.clone()
+            };
+            assert_eq!(
+                session_options(&options, &Connection::default(), 21, true).noop_during_transfer,
+                Some(Duration::from_secs(every))
+            );
+        }
+        // An interval alone sends nothing.
+        let interval_only = SiteOptions {
+            noop_during_transfer_interval_seconds: 5,
+            ..SiteOptions::default()
+        };
+        assert_eq!(
+            session_options(&interval_only, &Connection::default(), 21, true).noop_during_transfer,
+            None
         );
     }
 

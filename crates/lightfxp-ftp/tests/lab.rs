@@ -383,6 +383,87 @@ async fn listing_methods(server: &Server) {
     session.delete(&name).await.unwrap();
 }
 
+/// FlashFXP "Send NOOP command during transfer": whatever a server does
+/// with a command that arrives while a file moves, the file arrives whole
+/// and the control connection stays in step.
+async fn noop_during_transfer(server: &Server) {
+    const LENGTH: usize = 30_000_000;
+    let options = SessionOptions {
+        noop_during_transfer: Some(Duration::from_secs(1)),
+        ..SessionOptions::default()
+    };
+    let (mut session, transcript) = open(server, options).await;
+    let context = |what: &str| format!("{}: {what}\n{}", server.name, transcript.text());
+    wait_until_ready(server, &mut session).await;
+
+    let name = unique_name("noop");
+    let content = payload(LENGTH);
+    let sent = session
+        .store(&name, 0, &mut content.as_slice())
+        .await
+        .unwrap_or_else(|e| panic!("{}", context(&e.to_string())));
+    assert_eq!(sent, LENGTH as u64);
+    let during_upload = count(&transcript, "> NOOP");
+
+    // Downloaded into something that takes its time, so that the transfer
+    // lasts a few seconds and several NOOPs go out while it runs.
+    let (mut sink, mut drain) = tokio::io::duplex(256 * 1024);
+    let slowly = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+        let mut received = Vec::with_capacity(LENGTH);
+        let mut buffer = vec![0u8; 256 * 1024];
+        loop {
+            let read = drain.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                return received;
+            }
+            received.extend_from_slice(&buffer[..read]);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    });
+    let received = session
+        .retrieve(&name, 0, &mut sink)
+        .await
+        .unwrap_or_else(|e| panic!("{}", context(&e.to_string())));
+    drop(sink);
+    assert_eq!(received, LENGTH as u64, "{}", context("the download"));
+    assert!(slowly.await.unwrap() == content, "{}", context("the bytes"));
+    let during_download = count(&transcript, "> NOOP") - during_upload;
+    assert!(
+        during_download >= 2,
+        "{}",
+        context(&format!("{during_download} NOOPs during the download"))
+    );
+
+    // In step: each of these hears its own answer.
+    assert!(!session.is_out_of_step(), "{}", context("replies owed"));
+    assert!(
+        !session.pwd().await.unwrap().is_empty(),
+        "{}",
+        context("PWD")
+    );
+    assert_eq!(
+        session.size(&name).await.unwrap(),
+        LENGTH as u64,
+        "{}",
+        context("SIZE")
+    );
+    // What this server did with them, for whoever reads the output.
+    let said: Vec<String> = transcript
+        .text()
+        .lines()
+        .skip_while(|line| !line.starts_with("> RETR"))
+        .take_while(|line| !line.starts_with("> PWD"))
+        .map(str::to_owned)
+        .collect();
+    eprintln!(
+        "{}: {during_upload} NOOPs during the upload, {during_download} during the download\n  {}",
+        server.name,
+        said.join("\n  ")
+    );
+    session.delete(&name).await.unwrap();
+}
+
 macro_rules! lab_tests {
     ($($module:ident => $server:expr),+ $(,)?) => {$(
         mod $module {
@@ -398,6 +479,12 @@ macro_rules! lab_tests {
             #[ignore = "needs the Docker lab: cargo xtask lab test"]
             async fn listings() {
                 listing_methods(&$server).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            #[ignore = "needs the Docker lab: cargo xtask lab test"]
+            async fn noops_during_a_transfer() {
+                noop_during_transfer(&$server).await;
             }
         }
     )+};
@@ -572,6 +659,118 @@ async fn secure_round_trip(server: &Server, mode: Mode, version: TlsVersion, pro
     );
     session.delete(&name).await.unwrap();
     session.quit().await.unwrap();
+}
+
+/// FlashFXP "After login use Clear Command Channel": on a server that
+/// takes `CCC` the commands go in the clear after the login while the
+/// data stays encrypted; on one that does not, nothing changes. Either
+/// way everything a session does goes on working.
+async fn clear_command_channel(server: &Server, mode: Mode, version: TlsVersion, clears: bool) {
+    let policy = lab_trust(version, version);
+    let options = SessionOptions {
+        clear_command_channel: true,
+        ..SessionOptions::default()
+    };
+    let (mut session, transcript) = open_tls(server, mode, &policy, options)
+        .await
+        .unwrap_or_else(|error| panic!("{} {mode:?} {version:?}: {error}", server.name));
+    let context = |what: &str| {
+        format!(
+            "{} {mode:?} {version:?}: {what}\n{}",
+            server.name,
+            transcript.text()
+        )
+    };
+    wait_until_ready(server, &mut session).await;
+    assert_eq!(session.control_is_cleared(), clears, "{}", context("CCC"));
+    let log = transcript.text();
+    let position = |line: &str| {
+        log.lines()
+            .position(|logged| logged.starts_with(line))
+            .unwrap_or_else(|| panic!("{}", context(&format!("no {line}"))))
+    };
+    // Asked once, after the login and after the data was told to be private.
+    assert_eq!(count(&transcript, "> CCC"), 1, "{}", context("asked once"));
+    assert!(
+        position("> PASS") < position("> CCC"),
+        "{}",
+        context("order")
+    );
+    assert!(
+        position("> PROT P") < position("> CCC"),
+        "{}",
+        context("order")
+    );
+
+    // Commands and answers, a listing, an upload, a download, a rename.
+    assert!(
+        !session.pwd().await.unwrap().is_empty(),
+        "{}",
+        context("PWD")
+    );
+    let name = unique_name("ccc");
+    let content = payload(700_000);
+    session
+        .store(&name, 0, &mut content.as_slice())
+        .await
+        .unwrap_or_else(|e| panic!("{}", context(&e.to_string())));
+    assert!(
+        session.last_data_tls().is_some(),
+        "{}",
+        context("the upload stays encrypted")
+    );
+    let listing = session
+        .list(None)
+        .await
+        .unwrap_or_else(|e| panic!("{}", context(&e.to_string())));
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == name.as_bytes()),
+        "{}",
+        context("listing")
+    );
+    let mut received = Vec::new();
+    session
+        .retrieve(&name, 0, &mut received)
+        .await
+        .unwrap_or_else(|e| panic!("{}", context(&e.to_string())));
+    assert!(received == content, "{}", context("the bytes"));
+    assert!(
+        session.last_data_tls().is_some(),
+        "{}",
+        context("the download stays encrypted")
+    );
+    assert_eq!(
+        session.size(&name).await.unwrap(),
+        700_000,
+        "{}",
+        context("SIZE")
+    );
+    session.delete(&name).await.unwrap();
+    session.quit().await.unwrap();
+}
+
+macro_rules! ccc_tests {
+    ($($name:ident => ($server:expr, $mode:expr, $version:expr, $clears:expr)),+ $(,)?) => {$(
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "needs the Docker lab: cargo xtask lab test"]
+        async fn $name() {
+            clear_command_channel(&$server, $mode, $version, $clears).await;
+        }
+    )+};
+}
+
+ccc_tests! {
+    ccc_proftpd_tls13 => (PROFTPD, Mode::Explicit(AuthMechanism::Tls), TlsVersion::Tls13, true),
+    ccc_proftpd_tls12 => (PROFTPD, Mode::Explicit(AuthMechanism::Tls), TlsVersion::Tls12, true),
+    ccc_proftpd_implicit => (PROFTPD, Mode::Implicit, TlsVersion::Tls13, true),
+    ccc_pureftpd_tls13 => (PUREFTPD, Mode::Explicit(AuthMechanism::Tls), TlsVersion::Tls13, true),
+    ccc_pureftpd_tls12 => (PUREFTPD, Mode::Explicit(AuthMechanism::Tls), TlsVersion::Tls12, true),
+    ccc_glftpd_keeps_encrypting => (GL1, Mode::Explicit(AuthMechanism::Tls), TlsVersion::Tls13, false),
+    ccc_vsftpd_keeps_encrypting => (VSFTPD, Mode::Explicit(AuthMechanism::Tls), TlsVersion::Tls13, false),
+    ccc_drftpd_keeps_encrypting => (DRFTPD, Mode::Explicit(AuthMechanism::Tls), TlsVersion::Tls12, false),
 }
 
 macro_rules! tls_tests {

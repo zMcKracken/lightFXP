@@ -450,8 +450,8 @@ async fn attempt(
 
     // The data now flows between the servers. Wait for both verdicts.
     let (source_reply, destination_reply) = tokio::join!(
-        source.next_reply(options.completion_timeout),
-        destination.next_reply(options.completion_timeout)
+        source.transfer_verdict(options.completion_timeout),
+        destination.transfer_verdict(options.completion_timeout)
     );
     let source_reply = source_reply.map_err(fatal(Source, "waiting for the transfer to finish"))?;
     let destination_reply =

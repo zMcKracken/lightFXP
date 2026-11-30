@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use lightfxp_net::{BoxStream, Stream};
+use lightfxp_net::{BoxStream, Lender, Stream};
 use lightfxp_proto::{LineBuffer, Reply, ReplyParser};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -135,6 +135,50 @@ impl ControlChannel {
     pub async fn execute(&mut self, command: &Command) -> Result<Reply, FtpError> {
         self.send(command).await?;
         self.read_reply().await
+    }
+
+    /// `CCC`: says goodbye on the encryption the connection runs under
+    /// and waits for the server's, at most `limit` for each; then goes on
+    /// over `below`, the stream the encryption itself ran over.
+    ///
+    /// A server that stops encrypting without saying so is taken at its
+    /// word once `limit` has passed. A connection that ends instead is
+    /// an error, and so is anything that arrives encrypted after the
+    /// reply that agreed to stop.
+    pub async fn leave_encryption(
+        &mut self,
+        below: Lender,
+        limit: Duration,
+    ) -> Result<(), FtpError> {
+        if self.lines.has_partial_line() || self.parser.in_progress() {
+            return Err(FtpError::InvalidReply(
+                "data arrived while the encryption of the command channel was ending".to_owned(),
+            ));
+        }
+        let stalled = |_| FtpError::Timeout {
+            doing: "ending the encryption of the command channel",
+            after: limit,
+        };
+        tokio::time::timeout(limit, self.stream.shutdown())
+            .await
+            .map_err(stalled)??;
+        let mut scratch = [0u8; 64];
+        match tokio::time::timeout(limit, self.stream.read(&mut scratch)).await {
+            // The server's goodbye, or its silence.
+            Ok(Ok(0)) | Err(_) => {}
+            Ok(Ok(_)) => {
+                return Err(FtpError::InvalidReply(
+                    "the server went on encrypting after agreeing to stop".to_owned(),
+                ));
+            }
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Err(FtpError::Closed);
+            }
+            Ok(Err(error)) => return Err(FtpError::Io(error)),
+        }
+        // Only now: the goodbyes went over the stream while it was lent.
+        self.stream = below.take_back().ok_or(FtpError::Closed)?;
+        Ok(())
     }
 
     /// Gives the stream back, to wrap it in TLS.

@@ -4,6 +4,7 @@
 
 use std::io;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -60,6 +61,107 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for LenientEof<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// Lends a stream to something that will wrap it, such as a TLS layer,
+/// in a way that it can be taken back from under the wrapper later.
+///
+/// FTP's `CCC` ends the encryption of a control connection and goes on
+/// in the clear over the same socket. A TLS layer owns the stream it was
+/// given and, told to end, also closes it; through this the layer gets a
+/// stream whose closing only flushes, and the lender keeps the means to
+/// have the real one back once the layer has said its goodbye.
+#[must_use]
+pub fn lend(stream: BoxStream) -> (Lent, Lender) {
+    let shared = Arc::new(Mutex::new(Some(stream)));
+    (Lent(shared.clone()), Lender(shared))
+}
+
+type Slot = Arc<Mutex<Option<BoxStream>>>;
+
+/// The borrower's end of [`lend`]: a stream like the one lent, for as
+/// long as it has not been taken back. After that it reads as ended and
+/// refuses writes.
+pub struct Lent(Slot);
+
+/// The lender's end of [`lend`].
+pub struct Lender(Slot);
+
+impl Lender {
+    /// Takes the stream back. `None` if it was taken back already.
+    #[must_use]
+    pub fn take_back(self) -> Option<BoxStream> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl std::fmt::Debug for Lent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lent")
+    }
+}
+
+impl std::fmt::Debug for Lender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lender")
+    }
+}
+
+fn taken_back() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the stream was taken back")
+}
+
+impl AsyncRead for Lent {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            Some(stream) => Pin::new(stream).poll_read(cx, buf),
+            None => Poll::Ready(Ok(())),
+        }
+    }
+}
+
+impl AsyncWrite for Lent {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            Some(stream) => Pin::new(stream).poll_write(cx, buf),
+            None => Poll::Ready(Err(taken_back())),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            Some(stream) => Pin::new(stream).poll_flush(cx),
+            None => Poll::Ready(Ok(())),
+        }
+    }
+
+    /// The wrapper is done with the stream; the stream itself goes on.
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(cx)
     }
 }
 
@@ -127,5 +229,35 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    #[tokio::test]
+    async fn a_stream_lent_is_taken_back_open_after_the_borrower_closed_it() {
+        use tokio::io::AsyncWriteExt;
+
+        let (ours, mut theirs) = tokio::io::duplex(64);
+        let (mut lent, lender) = lend(Box::new(ours));
+        lent.write_all(b"through the wrapper").await.unwrap();
+        // The borrower closing does not close what was lent.
+        lent.shutdown().await.unwrap();
+        let mut seen = [0u8; 19];
+        theirs.read_exact(&mut seen).await.unwrap();
+        assert_eq!(&seen, b"through the wrapper");
+
+        let mut back = lender.take_back().expect("still there");
+        back.write_all(b"directly").await.unwrap();
+        let mut seen = [0u8; 8];
+        theirs.read_exact(&mut seen).await.unwrap();
+        assert_eq!(&seen, b"directly");
+        theirs.write_all(b"answer").await.unwrap();
+        let mut answer = [0u8; 6];
+        back.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"answer");
+
+        // What is left of the borrower's end is an ended stream.
+        let mut rest = Vec::new();
+        assert_eq!(lent.read_to_end(&mut rest).await.unwrap(), 0);
+        assert!(lent.write_all(b"too late").await.is_err());
+        lent.flush().await.unwrap();
     }
 }

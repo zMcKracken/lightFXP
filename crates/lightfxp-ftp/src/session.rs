@@ -11,7 +11,7 @@ use async_compression::Level;
 use async_compression::tokio::bufread::ZlibDecoder;
 use async_compression::tokio::write::ZlibEncoder;
 use lightfxp_net::proxy::{self as tunnel, Tunnel};
-use lightfxp_net::{BoxStream, Stream, TlsInfo, TlsSession};
+use lightfxp_net::{BoxStream, Lender, Stream, TlsInfo, TlsSession, lend};
 use lightfxp_proto::{
     Entry, Features, ListLine, ListingTime, MlsdLine, Reply, ServerKind, epsv_from_reply,
     format_eprt, format_port, parse_list_line, parse_mlsd_line, parse_timestamp, pasv_from_reply,
@@ -213,6 +213,17 @@ pub struct SessionOptions {
     /// connection as bulk data, which routers that care may let wait
     /// behind traffic that cannot.
     pub quality_of_service: bool,
+    /// FlashFXP "After login use Clear Command Channel": once logged in
+    /// over TLS, ask for the commands to go in the clear again (`CCC`),
+    /// so that a router in between can read where data connections go.
+    /// The login stays hidden and data connections stay encrypted. A
+    /// server that will not do it keeps everything encrypted.
+    pub clear_command_channel: bool,
+    /// FlashFXP "Send NOOP command during transfer (not recommended)":
+    /// while a file moves, a `NOOP` goes out on the control connection
+    /// this often, for the routers on the way that drop a connection
+    /// which stays silent. `None` sends nothing.
+    pub noop_during_transfer: Option<Duration>,
     /// A proxy every connection goes through, data connections included.
     pub proxy: Option<Tunnel>,
     /// Compress directory listings (`MODE Z`), where the server can.
@@ -259,6 +270,8 @@ impl Default for SessionOptions {
             send_buffer: None,
             receive_buffer: None,
             quality_of_service: false,
+            clear_command_channel: false,
+            noop_during_transfer: None,
             proxy: None,
             compress_listings: false,
             compress_uploads: false,
@@ -309,6 +322,14 @@ pub struct Session {
     protection: Option<bool>,
     /// Whether `SSCN ON` is in effect, as far as this client knows.
     sscn: bool,
+    /// The `NOOP`s sent during the transfer in progress whose answers
+    /// have not been read.
+    noops_owed: u32,
+    /// What the encryption of the control connection runs over, kept so
+    /// that `CCC` can go on there. Only when `CCC` is wanted.
+    below_tls: Option<Lender>,
+    /// Whether `CCC` took the encryption off the control connection.
+    control_cleared: bool,
 }
 
 /// A socket for a connection to or from `peer`, with the buffer sizes the
@@ -468,9 +489,20 @@ impl Session {
         observer: Arc<dyn Observer>,
     ) -> Result<Self, FtpError> {
         let mut control_tls = None;
+        let mut below_tls = None;
+        // With `CCC` wanted, the encryption gets the stream on loan.
+        let mut on_loan = |stream: BoxStream| -> BoxStream {
+            if options.clear_command_channel {
+                let (lent, lender) = lend(stream);
+                below_tls = Some(lender);
+                Box::new(lent)
+            } else {
+                stream
+            }
+        };
         let mut stream: BoxStream = Box::new(stream);
         if let Security::Implicit { tls } = &security {
-            let secured = tls.secure_control(stream).await?;
+            let secured = tls.secure_control(on_loan(stream)).await?;
             observer.note(&secured_note(&secured.info));
             control_tls = Some(secured.info);
             stream = secured.stream;
@@ -499,7 +531,7 @@ impl Session {
             }
             // Nothing may have arrived in the clear behind that reply.
             let (stream, observer, reply_timeout) = control.into_stream()?;
-            let secured = tls.secure_control(stream).await?;
+            let secured = tls.secure_control(on_loan(stream)).await?;
             observer.note(&secured_note(&secured.info));
             control_tls = Some(secured.info);
             control = ControlChannel::new(secured.stream, observer, reply_timeout);
@@ -530,6 +562,9 @@ impl Session {
             compression_refused: false,
             protection: None,
             sscn: false,
+            noops_owed: 0,
+            below_tls,
+            control_cleared: false,
         })
     }
 
@@ -667,7 +702,40 @@ impl Session {
                 .execute(&Command::with_argument("OPTS", "UTF8 ON")?)
                 .await?;
         }
+        self.clear_command_channel().await
+    }
+
+    /// FlashFXP "After login use Clear Command Channel": asks the server
+    /// to go on in the clear on the control connection, and does so if it
+    /// agrees. Data connections are told to be protected first, as the
+    /// options say, while that can still be said in private.
+    async fn clear_command_channel(&mut self) -> Result<(), FtpError> {
+        let Some(below) = self.below_tls.take() else {
+            return Ok(());
+        };
+        self.set_protection(self.options.protect_transfers).await?;
+        let reply = self.control.execute(&Command::new("CCC")).await?;
+        if !reply.is_positive_completion() {
+            self.control
+                .observer()
+                .note("The server does not clear the command channel: it stays encrypted.");
+            return Ok(());
+        }
+        // Long enough for a goodbye, short for a server that says none.
+        let limit = self.options.reply_timeout.min(Duration::from_secs(5));
+        self.control.leave_encryption(below, limit).await?;
+        self.control_cleared = true;
+        self.control.observer().note(
+            "The command channel is in the clear from here on (CCC). Data connections are not affected.",
+        );
         Ok(())
+    }
+
+    /// Whether `CCC` took the encryption off the control connection: the
+    /// login went encrypted, what follows does not.
+    #[must_use]
+    pub const fn control_is_cleared(&self) -> bool {
+        self.control_cleared
     }
 
     /// Sends a command typed by the user and returns whatever the server
@@ -1004,9 +1072,9 @@ impl Session {
         let copied = match self.data_stream(pending).await {
             Ok(data) if compressed => {
                 let mut inflated = ZlibDecoder::new(BufReader::new(data));
-                copy(&mut inflated, sink, idle).await
+                self.while_data_moves(copy(&mut inflated, sink, idle)).await
             }
-            Ok(mut data) => copy(&mut data, sink, idle).await,
+            Ok(mut data) => self.while_data_moves(copy(&mut data, sink, idle)).await,
             Err(error) => Err(error),
         };
         self.finish_transfer(&command, copied).await
@@ -1036,12 +1104,14 @@ impl Session {
             Ok(mut data) => {
                 let (copied, closed) = if compressed {
                     let mut deflated = ZlibEncoder::with_quality(&mut data, level);
-                    let copied = copy(source, &mut deflated, idle).await;
+                    let copied = self
+                        .while_data_moves(copy(source, &mut deflated, idle))
+                        .await;
                     // Shutting the encoder down writes the end of the
                     // compressed stream, then closes our side.
                     (copied, deflated.shutdown().await)
                 } else {
-                    let copied = copy(source, &mut data, idle).await;
+                    let copied = self.while_data_moves(copy(source, &mut data, idle)).await;
                     // Closing our side is what tells the server the file is
                     // complete; under TLS this also sends `close_notify`.
                     (copied, data.shutdown().await)
@@ -1051,7 +1121,8 @@ impl Session {
                 // sends session tickets we never asked for) makes the kernel
                 // send a reset, and the reset can destroy the tail of the
                 // file before the server has read it.
-                read_to_end(&mut data, self.options.data_close_timeout).await;
+                let close = self.options.data_close_timeout;
+                self.while_data_moves(read_to_end(&mut data, close)).await;
                 match (copied, closed) {
                     (Ok(_), Err(error)) => Err(FtpError::Io(error)),
                     (copied, _) => copied,
@@ -1216,10 +1287,90 @@ impl Session {
         self.control.read_reply_within(limit).await
     }
 
+    /// Reads the reply that ends a transfer the server has accepted,
+    /// waiting at most `limit`. This is what to wait with while the data
+    /// of a site-to-site transfer flows elsewhere: with "Send NOOP command
+    /// during transfer" the control connection is not left silent
+    /// meanwhile, and the answers to those `NOOP`s are not taken for the
+    /// verdict.
+    pub async fn transfer_verdict(&mut self, limit: Duration) -> Result<Reply, FtpError> {
+        let Some(every) = self.options.noop_during_transfer else {
+            return self.control.read_reply_within(limit).await;
+        };
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut next_noop = tokio::time::Instant::now() + every;
+        let verdict = loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            // Reading a reply can be left off and taken up again: what
+            // has arrived stays in the control channel.
+            tokio::select! {
+                reply = self.control.read_reply_within(left) => {
+                    let reply = reply?;
+                    if self.noops_owed > 0 && answers_noop(&reply) {
+                        self.noops_owed -= 1;
+                    } else {
+                        break reply;
+                    }
+                }
+                () = tokio::time::sleep_until(next_noop) => {
+                    self.send_noop().await;
+                    next_noop = tokio::time::Instant::now() + every;
+                }
+            }
+        };
+        // Servers that look at the control connection only once the
+        // transfer is over answer the `NOOP`s now. One that swallowed them
+        // is not waited for long.
+        let quiet = Duration::from_secs(3);
+        while self.noops_owed > 0 {
+            match self.control.read_reply_within(quiet).await {
+                Ok(_) => self.noops_owed -= 1,
+                Err(FtpError::Timeout { .. }) => {
+                    self.control.forget_awaited();
+                    self.noops_owed = 0;
+                }
+                Err(error) => {
+                    self.noops_owed = 0;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(verdict)
+    }
+
+    /// Lets the data of a transfer move, sending a `NOOP` on the control
+    /// connection at intervals meanwhile if the options say so.
+    async fn while_data_moves<T>(&mut self, moving: impl Future<Output = T>) -> T {
+        let Some(every) = self.options.noop_during_transfer else {
+            return moving.await;
+        };
+        tokio::pin!(moving);
+        let mut next_noop = tokio::time::Instant::now() + every;
+        loop {
+            tokio::select! {
+                done = &mut moving => return done,
+                () = tokio::time::sleep_until(next_noop) => {
+                    self.send_noop().await;
+                    next_noop = tokio::time::Instant::now() + every;
+                }
+            }
+        }
+    }
+
+    /// One `NOOP` whose answer is read later, with the transfer's verdict.
+    /// A control connection that cannot take it is no reason to stop a
+    /// transfer that is moving: the verdict will tell.
+    async fn send_noop(&mut self) {
+        if self.control.send(&Command::new("NOOP")).await.is_ok() {
+            self.noops_owed += 1;
+        }
+    }
+
     /// Asks the server to abandon the transfer in progress and reads replies
     /// until the control connection is quiet again.
     pub async fn abort(&mut self) -> Result<(), FtpError> {
         self.control.send(&Command::new("ABOR")).await?;
+        self.noops_owed = 0;
         // Every command still owed its reply gets it now: the interrupted
         // transfer (often 426), a command nobody stayed to hear answered,
         // and the ABOR itself (225 or 226). Some servers answer less than
@@ -1268,8 +1419,7 @@ impl Session {
         data: Result<T, FtpError>,
     ) -> Result<T, FtpError> {
         let reply = self
-            .control
-            .read_reply_within(self.options.transfer_end_timeout)
+            .transfer_verdict(self.options.transfer_end_timeout)
             .await;
         let value = data?;
         let reply = reply?;
@@ -1562,6 +1712,14 @@ fn is_unroutable(address: IpAddr) -> bool {
                 || v6.is_unicast_link_local()
         }
     }
+}
+
+/// Whether a reply read while a transfer runs can be the answer to a
+/// `NOOP` sent meanwhile rather than the transfer's verdict: `200`, or the
+/// `500`-`503` of a server that will not hear a command just then. A
+/// transfer ends with `226` or `250`, or fails with a `4xx` or `55x`.
+fn answers_noop(reply: &Reply) -> bool {
+    matches!(reply.code().get(), 200 | 500..=503)
 }
 
 /// Copies until end of stream, failing if nothing moves for `idle`.
