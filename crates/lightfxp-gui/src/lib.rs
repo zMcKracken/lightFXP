@@ -20,6 +20,7 @@ pub mod logfile;
 pub mod model;
 pub mod power;
 pub mod profile;
+pub mod sounds;
 pub mod theme;
 pub mod tree;
 pub mod ui;

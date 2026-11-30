@@ -314,6 +314,8 @@ pub struct App {
     connecting: [bool; 2],
     /// Whether the engine was given the system's bin to delete into.
     has_bin: bool,
+    /// FlashFXP "Sounds": where the sound files that are due go.
+    bell: crate::sounds::Bell,
     /// FlashFXP "URL Clipboard Monitor": where the addresses copied on
     /// this computer arrive, once something feeds it.
     clipboard: Option<crate::clipboard::Watch>,
@@ -443,6 +445,7 @@ impl App {
             log_view: model::LogView::Session,
             connecting: [false; 2],
             has_bin: false,
+            bell: crate::sounds::Bell::default(),
             clipboard: None,
             // The demonstration watches nothing.
             clipboard_on: false,
@@ -1092,6 +1095,11 @@ impl App {
 
     #[expect(clippy::too_many_lines, reason = "one match arm per kind of event")]
     fn handle_event(&mut self, event: Event) {
+        // FlashFXP "Sounds": told before the event changes what is shown,
+        // so that a pane that closes is still known to have been on a site.
+        if let Some(sound) = self.sound_of(&event) {
+            self.bell.ring(sound, &self.profile.settings.sounds);
+        }
         // A connection being made is over when the pane opens, closes, is
         // refused or fails.
         match &event {
@@ -1259,8 +1267,11 @@ impl App {
                 }
             }
             Event::Scheduled(schedule) => self.scheduled = schedule,
-            // Said in the log by the engine; the sounds for these come later.
-            Event::ScheduleStarted | Event::ScheduleStopped => {}
+            // Said in the log by the engine, and with a sound if there is one.
+            Event::ScheduleStarted
+            | Event::ScheduleStopped
+            | Event::ConnectionLost { .. }
+            | Event::KeptAlive { .. } => {}
             // The engine looks through one site at a time for one asker:
             // whichever window is waiting takes what comes.
             Event::SearchLooking { pane, folder } => {
@@ -1498,6 +1509,65 @@ impl App {
         match spec {
             Ok(spec) => self.connect_pane(pane, Box::new(spec)),
             Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// FlashFXP "Sounds": from here on the files of the sound events that
+    /// happen are handed to whoever holds what this returns, to be played.
+    /// Not called, nothing makes a sound.
+    pub fn sound_events(&mut self) -> std::sync::mpsc::Receiver<std::path::PathBuf> {
+        self.bell.listen()
+    }
+
+    /// The sound an event of the engine is to make, if it is one of those
+    /// FlashFXP has a sound for.
+    #[must_use]
+    pub fn sound_of(&self, event: &Event) -> Option<crate::sounds::Sound> {
+        use crate::sounds::Sound;
+        let on_a_site = |pane: PaneId| {
+            let view = match pane {
+                PaneId::Left => &self.left,
+                PaneId::Right => &self.right,
+            };
+            matches!(view.security, Security::Plain | Security::Encrypted(_))
+        };
+        match event {
+            Event::PaneOpened { security, .. } => {
+                (*security != PaneSecurity::Local).then_some(Sound::Connect)
+            }
+            // A pane that was on a site, not one that never got there.
+            Event::PaneClosed { pane } => on_a_site(*pane).then_some(Sound::Disconnect),
+            Event::ConnectionLost { .. } => Some(Sound::ConnectionLost),
+            Event::KeptAlive { .. } => Some(Sound::KeepAliveSent),
+            Event::QueueFinished { .. } => Some(Sound::QueueComplete),
+            Event::Failed { .. } => Some(Sound::Error),
+            Event::Ask { .. } => Some(Sound::FileExists),
+            Event::ItemState {
+                state: ItemState::Failed(_),
+                ..
+            } => Some(Sound::TransferError),
+            Event::ScheduleStarted => Some(Sound::ScheduleStart),
+            Event::ScheduleStopped => Some(Sound::ScheduleEnd),
+            // A search that ran to its end, for whichever window asked.
+            Event::SearchEnded {
+                pane,
+                stopped: false,
+                ..
+            } => {
+                let space = self
+                    .space
+                    .as_ref()
+                    .is_some_and(|window| window.pane == *pane && window.running);
+                Some(if space {
+                    Sound::SpaceCalculated
+                } else {
+                    Sound::SearchCompleted
+                })
+            }
+            Event::PutBack {
+                outcome: Ok(()), ..
+            } => Some(Sound::EditUploaded),
+            _ => None,
         }
     }
 

@@ -458,6 +458,18 @@ pub enum Event {
         /// The pane.
         pane: PaneId,
     },
+    /// The connection of a pane was found to be gone. The pane goes on
+    /// showing its site: the connection is made again when it is needed.
+    ConnectionLost {
+        /// The pane.
+        pane: PaneId,
+    },
+    /// FlashFXP "Send anti-idle keep alive": the site of a pane was just
+    /// told that the program is still there.
+    KeptAlive {
+        /// The pane.
+        pane: PaneId,
+    },
     /// The contents of a pane's current directory.
     Listing {
         /// The pane.
@@ -2487,13 +2499,17 @@ impl Service {
                 Ok(None) => Ok(()),
                 Err(error) => Err(error),
             };
-            if let Err(error) = sent {
-                link.broken = true;
-                events.log(
-                    Some(pane),
-                    LogKind::Error,
-                    format!("The connection was lost: {error}"),
-                );
+            match sent {
+                Ok(()) => events.send(Event::KeptAlive { pane }),
+                Err(error) => {
+                    link.broken = true;
+                    events.log(
+                        Some(pane),
+                        LogKind::Error,
+                        format!("The connection was lost: {error}"),
+                    );
+                    events.send(Event::ConnectionLost { pane });
+                }
             }
         }
     }
@@ -3045,6 +3061,7 @@ impl Service {
                         LogKind::Error,
                         format!("The connection to {} was lost", link.name),
                     );
+                    events.send(Event::ConnectionLost { pane });
                 }
                 link => slot.link = link,
             }

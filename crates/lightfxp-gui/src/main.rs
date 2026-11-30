@@ -69,6 +69,12 @@ fn main() -> eframe::Result {
                 );
                 // A real run: "On Transfer Complete" may turn the computer off.
                 app.allow_power_actions();
+                // The sounds of the preferences are played, on a thread of
+                // their own; without it the program is only silent.
+                let due = app.sound_events();
+                let _ = std::thread::Builder::new()
+                    .name("sounds".to_owned())
+                    .spawn(move || lightfxp_gui::sounds::play(&due));
                 // What is deleted on this computer can go to its bin.
                 app.use_system_bin();
                 // And the clipboard is read, while the monitor is on.

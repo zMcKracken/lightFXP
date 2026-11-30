@@ -43,6 +43,9 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
 toml = "1.2"
 unic-langid = "0.9.6"
+# Plays the sound files of the preferences (the program itself, never its
+# tests). WAV only, which is what FlashFXP's sound events are.
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "wav"] }
 # The system's bin, for local deletions (the program itself, never its tests).
 trash = "5.4.0"
 

@@ -2228,3 +2228,175 @@ fn what_is_deleted_on_this_computer_goes_to_the_bin_and_the_question_says_so() {
     });
     assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn the_things_that_happen_make_the_sound_the_preferences_give_them() {
+    use lightfxp_engine::service::{Event, ItemState};
+    use lightfxp_gui::sounds::Sound;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("file.bin"), b"the file").unwrap();
+    let port = start_server(&server_runtime, remote.path().to_owned()).port();
+
+    let mut harness = harness_for(app_at(data.path()));
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    wait_until(&mut harness, "the local listing", |app| {
+        app.left.path == local.path().to_string_lossy()
+    });
+    // A file for every event, named after it. Nothing is played here: the
+    // test holds the end the real program gives to its player.
+    {
+        let sounds = &mut harness.state_mut().profile.settings.sounds;
+        sounds.connect = "connect.wav".to_owned();
+        sounds.disconnect = "disconnect.wav".to_owned();
+        sounds.connection_lost = "lost.wav".to_owned();
+        sounds.queue_complete = "complete.wav".to_owned();
+        sounds.error = "error.wav".to_owned();
+        sounds.file_exists = "exists.wav".to_owned();
+        sounds.keep_alive_sent = "alive.wav".to_owned();
+        sounds.transfer_error = "failed.wav".to_owned();
+        sounds.schedule_start = "start.wav".to_owned();
+        sounds.schedule_end = "end.wav".to_owned();
+        sounds.search_completed = "search.wav".to_owned();
+        sounds.space_calculated = "space.wav".to_owned();
+        sounds.edit_uploaded = "edit.wav".to_owned();
+    }
+    let due = harness.state_mut().sound_events();
+    let heard = |due: &std::sync::mpsc::Receiver<PathBuf>| {
+        due.try_iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let connect = |harness: &mut Harness<'_, App>, port: u16| {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://127.0.0.1:{port}/");
+        app.connect();
+    };
+
+    // "Enable Sound Events" off: a connection is made in silence.
+    connect(&mut harness, port);
+    wait_until(&mut harness, "the site", |app| {
+        names(app, PaneId::Right) == ["file.bin"]
+    });
+    harness.state_mut().disconnect(PaneId::Right);
+    wait_until(&mut harness, "the pane closed", |app| {
+        app.right.security == Security::Offline
+    });
+    assert!(heard(&due).is_empty());
+
+    // On: connecting, a queue that completes, an error, disconnecting.
+    harness.state_mut().profile.settings.sounds.enabled = true;
+    connect(&mut harness, port);
+    wait_until(&mut harness, "the site again", |app| {
+        names(app, PaneId::Right) == ["file.bin"]
+    });
+    assert_eq!(heard(&due), ["connect.wav"]);
+
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.right.selected = [0].into();
+        app.transfer_selection();
+    }
+    wait_until(&mut harness, "the file here", |_| {
+        std::fs::read(local.path().join("file.bin")).is_ok_and(|bytes| bytes == b"the file")
+    });
+    wait_until(&mut harness, "the queue at its end", |app| {
+        app.queue
+            .iter()
+            .all(|item| !matches!(item.state, lightfxp_gui::model::QueueState::Active { .. }))
+            && app
+                .notice()
+                .is_none_or(|notice| !notice.contains("Transferring"))
+    });
+    harness.run_steps(6);
+    assert_eq!(heard(&due), ["complete.wav"]);
+
+    harness.state_mut().go_to(PaneId::Right, "/no/such/folder");
+    wait_until(&mut harness, "the refusal", |app| app.notice().is_some());
+    harness.run_steps(4);
+    assert_eq!(heard(&due), ["error.wav"]);
+
+    harness.state_mut().disconnect(PaneId::Right);
+    wait_until(&mut harness, "the pane closed again", |app| {
+        app.right.security == Security::Offline
+    });
+    assert_eq!(heard(&due), ["disconnect.wav"]);
+
+    // A site that cannot be reached is an error, not a disconnection: the
+    // pane never was on it.
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = nobody.local_addr().unwrap().port();
+    drop(nobody);
+    harness.state_mut().profile.settings.site.retry_count = 0;
+    harness.state_mut().apply_settings();
+    connect(&mut harness, dead);
+    wait_until(&mut harness, "the failure", |app| {
+        app.notice().is_some() && app.activity() == lightfxp_gui::icon::Activity::Offline
+    });
+    harness.run_steps(6);
+    let after_failure = heard(&due);
+    assert!(
+        after_failure.contains(&"error.wav".to_owned()),
+        "{after_failure:?}"
+    );
+    assert!(
+        !after_failure.contains(&"disconnect.wav".to_owned())
+            && !after_failure.contains(&"connect.wav".to_owned()),
+        "{after_failure:?}"
+    );
+
+    // The rest by the event itself: each has the sound FlashFXP names.
+    let app = harness.state();
+    let pane = PaneId::Right;
+    for (event, sound) in [
+        (Event::ConnectionLost { pane }, Sound::ConnectionLost),
+        (Event::KeptAlive { pane }, Sound::KeepAliveSent),
+        (Event::ScheduleStarted, Sound::ScheduleStart),
+        (Event::ScheduleStopped, Sound::ScheduleEnd),
+        (
+            Event::ItemState {
+                id: 1,
+                state: ItemState::Failed("no".to_owned()),
+            },
+            Sound::TransferError,
+        ),
+        (
+            Event::SearchEnded {
+                pane,
+                folders: 3,
+                found: 1,
+                unreadable: 0,
+                stopped: false,
+            },
+            Sound::SearchCompleted,
+        ),
+    ] {
+        assert_eq!(app.sound_of(&event), Some(sound), "{event:?}");
+    }
+    // What is ordinary makes none: an item that is done, a search that
+    // was stopped, a pane closing that showed no site.
+    for event in [
+        Event::ItemState {
+            id: 1,
+            state: ItemState::Done,
+        },
+        Event::SearchEnded {
+            pane,
+            folders: 3,
+            found: 1,
+            unreadable: 0,
+            stopped: true,
+        },
+        Event::PaneClosed { pane },
+        Event::QueueRunning(true),
+    ] {
+        assert_eq!(app.sound_of(&event), None, "{event:?}");
+    }
+}

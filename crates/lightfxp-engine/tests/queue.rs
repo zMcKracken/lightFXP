@@ -1815,6 +1815,12 @@ async fn idle_connections_are_kept_alive_when_the_site_asks_for_it() {
         started.elapsed() >= Duration::from_secs(1),
         "not before the interval"
     );
+    // And each one is told, for whoever wants to hear it.
+    bench
+        .wait("a keep-alive told", |event| {
+            matches!(event, Event::KeptAlive { .. }).then_some(())
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
