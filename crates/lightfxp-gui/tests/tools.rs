@@ -439,3 +439,347 @@ fn the_queue_is_scheduled_shown_as_scheduled_unscheduled_and_started_by_its_sche
     harness.run();
     assert!(harness.state().schedule_window.is_none());
 }
+
+#[test]
+fn a_file_of_a_site_is_viewed_edited_and_sent_back_as_the_preferences_say() {
+    use lightfxp_config::Store;
+    use lightfxp_config::choices::{EditOnSave, FileAction};
+    use lightfxp_gui::edits::{EditState, Purpose};
+    use lightfxp_gui::profile::Profile;
+    use lightfxp_gui::ui::edits::EditsAction;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("docs")).unwrap();
+    let on_site = remote.path().join("docs/notes.txt");
+    std::fs::write(&on_site, "first\n").unwrap();
+    std::fs::write(remote.path().join("docs/data.bin"), [0xff, 0x00, 0xfe]).unwrap();
+    std::fs::write(local.path().join("mine.txt"), "mine\n").unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+
+    let profile = Profile::load(Store::at(data.path())).unwrap();
+    let app = App::with_profile(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+        profile,
+    );
+    let mut harness = harness_for(app);
+    {
+        let app = harness.state_mut();
+        let view_edit = &mut app.profile.settings.view_edit;
+        view_edit.viewer = "internal".to_owned();
+        view_edit.editor = "internal".to_owned();
+        view_edit.temporary_folder = work.path().display().to_string();
+        app.open_local(PaneId::Left, local.path().to_owned());
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/docs", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "the folder on the site", |app| {
+        app.right.path == "/docs" && app.right.rows.len() == 2
+    });
+    let copies = work
+        .path()
+        .join(format!("lightfxp-edit-{}", std::process::id()));
+    let state_of = |app: &App, id: u64| {
+        app.edits
+            .iter()
+            .find(|edit| edit.id == id)
+            .map(|edit| edit.state.clone())
+    };
+    // Writes in the built-in editor and saves, as typing and "Save" do.
+    let save = |harness: &mut Harness<'_, App>, text: &str| {
+        // The clock of the file system has to tell this save from the last.
+        std::thread::sleep(Duration::from_millis(30));
+        let window = harness.state_mut().texts.first_mut().expect("an editor");
+        window.text = text.to_owned();
+        window.unsaved = true;
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert!(!harness.state().texts[0].unsaved);
+    };
+
+    // Looked at, from the menu of the row: fetched, shown, not editable,
+    // and the window of the files being edited stays closed.
+    harness.get_by_label("notes.txt").click_secondary();
+    harness.run();
+    // (The entry of the row's menu, below the menu of that name in the bar.)
+    harness
+        .query_all_by_label("View")
+        .max_by(|one, other| one.rect().top().total_cmp(&other.rect().top()))
+        .unwrap()
+        .click();
+    wait_until(&mut harness, "the viewer", |app| app.texts.len() == 1);
+    {
+        let app = harness.state();
+        assert_eq!(app.texts[0].text, "first\n");
+        assert!(!app.texts[0].editable);
+        assert_eq!(app.edits[0].purpose, Purpose::View);
+        assert_eq!(app.edits[0].state, EditState::Unchanged);
+        assert!(app.edits[0].local.starts_with(&copies));
+        assert!(!app.edits_open);
+        assert!(app.profile.remembered.edit_history.is_empty());
+    }
+    harness.run();
+    assert!(harness.query_by_label("Read only").is_some());
+    harness.state_mut().edits_action(EditsAction::Forget(1));
+    assert!(harness.state().texts.is_empty() && harness.state().edits.is_empty());
+
+    // Edited: the window of the files being edited comes up, and the file
+    // joins the history, which is kept.
+    harness.state_mut().right.selected = [1].into();
+    assert_eq!(harness.state().right.rows[1].name, "notes.txt");
+    harness
+        .state_mut()
+        .open_selected(PaneId::Right, Purpose::Edit);
+    wait_until(&mut harness, "the editor", |app| app.texts.len() == 1);
+    let id = harness.state().edits[0].id;
+    {
+        let app = harness.state();
+        assert!(app.texts[0].editable && app.edits_open);
+        assert_eq!(
+            app.profile.remembered.edit_history,
+            [("127.0.0.1".to_owned(), "/docs/notes.txt".to_owned())]
+        );
+    }
+    let kept = std::fs::read_to_string(data.path().join("remembered.toml")).unwrap();
+    assert!(kept.contains("/docs/notes.txt"), "{kept}");
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run();
+    harness.render().unwrap();
+
+    // Saved: asked about, as FlashFXP does unless told otherwise. Not now:
+    // marked as changed, the site untouched.
+    save(&mut harness, "second\n");
+    wait_until(&mut harness, "the question about the saved file", |app| {
+        app.edit_question() == Some(id)
+    });
+    harness.run();
+    assert!(
+        harness
+            .query_by_label_contains("notes.txt was saved. Upload it to 127.0.0.1?")
+            .is_some()
+    );
+    harness.get_by_label("Not now").click();
+    harness.run();
+    assert_eq!(harness.state().edit_question(), None);
+    assert_eq!(state_of(harness.state(), id), Some(EditState::Changed));
+    harness.run_steps(20);
+    assert_eq!(
+        harness.state().edit_question(),
+        None,
+        "not asked again unsaved"
+    );
+    assert_eq!(std::fs::read_to_string(&on_site).unwrap(), "first\n");
+    // Saved again, and sent this time.
+    save(&mut harness, "third\n");
+    wait_until(&mut harness, "the question again", |app| {
+        app.edit_question() == Some(id)
+    });
+    harness.state_mut().answer_edit_question(true);
+    wait_until(&mut harness, "the upload", |app| {
+        state_of(app, id) == Some(EditState::Uploaded)
+    });
+    assert_eq!(std::fs::read_to_string(&on_site).unwrap(), "third\n");
+
+    // Told to upload on save: no question.
+    harness.state_mut().profile.settings.view_edit.on_save = EditOnSave::Upload;
+    save(&mut harness, "fourth\n");
+    wait_until(&mut harness, "the upload by itself", |_| {
+        std::fs::read_to_string(&on_site).is_ok_and(|text| text == "fourth\n")
+    });
+    assert_eq!(harness.state().edit_question(), None);
+    wait_until(&mut harness, "the state after it", |app| {
+        state_of(app, id) == Some(EditState::Uploaded)
+    });
+
+    // Told to do nothing: marked, and sent from the window when asked,
+    // with what was on the site kept once under another name.
+    {
+        let view_edit = &mut harness.state_mut().profile.settings.view_edit;
+        view_edit.on_save = EditOnSave::Nothing;
+        view_edit.backup_before_upload = true;
+    }
+    save(&mut harness, "fifth\n");
+    wait_until(&mut harness, "the mark", |app| {
+        state_of(app, id) == Some(EditState::Changed)
+    });
+    harness.run_steps(10);
+    assert_eq!(harness.state().edit_question(), None);
+    assert_eq!(std::fs::read_to_string(&on_site).unwrap(), "fourth\n");
+    harness.state_mut().edits_action(EditsAction::Upload(id));
+    wait_until(&mut harness, "the upload from the window", |app| {
+        state_of(app, id) == Some(EditState::Uploaded)
+    });
+    assert_eq!(std::fs::read_to_string(&on_site).unwrap(), "fifth\n");
+    let backups = || -> Vec<String> {
+        std::fs::read_dir(remote.path().join("docs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("notes.txt.bak-"))
+            .collect()
+    };
+    let first = backups();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(
+        std::fs::read_to_string(remote.path().join("docs").join(&first[0])).unwrap(),
+        "fourth\n"
+    );
+    save(&mut harness, "sixth\n");
+    wait_until(&mut harness, "the mark again", |app| {
+        state_of(app, id) == Some(EditState::Changed)
+    });
+    harness.state_mut().edits_action(EditsAction::Upload(id));
+    wait_until(&mut harness, "the second upload", |app| {
+        state_of(app, id) == Some(EditState::Uploaded)
+    });
+    assert_eq!(backups(), first, "what was there is set aside once");
+
+    // What is not text is shown, with a word about it, and not editable.
+    harness
+        .state_mut()
+        .open_file(PaneId::Right, b"data.bin", Purpose::Edit);
+    wait_until(&mut harness, "the second window", |app| {
+        app.texts.len() == 2
+    });
+    assert!(!harness.state().texts[1].editable);
+    harness.run();
+    assert!(harness.query_by_label_contains("Not text").is_some());
+    let binary = harness.state().edits[1].id;
+    harness
+        .state_mut()
+        .edits_action(EditsAction::Forget(binary));
+
+    // A double click views, when the preferences say so.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .actions
+        .double_click_remote = FileAction::View;
+    harness.state_mut().open_row(PaneId::Right, 0);
+    wait_until(&mut harness, "the viewer from a double click", |app| {
+        app.edits.len() == 2 && app.edits[1].state == EditState::Unchanged
+    });
+    assert_eq!(harness.state().edits[1].purpose, Purpose::View);
+    let viewed = harness.state().edits[1].id;
+    harness
+        .state_mut()
+        .edits_action(EditsAction::Forget(viewed));
+
+    // The pane no longer shows the site: the file cannot go back, and that is said.
+    harness.state_mut().disconnect(PaneId::Right);
+    wait_until(&mut harness, "the pane closed", |app| {
+        app.right.security == Security::Offline
+    });
+    harness.state_mut().edits_action(EditsAction::Upload(id));
+    assert!(
+        matches!(state_of(harness.state(), id), Some(EditState::Failed(reason)) if reason.contains("no longer shows 127.0.0.1"))
+    );
+
+    // Forgotten: no longer listed, its window closed, its copy removed.
+    let copy = harness.state().edits[0].local.clone();
+    assert!(copy.is_file());
+    harness.state_mut().edits_action(EditsAction::Forget(id));
+    assert!(harness.state().edits.is_empty() && harness.state().texts.is_empty());
+    assert!(!copy.exists());
+
+    // A file of this computer is edited where it is: nothing to fetch or send.
+    harness
+        .state_mut()
+        .open_file(PaneId::Left, b"mine.txt", Purpose::Edit);
+    harness.run();
+    assert_eq!(harness.state().texts.len(), 1);
+    assert_eq!(harness.state().texts[0].path, local.path().join("mine.txt"));
+    assert!(harness.state().edits.is_empty());
+    save(&mut harness, "mine, changed\n");
+    assert_eq!(
+        std::fs::read_to_string(local.path().join("mine.txt")).unwrap(),
+        "mine, changed\n"
+    );
+    harness.state_mut().texts.clear();
+
+    // The folder of the copies does not outlive the run.
+    assert!(copies.is_dir());
+    drop(harness);
+    assert!(!copies.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_preferences_opens_the_file_and_one_that_is_missing_is_said() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use lightfxp_gui::edits::Purpose;
+
+    let local = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("my notes.txt"), "mine\n").unwrap();
+    let seen = tools.path().join("seen.txt");
+    let program = tools.path().join("editor.sh");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", seen.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = harness_for(app);
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    wait_until(&mut harness, "the local pane", |app| {
+        app.left.rows.len() == 1
+    });
+
+    harness.state_mut().profile.settings.view_edit.editor =
+        format!("{} --line 1", program.display());
+    harness
+        .state_mut()
+        .open_file(PaneId::Left, b"my notes.txt", Purpose::Edit);
+    let started = Instant::now();
+    let told = loop {
+        match std::fs::read_to_string(&seen) {
+            Ok(text) if text.lines().count() == 3 => break text,
+            _ => {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "the program ran"
+                );
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+    };
+    let file = local.path().join("my notes.txt").display().to_string();
+    assert_eq!(
+        told.lines().collect::<Vec<_>>(),
+        ["--line", "1", file.as_str()]
+    );
+    assert!(harness.state().texts.is_empty(), "not the built-in window");
+
+    // A viewer that is not there: said at the bottom of the window.
+    harness.state_mut().profile.settings.view_edit.viewer =
+        tools.path().join("missing").display().to_string();
+    harness
+        .state_mut()
+        .open_file(PaneId::Left, b"my notes.txt", Purpose::View);
+    harness.run();
+    assert!(
+        harness
+            .query_by_label_contains("Could not be opened")
+            .is_some()
+    );
+}

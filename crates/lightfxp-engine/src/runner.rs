@@ -374,7 +374,8 @@ fn run_after(source: &Location, target: &Location, shared: &Shared, report: &Rep
 /// Splits the arguments of the program to run: at spaces, except within
 /// double quotes. `%f` becomes the file afterwards, so that a name with
 /// spaces in it stays one argument.
-fn arguments(text: &str, file: &str) -> Vec<String> {
+#[must_use]
+pub fn arguments(text: &str, file: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut current = String::new();
     let (mut quoted, mut started) = (false, false);

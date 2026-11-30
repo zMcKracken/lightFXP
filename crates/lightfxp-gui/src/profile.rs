@@ -52,6 +52,23 @@ pub struct Remembered {
     /// The folder of this computer shown last: FlashFXP "Use last working
     /// folder".
     pub local_folder: String,
+    /// FlashFXP "Remember edit history": the files of sites edited
+    /// lately, newest first, as the site's name and the file's path.
+    pub edit_history: Vec<(String, String)>,
+}
+
+impl Remembered {
+    /// How many edited files are remembered.
+    pub const HISTORY: usize = 30;
+
+    /// Puts a file at the top of the edit history, once.
+    pub fn edited(&mut self, site: &str, path: &str) {
+        self.edit_history
+            .retain(|(known_site, known_path)| known_site != site || known_path != path);
+        self.edit_history
+            .insert(0, (site.to_owned(), path.to_owned()));
+        self.edit_history.truncate(Self::HISTORY);
+    }
 }
 
 const REMEMBERED_FILE: &str = "remembered.toml";

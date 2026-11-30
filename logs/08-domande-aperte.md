@@ -57,7 +57,7 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **93 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **86 su 267 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
@@ -67,7 +67,7 @@ Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salva
 | `Confirmations` | 1 di 8 | `delete_saved_queue` |
 | `Updates` | 7 di 7 | `check_automatically`, `check_every_days`, `channel`, `web_proxy`, `web_proxy_address`, `web_proxy_port`, `web_proxy_user` |
 | `Sounds` | 10 di 14 | `connection_lost`, `queue_complete`, `file_exists`, `keep_alive_sent`, `transfer_error`, `schedule_start`, `schedule_end`, `search_completed`, `space_calculated`, `edit_uploaded` |
-| `ViewEdit` | 8 di 8 | `viewer`, `editor`, `on_save`, `show_active_edits`, `remember_history`, `history_includes_uploads`, `backup_before_upload`, `temporary_folder` |
+| `ViewEdit` | 1 di 8 | `history_includes_uploads` |
 | `Connection` | 2 di 8 | `quality_of_service`, `nat_workaround` |
 | `Transfer` | 6 di 25 | `confirm_completion_action`, `close_unused_connections`, `disk_buffer_kilobytes`, `measure_local_folders`, `caption_transfer`, `caption_site_to_site` |
 | `Interface` | 10 di 18 | `panes`, `queue_and_status`, `folder_tree`, `queue_position`, `graph_position`, `list_style`, `break_menu_at`, `show_left_tree`, `show_right_tree`, `show_graph` |

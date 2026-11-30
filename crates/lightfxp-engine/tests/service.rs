@@ -1713,3 +1713,143 @@ async fn a_scheduled_run_whose_time_is_up_is_stopped_and_ends_as_it_was_to_end()
     let arrived = std::fs::metadata(remote.path().join("slow.bin")).map_or(0, |file| file.len());
     assert!(arrived < 600_000, "{arrived} bytes arrived");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_file_is_fetched_and_put_back_at_once_outside_the_queue() {
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("docs")).unwrap();
+    std::fs::write(remote.path().join("docs/notes.txt"), b"first draft\r\n").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), local.path(), spec(address)).await;
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    let fetched = async |engine: &mut Engine| {
+        wait_for(engine, |event| match event {
+            Event::Fetched { outcome, .. } => Some(outcome.clone()),
+            _ => None,
+        })
+        .await
+    };
+    let put_back = async |engine: &mut Engine| {
+        wait_for(engine, |event| match event {
+            Event::PutBack { outcome, .. } => Some(outcome.clone()),
+            Event::QueueAdded { .. } => panic!("it went through the queue"),
+            _ => None,
+        })
+        .await
+    };
+
+    // Fetched as it is, byte for byte, into a folder made on the way.
+    let copy = work.path().join("edits/1/notes.txt");
+    send(
+        &engine,
+        Request::Fetch {
+            pane: PaneId::Right,
+            path: b"/docs/notes.txt".to_vec(),
+            to: copy.clone(),
+        },
+    );
+    assert_eq!(fetched(&mut engine).await, Ok(()));
+    assert_eq!(std::fs::read(&copy).unwrap(), b"first draft\r\n");
+
+    // A file that is not there: said, and nothing is left behind to open.
+    let missing = work.path().join("missing.txt");
+    send(
+        &engine,
+        Request::Fetch {
+            pane: PaneId::Right,
+            path: b"/docs/none.txt".to_vec(),
+            to: missing.clone(),
+        },
+    );
+    assert!(fetched(&mut engine).await.is_err());
+    assert!(!missing.exists());
+    // A pane that shows this computer has nothing to fetch from.
+    send(
+        &engine,
+        Request::Fetch {
+            pane: PaneId::Left,
+            path: b"/docs/notes.txt".to_vec(),
+            to: missing.clone(),
+        },
+    );
+    let refused = fetched(&mut engine).await.unwrap_err();
+    assert!(refused.contains("not connected to a site"), "{refused}");
+
+    // Changed here and put back in its place.
+    std::fs::write(&copy, b"second draft\n").unwrap();
+    send(
+        &engine,
+        Request::PutBack {
+            pane: PaneId::Right,
+            from: copy.clone(),
+            path: b"/docs/notes.txt".to_vec(),
+            keep_as: None,
+        },
+    );
+    assert_eq!(put_back(&mut engine).await, Ok(()));
+    assert_eq!(
+        std::fs::read(remote.path().join("docs/notes.txt")).unwrap(),
+        b"second draft\n"
+    );
+
+    // Put back with what was there kept under another name; and the pane
+    // that shows the folder shows both at once.
+    go(&engine, PaneId::Right, "/docs");
+    listing(&mut engine, PaneId::Right).await;
+    std::fs::write(&copy, b"third draft\n").unwrap();
+    send(
+        &engine,
+        Request::PutBack {
+            pane: PaneId::Right,
+            from: copy.clone(),
+            path: b"/docs/notes.txt".to_vec(),
+            keep_as: Some(b"/docs/notes.txt.bak".to_vec()),
+        },
+    );
+    assert_eq!(put_back(&mut engine).await, Ok(()));
+    assert_eq!(
+        listing(&mut engine, PaneId::Right).await,
+        ["notes.txt", "notes.txt.bak"]
+    );
+    assert_eq!(
+        std::fs::read(remote.path().join("docs/notes.txt.bak")).unwrap(),
+        b"second draft\n"
+    );
+    assert_eq!(
+        std::fs::read(remote.path().join("docs/notes.txt")).unwrap(),
+        b"third draft\n"
+    );
+
+    // A new file, with nothing there to keep: put all the same.
+    send(
+        &engine,
+        Request::PutBack {
+            pane: PaneId::Right,
+            from: copy.clone(),
+            path: b"/docs/new.txt".to_vec(),
+            keep_as: Some(b"/docs/new.txt.bak".to_vec()),
+        },
+    );
+    assert_eq!(put_back(&mut engine).await, Ok(()));
+    assert!(remote.path().join("docs/new.txt").exists());
+    assert!(!remote.path().join("docs/new.txt.bak").exists());
+
+    // The file to send is gone: said, the site untouched.
+    send(
+        &engine,
+        Request::PutBack {
+            pane: PaneId::Right,
+            from: work.path().join("gone.txt"),
+            path: b"/docs/notes.txt".to_vec(),
+            keep_as: Some(b"/docs/should-not-appear".to_vec()),
+        },
+    );
+    assert!(put_back(&mut engine).await.is_err());
+    assert!(!remote.path().join("docs/should-not-appear").exists());
+    assert_eq!(
+        std::fs::read(remote.path().join("docs/notes.txt")).unwrap(),
+        b"third draft\n"
+    );
+}

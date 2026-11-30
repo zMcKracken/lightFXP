@@ -255,3 +255,31 @@ schedule-in-force-stop = e viene fermata il { $date } alle { $time } se non ha f
 schedule-none = Nessuna pianificazione: la coda parte quando la avvii.
 schedule-bad-moment = Le date si scrivono come AAAA-MM-GG e gli orari come HH:MM.
 schedule-stop-before-start = La coda non può essere fermata prima di essere avviata.
+
+## View and edit
+
+action-view = Visualizza
+action-edit = Modifica
+menu-tools-edits = File in modifica…
+edits-title = File in modifica
+edits-none = Nessun file di un sito è aperto per essere visualizzato o modificato.
+edits-state-fetching = In arrivo
+edits-state-unchanged = Aperto
+edits-state-changed = Modificato qui
+edits-state-uploading = In caricamento
+edits-state-uploaded = Caricato
+edits-state-failed = Non riuscito
+edits-upload = Carica
+edits-open = Apri
+edits-forget = Dimentica
+edits-history = Modificati in precedenza
+edits-clear-history = Svuota
+edits-changed-title = File modificato
+edits-changed-question = { $name } è stato salvato. Caricarlo su { $site }?
+edits-not-now = Non ora
+edits-site-gone = Il pannello non mostra più { $site }: ricollegalo per caricare.
+edits-open-failed = Impossibile aprire: { $reason }
+text-read-only = Sola lettura
+text-not-text = Non è testo: mostrato come si può, e non modificabile qui.
+text-too-large = Troppo grande per essere mostrato qui.
+text-unreadable = Il file non si è potuto leggere.

@@ -257,3 +257,31 @@ schedule-in-force-stop = и будет остановлена { $date } в { $ti
 schedule-none = Расписания нет: очередь запускается, когда вы её запускаете.
 schedule-bad-moment = Даты записываются как ГГГГ-ММ-ДД, а время как ЧЧ:ММ.
 schedule-stop-before-start = Очередь нельзя остановить раньше, чем она запущена.
+
+## View and edit
+
+action-view = Просмотр
+action-edit = Изменить
+menu-tools-edits = Редактируемые файлы…
+edits-title = Редактируемые файлы
+edits-none = Ни один файл сайта не открыт для просмотра или изменения.
+edits-state-fetching = Получение
+edits-state-unchanged = Открыт
+edits-state-changed = Изменён здесь
+edits-state-uploading = Отправка
+edits-state-uploaded = Отправлен
+edits-state-failed = Ошибка
+edits-upload = Отправить
+edits-open = Открыть
+edits-forget = Забыть
+edits-history = Редактировались ранее
+edits-clear-history = Очистить
+edits-changed-title = Файл изменён
+edits-changed-question = Файл { $name } сохранён. Отправить его на { $site }?
+edits-not-now = Не сейчас
+edits-site-gone = Панель больше не показывает { $site }: подключите её снова, чтобы отправить.
+edits-open-failed = Не удалось открыть: { $reason }
+text-read-only = Только чтение
+text-not-text = Это не текст: показан как есть и здесь не редактируется.
+text-too-large = Слишком большой, чтобы показать здесь.
+text-unreadable = Не удалось прочитать файл.

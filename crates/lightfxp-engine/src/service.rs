@@ -191,6 +191,31 @@ pub enum Request {
         /// Show where it goes.
         target: bool,
     },
+    /// Fetch one file of the site a pane shows into a file of this
+    /// computer, at once and outside the queue: what viewing and editing a
+    /// file of a site begin with. Answered with [`Event::Fetched`].
+    Fetch {
+        /// The pane.
+        pane: PaneId,
+        /// The file on the site, by its full path.
+        path: Vec<u8>,
+        /// Where to put it. Folders on the way are made.
+        to: PathBuf,
+    },
+    /// Send one file of this computer to a path on the site a pane shows,
+    /// at once and outside the queue, in the place of what is there: what
+    /// an edited file goes back with. Answered with [`Event::PutBack`].
+    PutBack {
+        /// The pane.
+        pane: PaneId,
+        /// The file on this computer.
+        from: PathBuf,
+        /// Where it goes on the site, by its full path.
+        path: Vec<u8>,
+        /// FlashFXP "Create a backup copy of original file on upload":
+        /// the full path what is there now is renamed to first.
+        keep_as: Option<Vec<u8>>,
+    },
     /// FlashFXP "Queue > Schedule At..": start the queue by itself at a
     /// moment to come. Replaces a schedule made before.
     Schedule(Schedule),
@@ -415,6 +440,28 @@ pub enum Event {
         kind: LogKind,
         /// The text.
         text: String,
+    },
+    /// A [`Request::Fetch`] ended: the file is there, or why it is not.
+    Fetched {
+        /// The pane.
+        pane: PaneId,
+        /// The file on the site.
+        path: Vec<u8>,
+        /// Where it was to be put.
+        to: PathBuf,
+        /// Whether it is there.
+        outcome: Result<(), String>,
+    },
+    /// A [`Request::PutBack`] ended: the file is on the site, or why not.
+    PutBack {
+        /// The pane.
+        pane: PaneId,
+        /// The file on the site.
+        path: Vec<u8>,
+        /// The file of this computer that was sent.
+        from: PathBuf,
+        /// Whether it arrived.
+        outcome: Result<(), String>,
     },
     /// The schedule in force changed: the one given, or none any more
     /// (taken back, or its moment came).
@@ -962,6 +1009,24 @@ impl Service {
             {
                 self.fail(Some(pane), "This connection is busy with a transfer.");
             }
+            Request::Fetch { pane, path, to } if self.lent(pane) => {
+                self.events.send(Event::Fetched {
+                    pane,
+                    path,
+                    to,
+                    outcome: Err("This connection is busy with a transfer.".to_owned()),
+                });
+            }
+            Request::PutBack {
+                pane, path, from, ..
+            } if self.lent(pane) => {
+                self.events.send(Event::PutBack {
+                    pane,
+                    path,
+                    from,
+                    outcome: Err("This connection is busy with a transfer.".to_owned()),
+                });
+            }
             Request::Search { pane, .. } if self.lent(pane) => {
                 self.fail(Some(pane), "This connection is busy with a transfer.");
                 self.events.send(Event::SearchEnded {
@@ -1054,6 +1119,43 @@ impl Service {
             }
             Request::Reveal { id, source, target } => {
                 self.reveal(id, source, target, requests).await;
+            }
+            Request::Fetch { pane, path, to } => {
+                let outcome = self.fetch(pane, &path, &to, requests).await;
+                if let Err(message) = &outcome {
+                    self.events.log(Some(pane), LogKind::Error, message.clone());
+                }
+                self.events.send(Event::Fetched {
+                    pane,
+                    path,
+                    to,
+                    outcome,
+                });
+            }
+            Request::PutBack {
+                pane,
+                from,
+                path,
+                keep_as,
+            } => {
+                let outcome = self
+                    .put_back(pane, &from, &path, keep_as.as_deref(), requests)
+                    .await;
+                if let Err(message) = &outcome {
+                    self.events.log(Some(pane), LogKind::Error, message.clone());
+                }
+                // The pane that shows the folder shows the file as it is now.
+                let shows_it = matches!(&self.slot(pane).view, View::Remote { path: shown, .. }
+                    if shown.as_slice() == runner::parent_of(&Name(path.clone())).as_bytes());
+                self.events.send(Event::PutBack {
+                    pane,
+                    path,
+                    from,
+                    outcome,
+                });
+                if shows_it {
+                    self.refresh(pane, requests).await;
+                }
             }
             Request::Schedule(schedule) => {
                 if schedule.stop_by.is_some_and(|end| end <= schedule.start) {
@@ -1704,6 +1806,82 @@ impl Service {
     }
 
     // ---- Browsing ----------------------------------------------------------
+
+    /// The connection of a pane that shows a site, made again if it was
+    /// lost; or why there is none.
+    async fn link_of(
+        &mut self,
+        pane: PaneId,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> Result<&mut Link, String> {
+        if !self.shows_site(pane) {
+            return Err("This pane is not connected to a site.".to_owned());
+        }
+        if !self.ensure_link(pane, requests).await {
+            return Err("The site could not be reached.".to_owned());
+        }
+        let slot = self.slot(pane);
+        slot.used = Some(Instant::now());
+        slot.idle_since = None;
+        slot.link
+            .as_mut()
+            .ok_or_else(|| "The site could not be reached.".to_owned())
+    }
+
+    /// Fetches one file of a pane's site into a file of this computer, as
+    /// it is, byte for byte.
+    async fn fetch(
+        &mut self,
+        pane: PaneId,
+        path: &[u8],
+        to: &Path,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt as _;
+        let link = self.link_of(pane, requests).await?;
+        let local = |error: std::io::Error| format!("{}: {error}", to.display());
+        if let Some(folder) = to.parent() {
+            tokio::fs::create_dir_all(folder).await.map_err(local)?;
+        }
+        let mut file = tokio::fs::File::create(to).await.map_err(local)?;
+        let fetched = link.download(path, 0, &mut file, false).await;
+        if let Err(error) = fetched {
+            drop(file);
+            // Half a file is worse than none: nobody should open it.
+            let _ = tokio::fs::remove_file(to).await;
+            return Err(error.to_string());
+        }
+        file.flush().await.map_err(local)
+    }
+
+    /// Sends one file of this computer to a pane's site, in the place of
+    /// what is there, which is first set aside if asked.
+    async fn put_back(
+        &mut self,
+        pane: PaneId,
+        from: &Path,
+        path: &[u8],
+        keep_as: Option<&[u8]>,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> Result<(), String> {
+        let link = self.link_of(pane, requests).await?;
+        let mut file = tokio::fs::File::open(from)
+            .await
+            .map_err(|error| format!("{}: {error}", from.display()))?;
+        if let Some(aside) = keep_as {
+            // Nothing there to keep is not a reason to stop.
+            if let Err(error) = link.rename(path, aside).await
+                && !error.is_refusal()
+            {
+                return Err(error.to_string());
+            }
+        }
+        link.upload(path, 0, &mut file, false)
+            .await
+            .map_err(|error| error.to_string())?;
+        link.arrived(path);
+        Ok(())
+    }
 
     /// FlashFXP "Tools > Server File Search": goes through the folders of
     /// the pane's site, breadth first, and reports what matches as each

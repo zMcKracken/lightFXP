@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod demo;
+pub mod edits;
 pub mod format;
 pub mod i18n;
 pub mod live;

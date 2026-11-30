@@ -255,3 +255,31 @@ schedule-in-force-stop = y se detiene el { $date } a las { $time } si no ha term
 schedule-none = Sin programación: la cola se inicia cuando la inicias.
 schedule-bad-moment = Las fechas se escriben como AAAA-MM-DD y las horas como HH:MM.
 schedule-stop-before-start = La cola no puede detenerse antes de iniciarse.
+
+## View and edit
+
+action-view = Ver
+action-edit = Editar
+menu-tools-edits = Archivos en edición…
+edits-title = Archivos en edición
+edits-none = Ningún archivo de un sitio está abierto para verlo o editarlo.
+edits-state-fetching = Obteniendo
+edits-state-unchanged = Abierto
+edits-state-changed = Modificado aquí
+edits-state-uploading = Subiendo
+edits-state-uploaded = Subido
+edits-state-failed = Fallido
+edits-upload = Subir
+edits-open = Abrir
+edits-forget = Olvidar
+edits-history = Editados antes
+edits-clear-history = Vaciar
+edits-changed-title = Archivo modificado
+edits-changed-question = { $name } se ha guardado. ¿Subirlo a { $site }?
+edits-not-now = Ahora no
+edits-site-gone = El panel ya no muestra { $site }: vuelve a conectarlo para subir.
+edits-open-failed = No se pudo abrir: { $reason }
+text-read-only = Solo lectura
+text-not-text = No es texto: se muestra como se puede y no es editable aquí.
+text-too-large = Demasiado grande para mostrarlo aquí.
+text-unreadable = No se pudo leer el archivo.

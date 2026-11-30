@@ -13,6 +13,7 @@ use lightfxp_engine::service::{
 use lightfxp_engine::{Answer, ConnectionSpec, Credentials, LegacyTls, SpecError};
 use lightfxp_net::Fingerprint;
 
+use crate::edits::{self, Edit, EditState, Opener, Purpose};
 use crate::i18n::{I18n, Language};
 use crate::live::{self, Live};
 use crate::logfile::{Activity, Fate, SessionLog};
@@ -22,6 +23,7 @@ use crate::model::{
 };
 use crate::profile::{Profile, VaultState};
 use crate::theme::{self, Palette, Theme};
+use crate::ui::edits::{EditsAction, TextAction, TextWindow};
 use crate::ui::file_pane::{Look, Marks, PaneAction, SiteChoice};
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
@@ -166,6 +168,20 @@ pub enum FilePrompt {
     },
 }
 
+/// The folder the copies of files fetched to be viewed or edited are kept
+/// in. They do not outlive the run: the folder goes when this does, with
+/// all that is in it.
+#[derive(Debug, Default)]
+struct WorkFolder(Option<std::path::PathBuf>);
+
+impl Drop for WorkFolder {
+    fn drop(&mut self) {
+        if let Some(folder) = &self.0 {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
 /// Something about the queue that is being asked first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueuePrompt {
@@ -250,6 +266,18 @@ pub struct App {
     encryption: Option<EncryptionPrompt>,
     /// FlashFXP "Tools > Server File Search", when its window is open.
     pub search: Option<SearchWindow>,
+    /// The files of sites fetched to be viewed or edited.
+    pub edits: Vec<Edit>,
+    next_edit: u64,
+    work_folder: WorkFolder,
+    /// Whether the window that lists them is open.
+    pub edits_open: bool,
+    /// The edited file whose saved copy is being asked about.
+    edit_question: Option<u64>,
+    /// When the copies being edited were last looked at for changes.
+    edits_looked_at: Option<std::time::Instant>,
+    /// The built-in viewer and editor windows.
+    pub texts: Vec<TextWindow>,
     /// FlashFXP "Queue > Schedule At..", when its window is open.
     pub schedule_window: Option<ScheduleWindow>,
     /// The schedule the engine is waiting on, if any.
@@ -328,6 +356,13 @@ impl App {
             host_key: None,
             encryption: None,
             search: None,
+            edits: Vec::new(),
+            next_edit: 1,
+            work_folder: WorkFolder::default(),
+            edits_open: false,
+            edit_question: None,
+            edits_looked_at: None,
+            texts: Vec::new(),
             schedule_window: None,
             scheduled: None,
             queue_selected: BTreeSet::new(),
@@ -817,6 +852,15 @@ impl App {
                     fingerprint,
                     reason,
                 });
+            }
+            Event::Fetched { to, outcome, .. } => self.fetched(&to, outcome),
+            Event::PutBack { from, outcome, .. } => {
+                if let Some(edit) = self.edits.iter_mut().find(|edit| edit.local == from) {
+                    edit.state = match outcome {
+                        Ok(()) => EditState::Uploaded,
+                        Err(reason) => EditState::Failed(reason),
+                    };
+                }
             }
             Event::Scheduled(schedule) => self.scheduled = schedule,
             // Said in the log by the engine; the sounds for these come later.
@@ -2645,6 +2689,8 @@ impl App {
             || self.encryption.is_some()
             || self.file_prompt.is_some()
             || self.queue_prompt.is_some()
+            || self.edit_question.is_some()
+            || !self.texts.is_empty()
             || self.command_prompt.is_some()
             || self.vault_prompt.is_some()
             || self.password_prompt.is_some()
@@ -2695,8 +2741,330 @@ impl App {
                 from: pane,
                 names: vec![name],
             }),
-            // Viewing, editing and opening come with their tools.
-            _ => {}
+            FileAction::View => self.open_file(pane, &name, Purpose::View),
+            FileAction::Edit => self.open_file(pane, &name, Purpose::Edit),
+            // Opened with its program: a file of this computer only.
+            FileAction::Execute => {
+                let view = self.pane_mut(pane);
+                if view.security == Security::Local {
+                    let path = std::path::Path::new(&view.path)
+                        .join(String::from_utf8_lossy(&name).as_ref());
+                    if let Err(reason) = Opener::System.launch(&path) {
+                        self.notice = Some(
+                            self.i18n
+                                .t_with("edits-open-failed", &[("reason", reason.into())]),
+                        );
+                    }
+                }
+            }
+            FileAction::Nothing => {}
+        }
+    }
+
+    /// FlashFXP "View" and "Edit": opens a file with the viewer or the
+    /// editor of the preferences. A file of this computer is opened where
+    /// it is; a file of a site is fetched first, and when edited watched
+    /// so that what is saved can go back.
+    pub fn open_file(&mut self, pane: PaneId, name: &[u8], purpose: Purpose) {
+        let view = self.pane_mut(pane);
+        match view.security {
+            Security::Offline => {}
+            Security::Local => {
+                let path =
+                    std::path::Path::new(&view.path).join(String::from_utf8_lossy(name).as_ref());
+                self.open_with(purpose, &path, None);
+            }
+            Security::Plain | Security::Encrypted(_) => {
+                let mut remote = view.path.clone().into_bytes();
+                if !remote.ends_with(b"/") {
+                    remote.push(b'/');
+                }
+                remote.extend_from_slice(name);
+                let site = view.title.clone();
+                let id = self.next_edit;
+                self.next_edit += 1;
+                let work = edits::work_folder(&self.profile.settings.view_edit.temporary_folder);
+                let local = edits::local_copy(&work, id, &remote);
+                self.work_folder.0 = Some(work);
+                self.edits.push(Edit {
+                    id,
+                    pane,
+                    site,
+                    remote: remote.clone(),
+                    local: local.clone(),
+                    purpose,
+                    state: EditState::Fetching,
+                    seen: None,
+                    backed_up: false,
+                });
+                self.send(Request::Fetch {
+                    pane,
+                    path: remote,
+                    to: local,
+                });
+            }
+        }
+    }
+
+    /// Opens the one file selected in a pane, to view or to edit. A folder
+    /// is neither.
+    pub fn open_selected(&mut self, pane: PaneId, purpose: Purpose) {
+        let view = self.pane_mut(pane);
+        let mut selected = view.selected.iter().copied();
+        let (Some(index), None) = (selected.next(), selected.next()) else {
+            return;
+        };
+        if let Some(row) = view
+            .rows
+            .get(index)
+            .filter(|row| row.kind != FileKind::Folder)
+        {
+            let name = row.raw_name.clone();
+            self.open_file(pane, &name, purpose);
+        }
+    }
+
+    /// Opens a file of this computer with what the preferences name for
+    /// viewing or for editing: the built-in window, or a program. `edit`
+    /// is the fetched file this is about, if it is one.
+    fn open_with(&mut self, purpose: Purpose, path: &std::path::Path, edit: Option<u64>) {
+        let settings = &self.profile.settings.view_edit;
+        let opener = Opener::of(match purpose {
+            Purpose::View => &settings.viewer,
+            Purpose::Edit => &settings.editor,
+        });
+        if opener == Opener::Internal {
+            self.texts.retain(|window| window.path != path);
+            self.texts
+                .push(TextWindow::open(path.to_owned(), purpose == Purpose::Edit));
+            return;
+        }
+        if let Err(reason) = opener.launch(path) {
+            let message = self
+                .i18n
+                .t_with("edits-open-failed", &[("reason", reason.into())]);
+            if let Some(edit) = self.edits.iter_mut().find(|known| Some(known.id) == edit) {
+                edit.state = EditState::Failed(message.clone());
+            }
+            self.notice = Some(message);
+        }
+    }
+
+    /// A file of a site has arrived to be viewed or edited, or has not.
+    fn fetched(&mut self, to: &std::path::Path, outcome: Result<(), String>) {
+        let Some(edit) = self.edits.iter_mut().find(|edit| edit.local == to) else {
+            return;
+        };
+        let (id, purpose) = (edit.id, edit.purpose);
+        match outcome {
+            Ok(()) => {
+                edit.seen = edits::changed_at(to);
+                edit.state = EditState::Unchanged;
+                if purpose == Purpose::Edit {
+                    let settings = &self.profile.settings.view_edit;
+                    // FlashFXP "Show the active edits window when editing a file".
+                    self.edits_open |= settings.show_active_edits;
+                    // FlashFXP "Remember edit history".
+                    if settings.remember_history {
+                        let (site, path) = (
+                            edit.site.clone(),
+                            String::from_utf8_lossy(&edit.remote).into_owned(),
+                        );
+                        self.profile.remembered.edited(&site, &path);
+                        self.profile.save_remembered();
+                    }
+                }
+                self.open_with(purpose, to, Some(id));
+            }
+            Err(reason) => {
+                edit.state = EditState::Failed(reason.clone());
+                self.notice = Some(reason);
+            }
+        }
+    }
+
+    /// Sends an edited file back to its site, in the place of what is
+    /// there. The pane it came from has to show that site still.
+    pub fn upload_edit(&mut self, id: u64) {
+        let backup = self.profile.settings.view_edit.backup_before_upload;
+        let Some(position) = self.edits.iter().position(|edit| edit.id == id) else {
+            return;
+        };
+        let Some((pane, site)) = self
+            .edits
+            .get(position)
+            .map(|edit| (edit.pane, edit.site.clone()))
+        else {
+            return;
+        };
+        let view = self.pane_mut(pane);
+        let there =
+            matches!(view.security, Security::Plain | Security::Encrypted(_)) && view.title == site;
+        let gone = self
+            .i18n
+            .t_with("edits-site-gone", &[("site", site.into())]);
+        let Some(edit) = self.edits.get_mut(position) else {
+            return;
+        };
+        if edit.purpose != Purpose::Edit || edit.state == EditState::Uploading {
+            return;
+        }
+        if !there {
+            edit.state = EditState::Failed(gone);
+            return;
+        }
+        // FlashFXP "Create a backup copy of original file on upload": what
+        // is on the site is set aside once, before the first upload.
+        let keep_as = (backup && !edit.backed_up).then(|| {
+            let stamp = jiff::ZonedDateTime::now()
+                .strftime("%Y%m%d-%H%M%S")
+                .to_string();
+            edits::backup_path(&edit.remote, &stamp)
+        });
+        edit.backed_up |= keep_as.is_some();
+        edit.seen = edits::changed_at(&edit.local);
+        edit.state = EditState::Uploading;
+        let request = Request::PutBack {
+            pane,
+            from: edit.local.clone(),
+            path: edit.remote.clone(),
+            keep_as,
+        };
+        self.send(request);
+    }
+
+    /// Stops watching a fetched file and removes its copy from this computer.
+    pub fn forget_edit(&mut self, id: u64) {
+        let Some(position) = self.edits.iter().position(|edit| edit.id == id) else {
+            return;
+        };
+        let edit = self.edits.remove(position);
+        self.texts.retain(|window| window.path != edit.local);
+        if self.edit_question == Some(id) {
+            self.edit_question = None;
+        }
+        // The copy is in a folder of its own, which goes with it.
+        if let Some(folder) = edit.local.parent() {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    /// Looks, twice a second at most, whether a file being edited was
+    /// saved, and does what FlashFXP's "Default action on save" says:
+    /// sends it, asks, or only marks it as changed.
+    fn watch_edits(&mut self, ctx: &egui::Context) {
+        use lightfxp_config::choices::EditOnSave;
+        if !self.edits.iter().any(|edit| edit.purpose == Purpose::Edit) {
+            return;
+        }
+        // Saved from another program: nothing here would draw a new frame.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let now = std::time::Instant::now();
+        if self
+            .edits_looked_at
+            .is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(500))
+        {
+            return;
+        }
+        self.edits_looked_at = Some(now);
+        let on_save = self.profile.settings.view_edit.on_save;
+        let mut saved = Vec::new();
+        for edit in &mut self.edits {
+            let watched = edit.purpose == Purpose::Edit
+                && !matches!(edit.state, EditState::Fetching | EditState::Uploading);
+            if watched && edit.saved_since() {
+                edit.seen = edits::changed_at(&edit.local);
+                edit.state = EditState::Changed;
+                saved.push(edit.id);
+            }
+        }
+        for id in saved {
+            match on_save {
+                EditOnSave::Upload => self.upload_edit(id),
+                EditOnSave::Prompt => {
+                    self.edit_question.get_or_insert(id);
+                }
+                EditOnSave::Nothing => {}
+            }
+        }
+    }
+
+    /// The edited file being asked about, if any.
+    #[must_use]
+    pub const fn edit_question(&self) -> Option<u64> {
+        self.edit_question
+    }
+
+    /// Answers the question about an edited file that was saved.
+    pub fn answer_edit_question(&mut self, upload: bool) {
+        if let Some(id) = self.edit_question.take()
+            && upload
+        {
+            self.upload_edit(id);
+        }
+    }
+
+    /// Does what was asked for in the window of the files being edited.
+    pub fn edits_action(&mut self, action: EditsAction) {
+        match action {
+            EditsAction::Upload(id) => self.upload_edit(id),
+            EditsAction::Open(id) => {
+                if let Some(edit) = self.edits.iter().find(|edit| edit.id == id) {
+                    let (purpose, local) = (edit.purpose, edit.local.clone());
+                    self.open_with(purpose, &local, Some(id));
+                }
+            }
+            EditsAction::Forget(id) => self.forget_edit(id),
+            EditsAction::ClearHistory => {
+                self.profile.remembered.edit_history.clear();
+                self.profile.save_remembered();
+            }
+            EditsAction::Close => self.edits_open = false,
+        }
+    }
+
+    /// The windows of the tools: search, schedule, view and edit.
+    fn tool_windows(&mut self, ctx: &egui::Context) {
+        self.search_window(ctx);
+        self.schedule_window(ctx);
+        self.edit_windows(ctx);
+    }
+
+    fn edit_windows(&mut self, ctx: &egui::Context) {
+        self.watch_edits(ctx);
+        if self.edits_open {
+            let history: &[(String, String)] = if self.profile.settings.view_edit.remember_history {
+                &self.profile.remembered.edit_history
+            } else {
+                &[]
+            };
+            let actions = crate::ui::edits::active(ctx, &self.edits, history, &self.i18n);
+            for action in actions {
+                self.edits_action(action);
+            }
+        }
+        let asked = self
+            .edit_question
+            .and_then(|id| self.edits.iter().find(|edit| edit.id == id));
+        match asked {
+            Some(edit) => {
+                if let Some(upload) = crate::ui::edits::changed_question(ctx, edit, &self.i18n) {
+                    self.answer_edit_question(upload);
+                }
+            }
+            None => self.edit_question = None,
+        }
+        let mut closed = Vec::new();
+        for (index, window) in self.texts.iter_mut().enumerate() {
+            for action in crate::ui::edits::text_window(ctx, window, index, &self.i18n) {
+                match action {
+                    TextAction::Save => window.save(),
+                    TextAction::Close => closed.push(index),
+                }
+            }
+        }
+        for index in closed.into_iter().rev() {
+            self.texts.remove(index);
         }
     }
 
@@ -2738,6 +3106,8 @@ impl App {
                 PaneAction::Delete => self.ask_delete(pane),
                 PaneAction::Rename => self.ask_rename(pane),
                 PaneAction::NewFolder => self.ask_new_folder(pane),
+                PaneAction::View => self.open_selected(pane, Purpose::View),
+                PaneAction::Edit => self.open_selected(pane, Purpose::Edit),
                 PaneAction::CopyUrl => {
                     let urls = self.selection_urls(pane);
                     if !urls.is_empty() {
@@ -2861,8 +3231,7 @@ impl App {
         }
         self.file_prompt_window(&ctx);
         self.queue_prompt_window(&ctx);
-        self.search_window(&ctx);
-        self.schedule_window(&ctx);
+        self.tool_windows(&ctx);
         self.import_window(&ctx);
         self.key_manager_window(&ctx);
         self.command_windows(&ctx);
@@ -3484,6 +3853,7 @@ impl App {
         let mut compare = false;
         let mut open_search = false;
         let mut open_schedule = false;
+        let mut open_edits = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -3533,6 +3903,7 @@ impl App {
                     t("menu-tools-sync-browsing"),
                 );
                 open_schedule |= ui.button(t("menu-tools-schedule")).clicked();
+                open_edits |= ui.button(t("menu-tools-edits")).clicked();
                 ui.separator();
                 open_preferences |= ui.button(t("menu-tools-preferences")).clicked();
             });
@@ -3592,6 +3963,9 @@ impl App {
         }
         if open_schedule {
             self.open_schedule();
+        }
+        if open_edits {
+            self.edits_open = true;
         }
         if let Some(index) = run_command {
             self.run_command(index);

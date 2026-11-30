@@ -3,6 +3,7 @@
 //! The pieces of the main window. Each draws from the view models and
 //! reports what the user did; none of them talks to the network.
 
+pub mod edits;
 pub mod file_pane;
 pub mod icons;
 pub mod log;

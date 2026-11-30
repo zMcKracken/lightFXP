@@ -255,3 +255,31 @@ schedule-in-force-stop = und wird am { $date } um { $time } angehalten, wenn sie
 schedule-none = Keine Planung: Die Warteschlange startet, wenn Sie sie starten.
 schedule-bad-moment = Datumsangaben werden als JJJJ-MM-TT und Uhrzeiten als HH:MM geschrieben.
 schedule-stop-before-start = Die Warteschlange kann nicht angehalten werden, bevor sie gestartet wurde.
+
+## View and edit
+
+action-view = Anzeigen
+action-edit = Bearbeiten
+menu-tools-edits = Dateien in Bearbeitung…
+edits-title = Dateien in Bearbeitung
+edits-none = Keine Datei eines Servers ist zum Anzeigen oder Bearbeiten geöffnet.
+edits-state-fetching = Wird geholt
+edits-state-unchanged = Geöffnet
+edits-state-changed = Hier geändert
+edits-state-uploading = Wird hochgeladen
+edits-state-uploaded = Hochgeladen
+edits-state-failed = Fehlgeschlagen
+edits-upload = Hochladen
+edits-open = Öffnen
+edits-forget = Vergessen
+edits-history = Zuvor bearbeitet
+edits-clear-history = Leeren
+edits-changed-title = Datei geändert
+edits-changed-question = { $name } wurde gespeichert. Auf { $site } hochladen?
+edits-not-now = Nicht jetzt
+edits-site-gone = Das Fenster zeigt { $site } nicht mehr: zum Hochladen erneut verbinden.
+edits-open-failed = Konnte nicht geöffnet werden: { $reason }
+text-read-only = Schreibgeschützt
+text-not-text = Kein Text: so gut wie möglich angezeigt und hier nicht bearbeitbar.
+text-too-large = Zu groß, um hier angezeigt zu werden.
+text-unreadable = Die Datei konnte nicht gelesen werden.

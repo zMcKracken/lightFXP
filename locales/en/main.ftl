@@ -256,3 +256,31 @@ schedule-in-force-stop = and is stopped on { $date } at { $time } if it has not 
 schedule-none = No schedule: the queue starts when you start it.
 schedule-bad-moment = Dates are written as YYYY-MM-DD and times as HH:MM.
 schedule-stop-before-start = The queue cannot be stopped before it is started.
+
+## View and edit
+
+action-view = View
+action-edit = Edit
+menu-tools-edits = Files Being Edited…
+edits-title = Files Being Edited
+edits-none = No file of a site is open for viewing or editing.
+edits-state-fetching = Fetching
+edits-state-unchanged = Open
+edits-state-changed = Changed here
+edits-state-uploading = Uploading
+edits-state-uploaded = Uploaded
+edits-state-failed = Failed
+edits-upload = Upload
+edits-open = Open
+edits-forget = Forget
+edits-history = Edited before
+edits-clear-history = Clear
+edits-changed-title = File Changed
+edits-changed-question = { $name } was saved. Upload it to { $site }?
+edits-not-now = Not now
+edits-site-gone = The panel no longer shows { $site }: connect it again to upload.
+edits-open-failed = Could not be opened: { $reason }
+text-read-only = Read only
+text-not-text = Not text: shown as well as it can be, and not editable here.
+text-too-large = Too large to show here.
+text-unreadable = The file could not be read.

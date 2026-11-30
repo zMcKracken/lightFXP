@@ -37,6 +37,10 @@ pub enum PaneAction {
     Rename,
     /// Asked for a new folder here.
     NewFolder,
+    /// Asked to look at the selected file.
+    View,
+    /// Asked to change the selected file.
+    Edit,
     /// Asked for the addresses of what is selected to be copied.
     CopyUrl,
     /// Asked for hidden files to be shown, or not shown any more.
@@ -337,10 +341,12 @@ fn row_menu(
     for (key, action) in [
         ("action-transfer", PaneAction::Transfer),
         ("action-queue", PaneAction::Queue),
+        ("action-view", PaneAction::View),
+        ("action-edit", PaneAction::Edit),
         ("action-delete", PaneAction::Delete),
         ("action-rename", PaneAction::Rename),
     ] {
-        if matches!(action, PaneAction::Delete) {
+        if matches!(action, PaneAction::Delete | PaneAction::View) {
             ui.separator();
         }
         if ui.button(i18n.t(key)).clicked() {

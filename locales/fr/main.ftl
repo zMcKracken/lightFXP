@@ -255,3 +255,31 @@ schedule-in-force-stop = et est arrêtée le { $date } à { $time } si elle n’
 schedule-none = Aucune planification : la file démarre quand vous la lancez.
 schedule-bad-moment = Les dates s’écrivent AAAA-MM-JJ et les heures HH:MM.
 schedule-stop-before-start = La file ne peut pas être arrêtée avant d’avoir démarré.
+
+## View and edit
+
+action-view = Afficher
+action-edit = Modifier
+menu-tools-edits = Fichiers en cours de modification…
+edits-title = Fichiers en cours de modification
+edits-none = Aucun fichier d’un site n’est ouvert pour être affiché ou modifié.
+edits-state-fetching = Récupération
+edits-state-unchanged = Ouvert
+edits-state-changed = Modifié ici
+edits-state-uploading = Envoi
+edits-state-uploaded = Envoyé
+edits-state-failed = Échec
+edits-upload = Envoyer
+edits-open = Ouvrir
+edits-forget = Oublier
+edits-history = Modifiés précédemment
+edits-clear-history = Vider
+edits-changed-title = Fichier modifié
+edits-changed-question = { $name } a été enregistré. L’envoyer sur { $site } ?
+edits-not-now = Pas maintenant
+edits-site-gone = Le panneau n’affiche plus { $site } : reconnectez-le pour envoyer.
+edits-open-failed = Ouverture impossible : { $reason }
+text-read-only = Lecture seule
+text-not-text = Ce n’est pas du texte : affiché au mieux, et non modifiable ici.
+text-too-large = Trop volumineux pour être affiché ici.
+text-unreadable = Le fichier n’a pas pu être lu.
