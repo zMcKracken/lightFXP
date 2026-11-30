@@ -312,10 +312,18 @@ pub struct App {
     pub log_view: model::LogView,
     /// The panes a connection is being made for, left then right.
     connecting: [bool; 2],
+    /// Whether [`App::background`] already ran for the frame about to be
+    /// drawn: the windowing does that before it asks for a drawing.
+    background_ran: bool,
     /// Whether the engine was given the system's bin to delete into.
     has_bin: bool,
     /// FlashFXP "Sounds": where the sound files that are due go.
     bell: crate::sounds::Bell,
+    /// FlashFXP "Minimize to system tray": what puts an icon in the
+    /// tray, where the window is, and how the icon was last shown.
+    tray: Option<Box<dyn crate::tray::Driver>>,
+    minimizer: crate::tray::Minimizer,
+    tray_shown: Option<crate::tray::Look>,
     /// FlashFXP "URL Clipboard Monitor": where the addresses copied on
     /// this computer arrive, once something feeds it.
     clipboard: Option<crate::clipboard::Watch>,
@@ -444,8 +452,12 @@ impl App {
             pane_areas: [egui::Rect::NOTHING; 2],
             log_view: model::LogView::Session,
             connecting: [false; 2],
+            background_ran: false,
             has_bin: false,
             bell: crate::sounds::Bell::default(),
+            tray: None,
+            minimizer: crate::tray::Minimizer::default(),
+            tray_shown: None,
             clipboard: None,
             // The demonstration watches nothing.
             clipboard_on: false,
@@ -1512,6 +1524,94 @@ impl App {
         }
     }
 
+    /// FlashFXP "Minimize to system tray": from here on there is a tray
+    /// to minimise to. Not called, the window is never put away: without
+    /// an icon nothing could bring it back.
+    pub fn use_tray(&mut self, driver: Box<dyn crate::tray::Driver>) {
+        self.tray = Some(driver);
+    }
+
+    /// Whether the window is put away in the tray.
+    #[must_use]
+    pub const fn in_tray(&self) -> bool {
+        self.minimizer.hidden()
+    }
+
+    /// FlashFXP "Extended taskbar tray tooltip window": what the icon in
+    /// the tray says under the pointer. The program's name; with the
+    /// option, also what is being transferred and how much waits.
+    #[must_use]
+    pub fn tray_tooltip(&self) -> String {
+        let name = self.i18n.t("app-title");
+        if !self.profile.settings.behaviour.extended_tray_tooltip {
+            return name;
+        }
+        let moving = self.queue.iter().find_map(|item| match item.state {
+            QueueState::Active {
+                bytes_per_second, ..
+            } => Some(self.i18n.t_with(
+                "status-transferring",
+                &[
+                    ("name", item.name.clone().into()),
+                    ("speed", self.display().speed(bytes_per_second).into()),
+                ],
+            )),
+            _ => None,
+        });
+        let waiting = self
+            .i18n
+            .t_with("queue-items", &[("count", self.queue.len().into())]);
+        format!(
+            "{name}\n{}\n{waiting}",
+            moving.unwrap_or_else(|| self.i18n.t("status-idle"))
+        )
+    }
+
+    /// Puts the window away in the tray or brings it back, and keeps the
+    /// icon as it should be.
+    fn follow_tray(&mut self, ctx: &egui::Context) {
+        let Some(driver) = self.tray.as_mut() else {
+            return;
+        };
+        let asked = driver.asked();
+        // Only with a tray to be seen in; one that goes away while the
+        // window is in it sends the window back.
+        let wanted = self.profile.settings.behaviour.minimize_to_tray && driver.available();
+        let minimized = driver
+            .puts_windows_away()
+            .then(|| ctx.input(|input| input.viewport().minimized))
+            .flatten();
+        match self.minimizer.step(wanted, minimized, asked) {
+            crate::tray::Move::Stay => {}
+            crate::tray::Move::Hide => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            crate::tray::Move::Restore => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        if wanted && asked == Some(crate::tray::Asked::Quit) {
+            // Through the door everyone leaves by: it may have to ask.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let look = self
+            .minimizer
+            .icon_shown(wanted, minimized)
+            .then(|| crate::tray::Look {
+                tooltip: self.tray_tooltip(),
+                show: self.i18n.t("tray-show"),
+                quit: self.i18n.t("menu-session-exit"),
+            });
+        if look != self.tray_shown {
+            if let Some(driver) = self.tray.as_mut() {
+                driver.show(look.as_ref());
+            }
+            self.tray_shown = look;
+        }
+    }
+
     /// FlashFXP "Sounds": from here on the files of the sound events that
     /// happen are handed to whoever holds what this returns, to be played.
     /// Not called, nothing makes a sound.
@@ -1748,7 +1848,6 @@ impl App {
 
     /// Asks before a pane leaves its site for an address copied.
     fn clipboard_window(&mut self, ctx: &egui::Context) {
-        self.follow_clipboard();
         let Some((pane, address)) = &self.clipboard_question else {
             return;
         };
@@ -4187,7 +4286,6 @@ impl App {
 
     /// The windows of the tools: search, space used, schedule, view and edit.
     fn tool_windows(&mut self, ctx: &egui::Context) {
-        self.follow_window(ctx);
         self.completion_window(ctx);
         self.login_message_window(ctx);
         self.queue_file_windows(ctx);
@@ -4199,7 +4297,6 @@ impl App {
     }
 
     fn edit_windows(&mut self, ctx: &egui::Context) {
-        self.watch_edits(ctx);
         if self.edits_open {
             let history: &[(String, String)] = if self.profile.settings.view_edit.remember_history {
                 &self.profile.remembered.edit_history
@@ -4503,7 +4600,9 @@ impl App {
             self.text_size_applied = text_size;
         }
         let palette = self.palette();
-        self.take_events();
+        if !std::mem::take(&mut self.background_ran) {
+            self.background(&ctx);
+        }
         // Before anything is drawn: a key taken here is not also acted
         // upon by whatever has the focus.
         self.follow_keys(&ctx);
@@ -4511,7 +4610,6 @@ impl App {
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
-        self.read_speed(&ctx);
         if self.graph_place() == Some(lightfxp_config::choices::GraphPosition::Bottom) {
             self.graph_panel(ui, "graph");
         }
@@ -4554,6 +4652,29 @@ impl App {
         self.password_window(&ctx);
         self.proxy_password_window(&ctx);
         self.ask_window(&ctx);
+        self.guard_exit(&ctx);
+    }
+
+    /// What goes on whether or not the window is being drawn: the news of
+    /// the engine, what follows from it, and what waits on a clock. A
+    /// window that cannot be seen (another workspace, minimised, in the
+    /// tray) is not drawn at all on some systems, and none of this may
+    /// wait for someone to look at it. Nothing here draws anything.
+    pub fn background(&mut self, ctx: &egui::Context) {
+        self.take_events();
+        self.follow_clipboard();
+        self.follow_tray(ctx);
+        self.follow_window(ctx);
+        self.read_speed(ctx);
+        self.watch_edits(ctx);
+        // A countdown runs out whether or not anyone watches it.
+        if let Some((_, when)) = self.completion {
+            if when <= std::time::Instant::now() {
+                self.answer_completion(true);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
         if self.quit_when_possible {
             // FlashFXP "On Transfer Complete: Quit".
             self.quit_when_possible = false;
@@ -4565,7 +4686,6 @@ impl App {
                 egui::UserAttentionType::Informational,
             ));
         }
-        self.guard_exit(&ctx);
     }
 
     /// Why closing the window now deserves a question, as FlashFXP's
@@ -5491,6 +5611,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Called before every drawing, and by itself while the window is
+    /// not being drawn.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background(ctx);
+        self.background_ran = true;
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }

@@ -46,6 +46,10 @@ unic-langid = "0.9.6"
 # Plays the sound files of the preferences (the program itself, never its
 # tests). WAV only, which is what FlashFXP's sound events are.
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "wav"] }
+# The icon in the tray, for "Minimize to system tray" (the program itself,
+# never its tests). On Linux through the desktop's own protocol over D-Bus,
+# without GTK.
+tray-icon = { version = "0.27.0", default-features = false, features = ["ksni"] }
 # The system's bin, for local deletions (the program itself, never its tests).
 trash = "5.4.0"
 
@@ -59,3 +63,8 @@ libunftp = "0.25.1"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["full"] }
 unftp-sbe-fs = "0.4.1"
+
+# Asks the desktop whether it has a tray at all, before a window is put
+# away in one. The library is already here for the screen readers.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5.19.0"

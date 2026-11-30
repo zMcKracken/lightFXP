@@ -75,6 +75,12 @@ fn main() -> eframe::Result {
                 let _ = std::thread::Builder::new()
                     .name("sounds".to_owned())
                     .spawn(move || lightfxp_gui::sounds::play(&due));
+                // "Minimize to system tray" has a tray to minimise to.
+                if let Some(tray) =
+                    lightfxp_gui::system_tray::SystemTray::new(&creation.egui_ctx, ICON)
+                {
+                    app.use_tray(Box::new(tray));
+                }
                 // What is deleted on this computer can go to its bin.
                 app.use_system_bin();
                 // And the clipboard is read, while the monitor is on.

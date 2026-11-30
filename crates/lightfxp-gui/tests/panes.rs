@@ -2400,3 +2400,245 @@ fn the_things_that_happen_make_the_sound_the_preferences_give_them() {
         assert_eq!(app.sound_of(&event), None, "{event:?}");
     }
 }
+
+/// A tray for the test: what the icon was made to look like is kept, and
+/// the test says what was asked of it.
+#[derive(Clone, Default)]
+struct FakeTray {
+    looks: std::sync::Arc<std::sync::Mutex<Vec<Option<lightfxp_gui::tray::Look>>>>,
+    asks: std::sync::Arc<std::sync::Mutex<Vec<lightfxp_gui::tray::Asked>>>,
+    /// Whether the desktop has lost its tray.
+    gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the system can put windows away and says when one is
+    /// minimised.
+    told: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl lightfxp_gui::tray::Driver for FakeTray {
+    fn puts_windows_away(&self) -> bool {
+        self.told.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn available(&mut self) -> bool {
+        !self.gone.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn show(&mut self, look: Option<&lightfxp_gui::tray::Look>) {
+        self.looks.lock().unwrap().push(look.cloned());
+    }
+    fn asked(&mut self) -> Option<lightfxp_gui::tray::Asked> {
+        let mut asks = self.asks.lock().unwrap();
+        (!asks.is_empty()).then(|| asks.remove(0))
+    }
+}
+
+#[test]
+fn the_window_goes_to_the_tray_and_comes_back_as_the_preferences_and_the_icon_say() {
+    use lightfxp_gui::tray::Asked;
+
+    let tray = FakeTray::default();
+    let mut harness = harness_for(App::demo(Language::English));
+    harness.state_mut().use_tray(Box::new(tray.clone()));
+    let commands = |harness: &Harness<'_, App>| {
+        harness
+            .output()
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    let last_look = |tray: &FakeTray| tray.looks.lock().unwrap().last().cloned().flatten();
+    let told = tray.told.clone();
+    let minimized = |harness: &mut Harness<'_, App>, state: Option<bool>| {
+        // A system that cannot say still reports "not minimised".
+        told.store(state.is_some(), std::sync::atomic::Ordering::SeqCst);
+        harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(state.unwrap_or(false));
+    };
+
+    // The preference off: no icon, whatever is asked of one.
+    harness.run_steps(3);
+    tray.asks.lock().unwrap().push(Asked::Show);
+    harness.run_steps(3);
+    assert!(tray.looks.lock().unwrap().is_empty());
+    assert!(!harness.state().in_tray());
+
+    // On, where windows cannot be put away (Wayland): the icon is there
+    // all the time, with the program's name under the pointer.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .minimize_to_tray = true;
+    minimized(&mut harness, None);
+    harness.run_steps(3);
+    let look = last_look(&tray).expect("an icon");
+    assert_eq!(look.tooltip, "LightFXP");
+    assert_eq!(look.show, "Show LightFXP");
+    assert_eq!(look.quit, "Exit");
+    assert_eq!(
+        tray.looks.lock().unwrap().len(),
+        1,
+        "shown once, not every frame"
+    );
+
+    // "Extended taskbar tray tooltip window": what is going on as well.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .extended_tray_tooltip = true;
+    harness.run_steps(3);
+    let tooltip = last_look(&tray).unwrap().tooltip;
+    assert!(tooltip.starts_with("LightFXP\n"), "{tooltip}");
+    assert!(
+        tooltip.contains("demo.project-lfxp.r03") && tooltip.contains("11.0 MB/s"),
+        "{tooltip}"
+    );
+    assert!(tooltip.contains("9 items"), "{tooltip}");
+
+    // A click on the icon brings the window to the front, and never puts
+    // it away: there it could not be.
+    tray.asks.lock().unwrap().push(Asked::Show);
+    harness.step();
+    assert!(!harness.state().in_tray());
+    let front = commands(&harness);
+    assert!(front.contains(&egui::ViewportCommand::Focus), "{front:?}");
+    assert!(
+        !front.contains(&egui::ViewportCommand::Visible(false)),
+        "{front:?}"
+    );
+
+    // Where the system can: the icon is there only while the window is
+    // away, and minimising is what puts it away.
+    minimized(&mut harness, Some(false));
+    harness.run_steps(3);
+    assert_eq!(tray.looks.lock().unwrap().last(), Some(&None), "taken away");
+    minimized(&mut harness, Some(true));
+    harness.step();
+    assert!(harness.state().in_tray());
+    assert!(commands(&harness).contains(&egui::ViewportCommand::Visible(false)));
+    assert!(last_look(&tray).is_some());
+    harness.run_steps(3);
+    assert!(harness.state().in_tray(), "it stays away");
+    // In another language the icon speaks it.
+    harness.state_mut().i18n.set_language(Language::Italian);
+    harness.run_steps(2);
+    assert_eq!(last_look(&tray).unwrap().show, "Mostra LightFXP");
+    harness.state_mut().i18n.set_language(Language::English);
+    // A click on the icon brings it back, in front.
+    tray.asks.lock().unwrap().push(Asked::Show);
+    harness.step();
+    assert!(!harness.state().in_tray());
+    let back = commands(&harness);
+    assert!(
+        back.contains(&egui::ViewportCommand::Visible(true))
+            && back.contains(&egui::ViewportCommand::Minimized(false))
+            && back.contains(&egui::ViewportCommand::Focus),
+        "{back:?}"
+    );
+    // The system still says "minimised" for a moment: not away again.
+    harness.step();
+    assert!(!harness.state().in_tray());
+    minimized(&mut harness, Some(false));
+    harness.run_steps(2);
+
+    // "Exit" in the icon's menu while the window is away: the window back
+    // first, then the way out everybody takes, which may have to ask.
+    minimized(&mut harness, Some(true));
+    harness.step();
+    assert!(harness.state().in_tray());
+    tray.asks.lock().unwrap().push(Asked::Quit);
+    harness.step();
+    assert!(!harness.state().in_tray());
+    let leaving = commands(&harness);
+    assert!(
+        leaving.contains(&egui::ViewportCommand::Visible(true))
+            && leaving.contains(&egui::ViewportCommand::Close),
+        "{leaving:?}"
+    );
+    minimized(&mut harness, Some(false));
+    harness.run_steps(2);
+
+    // The preference turned off while the window is away: back it comes,
+    // and the icon goes.
+    minimized(&mut harness, Some(true));
+    harness.step();
+    assert!(harness.state().in_tray());
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .minimize_to_tray = false;
+    harness.step();
+    assert!(!harness.state().in_tray());
+    assert!(commands(&harness).contains(&egui::ViewportCommand::Visible(true)));
+    assert_eq!(tray.looks.lock().unwrap().last(), Some(&None));
+    minimized(&mut harness, Some(false));
+    harness.run_steps(2);
+
+    // A desktop whose tray goes away while the window is in it: the
+    // window comes back, and stays while there is no tray to go to.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .minimize_to_tray = true;
+    harness.run_steps(2);
+    minimized(&mut harness, Some(true));
+    harness.step();
+    assert!(harness.state().in_tray());
+    tray.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+    harness.step();
+    assert!(!harness.state().in_tray());
+    assert!(commands(&harness).contains(&egui::ViewportCommand::Visible(true)));
+    minimized(&mut harness, Some(false));
+    harness.run_steps(2);
+    minimized(&mut harness, Some(true));
+    harness.run_steps(2);
+    assert!(!harness.state().in_tray(), "nowhere to go");
+}
+
+#[test]
+fn what_the_engine_says_is_taken_in_while_the_window_is_not_being_drawn() {
+    // On some systems a window nobody can see (another workspace, the
+    // tray) is not asked to draw itself at all. What does not need drawing
+    // goes on all the same.
+    let data = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("seen.txt"), b"seen").unwrap();
+    let mut app = app_at(data.path());
+    app.profile.settings.sounds.enabled = true;
+    app.profile.settings.sounds.error = "error.wav".to_owned();
+    let due = app.sound_events();
+    let ctx = egui::Context::default();
+    let until = |app: &mut App, what: &str, ready: &dyn Fn(&App) -> bool| {
+        let started = Instant::now();
+        while !ready(app) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "timed out waiting for: {what}"
+            );
+            app.background(&ctx);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    app.open_local(PaneId::Left, local.path().to_owned());
+    until(&mut app, "the listing", &|app| {
+        names(app, PaneId::Left) == ["seen.txt"]
+    });
+    // Something that fails is noted, and makes its sound.
+    app.go_to(PaneId::Left, "/no/such/folder/anywhere");
+    until(&mut app, "the refusal", &|app| app.notice().is_some());
+    assert_eq!(
+        due.try_iter().collect::<Vec<_>>(),
+        [PathBuf::from("error.wav")]
+    );
+}
