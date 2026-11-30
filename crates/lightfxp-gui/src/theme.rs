@@ -59,6 +59,9 @@ pub struct Chosen {
     pub log_background: Option<Color32>,
     /// "Transfer Progress bar: New Progress".
     pub progress: Option<Color32>,
+    /// "Transfer Progress bar: Existing Progress": the part of a resumed
+    /// file that was already there.
+    pub progress_existing: Option<Color32>,
     /// "Transfer Progress bar: Blend with window theme".
     pub progress_blend: bool,
     /// "Status Window: Queue Completed": the line that says a queue ended.
@@ -85,6 +88,7 @@ impl Chosen {
         bar_normal: None,
         log_background: None,
         progress: None,
+        progress_existing: None,
         progress_blend: true,
         log_queue_completed: None,
         log_url: None,
@@ -187,6 +191,7 @@ impl Palette {
             bar_normal: parse_colour(&colours.bar_normal),
             log_background: parse_colour(&colours.log_background),
             progress: parse_colour(&colours.progress_new),
+            progress_existing: parse_colour(&colours.progress_existing),
             progress_blend: colours.progress_blend,
             log_queue_completed: parse_colour(&colours.log_queue_completed),
             log_url: parse_colour(&colours.log_url),

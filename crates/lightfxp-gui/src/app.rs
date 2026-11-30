@@ -130,6 +130,7 @@ fn queue_state(state: ItemState) -> QueueState {
         ItemState::Waiting => QueueState::Pending,
         ItemState::Active => QueueState::Active {
             progress: 0.0,
+            existing: 0.0,
             bytes_per_second: 0,
         },
         ItemState::Done => QueueState::Done,
@@ -303,6 +304,8 @@ pub struct App {
     caption_shown: String,
     /// The size of ordinary text last set, when the preferences set one.
     text_size_applied: Option<f32>,
+    /// Where the two panes were drawn, left then right.
+    pane_areas: [egui::Rect; 2],
     /// FlashFXP "Transfer Graph": the speed over the last minutes.
     pub speed_graph: crate::graph::SpeedGraph,
     /// When the speed was last read for the graph.
@@ -413,6 +416,7 @@ impl App {
             queue_started: None,
             caption_shown: String::new(),
             text_size_applied: None,
+            pane_areas: [egui::Rect::NOTHING; 2],
             speed_graph: crate::graph::SpeedGraph::default(),
             graph_read_at: None,
             focus_pending: false,
@@ -1293,17 +1297,21 @@ impl App {
             Event::Progress {
                 id,
                 bytes,
+                resumed_from,
                 bytes_per_second,
             } => {
                 if let Some(item) = self.queue.iter_mut().find(|item| item.id == id) {
                     // Display only: a rounding error in a progress bar is harmless.
                     #[expect(clippy::cast_precision_loss, reason = "display only")]
-                    let progress = item
-                        .size
-                        .filter(|size| *size > 0)
-                        .map_or(0.0, |size| bytes as f32 / size as f32);
+                    let fraction = |part: u64| {
+                        item.size
+                            .filter(|size| *size > 0)
+                            .map_or(0.0, |size| (part as f32 / size as f32).min(1.0))
+                    };
+                    let (progress, existing) = (fraction(bytes), fraction(resumed_from));
                     item.state = QueueState::Active {
-                        progress: progress.min(1.0),
+                        progress,
+                        existing,
                         bytes_per_second,
                     };
                 }
@@ -2844,6 +2852,7 @@ impl App {
             QueueState::Active {
                 progress,
                 bytes_per_second,
+                ..
             } if self.queue_running => Some((item, progress, bytes_per_second)),
             _ => None,
         });
@@ -3796,6 +3805,96 @@ impl App {
         }
     }
 
+    /// What is selected in `source` was dragged to `target` and let go.
+    /// Between two folders of this computer it is moved or copied, as
+    /// FlashFXP's "Local to Local" says; otherwise transferred or queued,
+    /// as "Drag Drop" says.
+    pub fn dropped_between(&mut self, source: PaneId, target: PaneId) {
+        use lightfxp_config::choices::LocalDrop;
+        let names: Vec<Vec<u8>> = self
+            .selected(source)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        if names.is_empty() || self.pane_mut(target).security == Security::Offline {
+            return;
+        }
+        let both_here = self.pane_mut(source).security == Security::Local
+            && self.pane_mut(target).security == Security::Local;
+        let actions = &self.profile.settings.actions;
+        let request = if both_here {
+            match actions.local_to_local {
+                LocalDrop::Move => Request::Move {
+                    from: source,
+                    names,
+                },
+                LocalDrop::Copy => Request::Transfer {
+                    from: source,
+                    names,
+                },
+            }
+        } else {
+            match actions.drag_drop {
+                FileAction::Transfer => Request::Transfer {
+                    from: source,
+                    names,
+                },
+                FileAction::Queue => Request::Enqueue {
+                    from: source,
+                    names,
+                },
+                // Told to do nothing, or something that is not for a drop.
+                _ => return,
+            }
+        };
+        self.send(request);
+    }
+
+    /// Files and folders were dropped on a pane from the system's file
+    /// manager: transferred or queued for what the pane shows, as
+    /// FlashFXP's "Drag drop from Explorer" says.
+    pub fn files_dropped(&mut self, pane: PaneId, paths: Vec<std::path::PathBuf>) {
+        if paths.is_empty() || self.pane_mut(pane).security == Security::Offline {
+            return;
+        }
+        let start = match self.profile.settings.actions.drag_from_system {
+            FileAction::Transfer => true,
+            FileAction::Queue => false,
+            _ => return,
+        };
+        self.active = pane;
+        self.send(Request::EnqueueLocal {
+            to: pane,
+            paths,
+            start,
+        });
+    }
+
+    /// Takes what the system says was dropped on the window this frame,
+    /// for the pane it was let go over.
+    fn take_dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<std::path::PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .filter(|path| path.is_absolute())
+                .collect()
+        });
+        if paths.is_empty() {
+            return;
+        }
+        let over = ctx.input(|input| input.pointer.latest_pos());
+        let pane = match over {
+            Some(at) if self.pane_areas[0].contains(at) => PaneId::Left,
+            Some(at) if self.pane_areas[1].contains(at) => PaneId::Right,
+            // Where it was let go is not known: the pane being worked in.
+            _ => self.active,
+        };
+        self.files_dropped(pane, paths);
+    }
+
     /// Closes what a pane shows.
     pub fn disconnect(&mut self, pane: PaneId) {
         self.send(Request::Disconnect { pane });
@@ -3834,6 +3933,7 @@ impl App {
                 PaneAction::Delete => self.ask_delete(pane),
                 PaneAction::Rename => self.ask_rename(pane),
                 PaneAction::NewFolder => self.ask_new_folder(pane),
+                PaneAction::DroppedFromOther => self.dropped_between(pane.other(), pane),
                 PaneAction::View => self.open_selected(pane, Purpose::View),
                 PaneAction::Edit => self.open_selected(pane, Purpose::Edit),
                 PaneAction::CopyUrl => {
@@ -3915,7 +4015,7 @@ impl App {
                     .default_size(ui.available_width() / 2.0)
                     .min_size(260.0)
             };
-            first
+            let left = first
                 .frame(egui::Frame::central_panel(ui.style()))
                 .resizable(true)
                 .show(ui, |ui| {
@@ -3928,7 +4028,7 @@ impl App {
                         &look(&self.i18n),
                     );
                 });
-            egui::CentralPanel::default().show(ui, |ui| {
+            let right = egui::CentralPanel::default().show(ui, |ui| {
                 let active = self.active == PaneId::Right;
                 right_actions = file_pane::show(
                     ui,
@@ -3938,6 +4038,8 @@ impl App {
                     &look(&self.i18n),
                 );
             });
+            // Where each pane is, for what is dropped on the window.
+            self.pane_areas = [left.response.rect, right.response.rect];
         });
         self.apply(PaneId::Left, left_actions);
         self.apply(PaneId::Right, right_actions);
@@ -3974,6 +4076,7 @@ impl App {
         self.lower_panel(ui, &palette);
 
         self.file_panes(ui, &palette);
+        self.take_dropped_files(&ctx);
         if let Some(text) = self.to_clipboard.take() {
             ctx.copy_text(text);
         }

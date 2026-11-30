@@ -105,6 +105,7 @@ pub fn queue() -> Vec<QueueItem> {
             3,
             QueueState::Active {
                 progress: 0.62,
+                existing: 0.0,
                 bytes_per_second: 11_534_336,
             },
         ),

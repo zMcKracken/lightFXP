@@ -1210,7 +1210,31 @@ async fn aborting_keeps_what_arrived_and_the_next_run_resumes_it() {
 
     bench.log.clear();
     bench.send(Request::Start);
-    assert_eq!(bench.finished().await, (3, 0, 0));
+    // The progress of the file taken up again says where it started from,
+    // which is what was there: the others start from nothing.
+    let mut started_from = Vec::new();
+    let ended = bench
+        .wait("the end of the queue", |event| match event {
+            Event::Progress { resumed_from, .. } => {
+                if !started_from.contains(resumed_from) {
+                    started_from.push(*resumed_from);
+                }
+                None
+            }
+            Event::QueueFinished {
+                done,
+                failed,
+                skipped,
+                ..
+            } => Some((*done, *failed, *skipped)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(ended, (3, 0, 0));
+    assert!(
+        started_from.contains(&(partial as u64)) && started_from.contains(&0),
+        "{started_from:?}, with {partial} bytes there"
+    );
     for name in ["1.bin", "2.bin", "3.bin"] {
         assert_eq!(bench.local_file(name), pattern(120_000), "{name}");
     }

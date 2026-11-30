@@ -138,6 +138,9 @@ pub enum QueueState {
     Active {
         /// Fraction completed.
         progress: f32,
+        /// The part of that fraction that was there before this transfer
+        /// began: more than none when a file is being resumed.
+        existing: f32,
         /// Current speed.
         bytes_per_second: u64,
     },

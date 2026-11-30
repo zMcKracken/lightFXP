@@ -53,6 +53,15 @@ pub enum PaneAction {
     Disconnect,
     /// Asked for the Site Manager, to connect this pane from there.
     SiteManager,
+    /// What is selected in the other pane was dragged here and let go.
+    DroppedFromOther,
+}
+
+/// What is being dragged out of a pane: its rows that are selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Dragged {
+    /// The pane they are dragged out of.
+    from: String,
 }
 
 /// A stored site, as the menu that connects a pane lists it.
@@ -453,6 +462,7 @@ fn table(
     let mut chosen = None;
     let mut go_up = false;
     let mut on_parent = false;
+    let mut dragged = None;
     let rows = &pane.rows;
     let selected = &pane.selected;
     let path_of_pane = pane.path.as_str();
@@ -476,7 +486,7 @@ fn table(
             .id_salt(id)
             .striped(true)
             .resizable(true)
-            .sense(Sense::click())
+            .sense(Sense::click_and_drag())
             .cell_layout(Layout::left_to_right(Align::Center))
             .column(Column::remainder().at_least(160.0).clip(true))
             .column(column(64.0))
@@ -602,6 +612,14 @@ fn table(
                     } else if response.secondary_clicked() {
                         context = Some(index);
                     }
+                    // FlashFXP "Drag Drop": a row can be dragged to the
+                    // other pane, and takes the rest of the selection along.
+                    if response.drag_started() {
+                        dragged = Some(index);
+                    }
+                    response.dnd_set_drag_payload(Dragged {
+                        from: id.to_owned(),
+                    });
                     response.context_menu(|ui| {
                         if let Some(action) = row_menu(ui, i18n, (hidden_shown, on_a_site)) {
                             chosen = Some(action);
@@ -613,6 +631,37 @@ fn table(
     let mut in_the_empty_space = false;
     if around.response.clicked() || around.response.secondary_clicked() {
         in_the_empty_space = true;
+    }
+    // Something dragged out of the other pane: marked while it is held
+    // over this one, and taken when it is let go here.
+    let from_other = |held: &std::sync::Arc<Dragged>| held.from != id;
+    if around
+        .response
+        .dnd_hover_payload::<Dragged>()
+        .is_some_and(|held| from_other(&held))
+    {
+        ui.painter().rect_stroke(
+            around.response.rect,
+            2.0,
+            egui::Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if around
+        .response
+        .dnd_release_payload::<Dragged>()
+        .is_some_and(|held| from_other(&held))
+    {
+        actions.push(PaneAction::Activate);
+        actions.push(PaneAction::DroppedFromOther);
+    }
+    // A row that is dragged without being selected is what is dragged.
+    if let Some(index) = dragged {
+        actions.push(PaneAction::Activate);
+        if !pane.selected.contains(&index) {
+            pane.selected.clear();
+            pane.selected.insert(index);
+        }
     }
     around.response.context_menu(|ui| {
         if let Some(action) = folder_menu(ui, i18n, hidden_shown) {

@@ -229,6 +229,7 @@ fn state(
         }
         QueueState::Active {
             progress,
+            existing,
             bytes_per_second,
         } => {
             let text = format!(
@@ -236,12 +237,24 @@ fn state(
                 progress * 100.0,
                 display.speed(*bytes_per_second)
             );
-            ui.add(
+            let fill = palette.chosen.progress_fill(ui.visuals().selection.bg_fill);
+            let bar = ui.add(
                 egui::ProgressBar::new(*progress)
                     .text(RichText::new(text).small())
-                    .fill(palette.chosen.progress_fill(ui.visuals().selection.bg_fill))
+                    .fill(fill)
                     .desired_height(ROW_HEIGHT - 6.0),
             );
+            // FlashFXP "Transfer Progress bar: Existing Progress": what a
+            // resumed file already had is marked along the bottom of the
+            // bar, in the colour chosen for it.
+            if let Some(colour) = palette.chosen.progress_existing
+                && *existing > 0.0
+            {
+                let mut had = bar.rect;
+                had.set_width(bar.rect.width() * existing.min(*progress).clamp(0.0, 1.0));
+                had.min.y = had.max.y - 3.0;
+                ui.painter().rect_filled(had, 1.0, colour);
+            }
         }
         QueueState::Done => {
             icons::show(ui, Icon::Check, palette.done);

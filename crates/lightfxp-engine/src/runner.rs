@@ -979,6 +979,7 @@ async fn direct(
     report.events.send(Event::Progress {
         id: report.id,
         bytes: total,
+        resumed_from: offset,
         bytes_per_second: 0,
     });
     Ok(total.saturating_sub(offset))
@@ -1558,6 +1559,8 @@ struct Progress {
     id: u64,
     events: Events,
     bytes: u64,
+    /// What was there before this transfer began: where a resume started.
+    already: u64,
     since: Instant,
     bytes_at_last_report: u64,
 }
@@ -1570,6 +1573,7 @@ impl Progress {
             id,
             events,
             bytes: already,
+            already,
             since: Instant::now(),
             bytes_at_last_report: already,
         }
@@ -1605,6 +1609,7 @@ impl Progress {
         self.events.send(Event::Progress {
             id: self.id,
             bytes: self.bytes,
+            resumed_from: self.already,
             bytes_per_second: moved.saturating_mul(1000) / millis,
         });
         self.since = Instant::now();

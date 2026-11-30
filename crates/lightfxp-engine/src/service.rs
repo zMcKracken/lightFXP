@@ -163,6 +163,26 @@ pub enum Request {
         /// The text of the file.
         text: String,
     },
+    /// Queue files and folders of this computer, wherever they are, for the
+    /// place a pane shows: what is dropped on a pane from the system's
+    /// file manager.
+    EnqueueLocal {
+        /// The pane they are for.
+        to: PaneId,
+        /// What to queue.
+        paths: Vec<PathBuf>,
+        /// FlashFXP "Transfer": also start the queue.
+        start: bool,
+    },
+    /// Queue entries of one pane's directory for the other pane's, each
+    /// followed by its deletion from where it was, and start the queue:
+    /// FlashFXP "Local to Local: Move". Nothing is deleted whose transfer failed.
+    Move {
+        /// The pane the entries are in.
+        from: PaneId,
+        /// Their names.
+        names: Vec<Vec<u8>>,
+    },
     /// FlashFXP "Save Queue": write the queue, as it is now, to a file.
     /// Answered with [`Event::QueueSaved`].
     SaveQueue {
@@ -596,6 +616,9 @@ pub enum Event {
         id: u64,
         /// Bytes at the destination.
         bytes: u64,
+        /// How many of them were there before this transfer began: more
+        /// than none when it resumed a file.
+        resumed_from: u64,
         /// Bytes per second over the last moments.
         bytes_per_second: u64,
     },
@@ -1092,6 +1115,17 @@ impl Service {
             }
             Request::Enqueue { from, names } => {
                 self.enqueue(from, &names);
+            }
+            Request::EnqueueLocal { to, paths, start } => {
+                if self.enqueue_local(to, &paths) && start {
+                    self.start();
+                }
+            }
+            Request::Move { from, names } => {
+                if self.enqueue(from, &names) {
+                    self.enqueue_deletions(from, &names);
+                    self.start();
+                }
             }
             Request::AddItems { items, position } => self.add(items, position),
             Request::LoadQueue { text } => match Queue::from_toml(&text) {
@@ -2444,6 +2478,81 @@ impl Service {
                 Name(path.clone()),
             )),
         }
+    }
+
+    /// Queues files and folders of this computer for the place a pane
+    /// shows. Returns whether anything was queued.
+    fn enqueue_local(&mut self, to: PaneId, paths: &[PathBuf]) -> bool {
+        let Some((target_place, target_path)) = self.place(to) else {
+            self.fail(Some(to), "This pane shows nothing to transfer to.");
+            return false;
+        };
+        let target_options = self
+            .slots
+            .get(to.index())
+            .and_then(|slot| slot.spec.as_ref())
+            .map(|spec| spec.options.clone());
+        let direction = match &target_place {
+            Place::Local => Direction::LocalCopy,
+            Place::Site { .. } => Direction::Upload,
+        };
+        let items: Vec<Item> = paths
+            .iter()
+            .filter_map(|path| {
+                let about = std::fs::metadata(path).ok()?;
+                let name = local_name(Path::new(path.file_name()?));
+                let converted =
+                    target_name(name.as_bytes(), direction, None, target_options.as_ref());
+                Some(Item::new(Work::Transfer {
+                    folder: about.is_dir(),
+                    source: Location {
+                        place: Place::Local,
+                        path: local_name(path),
+                    },
+                    target: Location {
+                        place: target_place.clone(),
+                        path: target_path.join(&converted),
+                    },
+                    size: about.is_file().then_some(about.len()),
+                    synchronization: Synchronization::OneWay,
+                }))
+            })
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.add(items, Position::Bottom);
+        true
+    }
+
+    /// Queues the deletion of entries of a pane's directory, after what
+    /// is already in the queue: the second half of a move.
+    fn enqueue_deletions(&mut self, from: PaneId, names: &[Vec<u8>]) {
+        let Some((place, folder)) = self.place(from) else {
+            return;
+        };
+        let entries = match &self.slot(from).view {
+            View::Local { entries, .. } | View::Remote { entries, .. } => entries.clone(),
+            View::Empty => Vec::new(),
+        };
+        let items: Vec<Item> = names
+            .iter()
+            .map(|name| {
+                let is_folder = entries
+                    .iter()
+                    .any(|entry| entry.name == *name && entry.kind == EntryKind::Directory);
+                Item::new(Work::Delete {
+                    at: Location {
+                        place: place.clone(),
+                        path: folder.join(name),
+                    },
+                    folder: is_folder,
+                    include_subfolders: true,
+                    mask: String::new(),
+                })
+            })
+            .collect();
+        self.add(items, Position::Bottom);
     }
 
     /// Queues entries of one pane's directory for the other pane's.

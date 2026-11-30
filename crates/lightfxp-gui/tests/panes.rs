@@ -1351,3 +1351,229 @@ fn the_transfer_graph_is_shown_where_the_preferences_say_and_reads_when_they_say
         "100 mbps is 12.5 million bytes a second"
     );
 }
+
+#[test]
+fn what_is_dragged_between_the_panes_or_dropped_from_outside_goes_as_the_preferences_say() {
+    use lightfxp_config::choices::{FileAction, LocalDrop};
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        std::fs::write(here.path().join(name), name.as_bytes()).unwrap();
+    }
+    std::fs::write(outside.path().join("dropped.bin"), b"dropped").unwrap();
+    std::fs::write(outside.path().join("queued.bin"), b"queued").unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = harness_for(app);
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, here.path().to_owned());
+    harness
+        .state_mut()
+        .open_local(PaneId::Right, there.path().to_owned());
+    wait_until(&mut harness, "both folders", |app| {
+        names(app, PaneId::Left).len() == 4 && app.right.security == Security::Local
+    });
+    harness.run();
+    let live_items = |app: &App| app.queue.iter().filter(|item| item.state.is_live()).count();
+
+    // With the pointer: a row is taken, carried over the other pane and
+    // let go there. Between two folders of this computer that moves it.
+    let from = harness.get_by_label("a.txt").rect().center();
+    let over_the_other = egui::pos2(1000.0, 300.0);
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.hover_at(from + egui::vec2(30.0, 10.0));
+    harness.hover_at(over_the_other);
+    harness.run_steps(3);
+    assert_eq!(
+        harness
+            .state()
+            .left
+            .selected
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [0],
+        "the row taken is what is dragged"
+    );
+    harness.drop_at(over_the_other);
+    wait_until(&mut harness, "the file moved", |_| {
+        there.path().join("a.txt").is_file() && !here.path().join("a.txt").exists()
+    });
+    wait_until(&mut harness, "the queue at rest", |app| !app.queue_running);
+
+    // Let go over the pane it came from: nothing happens.
+    wait_until(&mut harness, "the list after the move", |app| {
+        names(app, PaneId::Left) == ["b.txt", "c.txt", "d.txt"]
+    });
+    harness.run();
+    let from = harness.get_by_label("b.txt").rect().center();
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.hover_at(from + egui::vec2(30.0, 40.0));
+    harness.drop_at(from + egui::vec2(30.0, 40.0));
+    harness.run_steps(6);
+    assert_eq!(live_items(harness.state()), 0);
+    assert!(here.path().join("b.txt").is_file() && !there.path().join("b.txt").exists());
+
+    // Told to copy: it is there, and still here.
+    harness.state_mut().profile.settings.actions.local_to_local = LocalDrop::Copy;
+    harness.state_mut().left.selected = [0].into();
+    harness
+        .state_mut()
+        .dropped_between(PaneId::Left, PaneId::Right);
+    wait_until(&mut harness, "the copy", |_| {
+        there.path().join("b.txt").is_file()
+    });
+    assert!(here.path().join("b.txt").is_file());
+    wait_until(&mut harness, "the queue at rest", |app| !app.queue_running);
+
+    // The other pane on a site: transferred, queued or left alone as
+    // "Drag Drop" says.
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "the site", |app| {
+        app.right.security == Security::Plain
+    });
+    assert_eq!(
+        names(harness.state(), PaneId::Left),
+        ["b.txt", "c.txt", "d.txt"]
+    );
+    harness.state_mut().left.selected = [1].into();
+    harness
+        .state_mut()
+        .dropped_between(PaneId::Left, PaneId::Right);
+    wait_until(&mut harness, "the upload", |_| {
+        std::fs::read(remote.path().join("c.txt")).is_ok_and(|content| content == b"c.txt")
+    });
+    wait_until(&mut harness, "the queue at rest", |app| !app.queue_running);
+    harness.state_mut().clear_queue();
+    harness.state_mut().profile.settings.actions.drag_drop = FileAction::Nothing;
+    harness.state_mut().left.selected = [2].into();
+    harness
+        .state_mut()
+        .dropped_between(PaneId::Left, PaneId::Right);
+    harness.run_steps(10);
+    assert_eq!(live_items(harness.state()), 0);
+    harness.state_mut().profile.settings.actions.drag_drop = FileAction::Queue;
+    harness
+        .state_mut()
+        .dropped_between(PaneId::Left, PaneId::Right);
+    wait_until(&mut harness, "one item queued", |app| live_items(app) == 1);
+    harness.run_steps(10);
+    assert!(!remote.path().join("d.txt").exists(), "queued, not started");
+    harness.state_mut().clear_queue();
+    wait_until(&mut harness, "an empty queue", |app| live_items(app) == 0);
+
+    // Dropped on a pane from the system's file manager: uploaded to the
+    // site that pane shows, or queued for it, as the preferences say.
+    harness
+        .state_mut()
+        .files_dropped(PaneId::Right, vec![outside.path().join("dropped.bin")]);
+    wait_until(&mut harness, "the dropped file on the site", |_| {
+        std::fs::read(remote.path().join("dropped.bin")).is_ok_and(|content| content == b"dropped")
+    });
+    assert_eq!(harness.state().active, PaneId::Right);
+    wait_until(&mut harness, "the queue at rest", |app| !app.queue_running);
+    harness.state_mut().clear_queue();
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .actions
+        .drag_from_system = FileAction::Queue;
+    harness
+        .state_mut()
+        .files_dropped(PaneId::Right, vec![outside.path().join("queued.bin")]);
+    wait_until(&mut harness, "the dropped file queued", |app| {
+        live_items(app) == 1
+    });
+    harness.run_steps(10);
+    assert!(!remote.path().join("queued.bin").exists());
+    // On the pane of this computer it is copied into the folder shown.
+    harness.state_mut().clear_queue();
+    wait_until(&mut harness, "an empty queue", |app| live_items(app) == 0);
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .actions
+        .drag_from_system = FileAction::Transfer;
+    harness
+        .state_mut()
+        .files_dropped(PaneId::Left, vec![outside.path().join("queued.bin")]);
+    wait_until(&mut harness, "the copy into the local folder", |_| {
+        here.path().join("queued.bin").is_file()
+    });
+    // A pane that shows nothing takes nothing.
+    wait_until(&mut harness, "the queue at rest", |app| !app.queue_running);
+    harness.state_mut().disconnect(PaneId::Right);
+    wait_until(&mut harness, "the pane closed", |app| {
+        app.right.security == Security::Offline
+    });
+    harness.state_mut().clear_queue();
+    harness
+        .state_mut()
+        .files_dropped(PaneId::Right, vec![outside.path().join("dropped.bin")]);
+    harness.state_mut().left.selected = [0].into();
+    harness
+        .state_mut()
+        .dropped_between(PaneId::Left, PaneId::Right);
+    harness.run_steps(10);
+    assert_eq!(live_items(harness.state()), 0);
+}
+
+#[test]
+fn a_resumed_transfer_shows_what_was_already_there() {
+    use lightfxp_gui::model::QueueState;
+
+    let mut harness = harness_for(App::demo(Language::English));
+    {
+        let app = harness.state_mut();
+        app.profile.settings.colours.progress_existing = "#888888".to_owned();
+        app.profile.settings.colours.progress_new = "#00cc66".to_owned();
+        let moving = app
+            .queue
+            .iter_mut()
+            .find(|item| matches!(item.state, QueueState::Active { .. }))
+            .expect("the demonstration has a transfer under way");
+        moving.state = QueueState::Active {
+            progress: 0.62,
+            existing: 0.25,
+            bytes_per_second: 11_534_336,
+        };
+    }
+    // Drawn with and without the colour for what was there, and with a
+    // part that is more than the whole or less than nothing.
+    for existing in [0.25, 0.0, 1.5, -1.0] {
+        for colour in ["#888888", ""] {
+            let app = harness.state_mut();
+            colour.clone_into(&mut app.profile.settings.colours.progress_existing);
+            for item in &mut app.queue {
+                if let QueueState::Active {
+                    existing: shown, ..
+                } = &mut item.state
+                {
+                    *shown = existing;
+                }
+            }
+            harness.run_steps(2);
+            harness.render().unwrap();
+        }
+    }
+    assert!(harness.query_by_label_contains("62%").is_some());
+}

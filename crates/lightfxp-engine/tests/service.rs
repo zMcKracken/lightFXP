@@ -2140,3 +2140,188 @@ async fn a_connection_the_transfer_does_not_use_is_closed_if_the_preferences_say
         assert_eq!(again, close, "close = {close}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_dropped_from_elsewhere_is_queued_for_the_pane_it_was_dropped_on() {
+    let shown = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("a.bin"), b"aaa").unwrap();
+    std::fs::create_dir(elsewhere.path().join("dir")).unwrap();
+    std::fs::write(elsewhere.path().join("dir/inner.txt"), b"inner").unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), shown.path(), spec(address)).await;
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    let dropped = vec![
+        elsewhere.path().join("a.bin"),
+        elsewhere.path().join("dir"),
+        // Gone by the time it was dropped: left out, the rest goes on.
+        elsewhere.path().join("missing.bin"),
+    ];
+
+    // On the pane of a site: uploaded there, the folder with what is in it.
+    send(
+        &engine,
+        Request::EnqueueLocal {
+            to: PaneId::Right,
+            paths: dropped.clone(),
+            start: true,
+        },
+    );
+    let queued = wait_for(&mut engine, |event| match event {
+        Event::QueueAdded { items, .. } => Some(
+            items
+                .iter()
+                .map(|item| (item.name.clone(), item.kind, item.folder))
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        queued,
+        [
+            ("a.bin".to_owned(), TransferKind::Upload, false),
+            ("dir".to_owned(), TransferKind::Upload, true)
+        ]
+    );
+    wait_for(&mut engine, |event| match event {
+        Event::QueueFinished { failed, .. } => {
+            assert_eq!(*failed, 0);
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(std::fs::read(remote.path().join("a.bin")).unwrap(), b"aaa");
+    assert_eq!(
+        std::fs::read(remote.path().join("dir/inner.txt")).unwrap(),
+        b"inner"
+    );
+
+    // On the pane of this computer: copied into the folder it shows. Not
+    // started unless asked to.
+    send(
+        &engine,
+        Request::EnqueueLocal {
+            to: PaneId::Left,
+            paths: dropped,
+            start: false,
+        },
+    );
+    let kinds = wait_for(&mut engine, |event| match event {
+        Event::QueueAdded { items, .. } => {
+            Some(items.iter().map(|item| item.kind).collect::<Vec<_>>())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(kinds, [TransferKind::LocalCopy, TransferKind::LocalCopy]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!shown.path().join("a.bin").exists(), "queued, not started");
+    send(&engine, Request::Start);
+    wait_for(&mut engine, |event| {
+        matches!(event, Event::QueueFinished { failed: 0, .. }).then_some(())
+    })
+    .await;
+    assert_eq!(std::fs::read(shown.path().join("a.bin")).unwrap(), b"aaa");
+    assert!(shown.path().join("dir/inner.txt").is_file());
+    // Nothing that can be queued: nothing is, and nothing starts.
+    send(
+        &engine,
+        Request::EnqueueLocal {
+            to: PaneId::Left,
+            paths: vec![elsewhere.path().join("missing.bin")],
+            start: true,
+        },
+    );
+    send(&engine, Request::Refresh { pane: PaneId::Left });
+    wait_for(&mut engine, |event| match event {
+        Event::QueueAdded { .. } | Event::QueueRunning(true) => panic!("something was queued"),
+        Event::Listing {
+            pane: PaneId::Left, ..
+        } => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_copies_and_then_removes_and_removes_nothing_that_was_not_copied() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    std::fs::write(from.path().join("m.bin"), b"moved").unwrap();
+    std::fs::create_dir(from.path().join("d")).unwrap();
+    std::fs::write(from.path().join("d/x.txt"), b"x").unwrap();
+    std::fs::write(from.path().join("stays.txt"), b"stays").unwrap();
+
+    let mut engine = service::start(Arc::new(|| {}));
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    send(
+        &engine,
+        Request::Configure {
+            settings: Box::new(settings()),
+            autosave: None,
+        },
+    );
+    for (pane, folder) in [(PaneId::Left, from.path()), (PaneId::Right, to.path())] {
+        send(
+            &engine,
+            Request::OpenLocal {
+                pane,
+                path: folder.to_owned(),
+            },
+        );
+        listing(&mut engine, pane).await;
+    }
+    let finished = async |engine: &mut Engine| {
+        wait_for(engine, |event| match event {
+            Event::QueueFinished { done, failed, .. } => Some((*done, *failed)),
+            _ => None,
+        })
+        .await
+    };
+
+    // Moved: there, and no longer here. What was not named stays.
+    send(
+        &engine,
+        Request::Move {
+            from: PaneId::Left,
+            names: vec![b"m.bin".to_vec(), b"d".to_vec()],
+        },
+    );
+    let (_, failed) = finished(&mut engine).await;
+    assert_eq!(failed, 0);
+    assert_eq!(std::fs::read(to.path().join("m.bin")).unwrap(), b"moved");
+    assert_eq!(std::fs::read(to.path().join("d/x.txt")).unwrap(), b"x");
+    assert!(!from.path().join("m.bin").exists());
+    assert!(!from.path().join("d").exists());
+    assert!(from.path().join("stays.txt").is_file());
+
+    // The copy cannot be made: what was to be moved is not removed.
+    std::fs::set_permissions(to.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    for pane in PaneId::BOTH {
+        send(&engine, Request::Refresh { pane });
+        listing(&mut engine, pane).await;
+    }
+    send(
+        &engine,
+        Request::Move {
+            from: PaneId::Left,
+            names: vec![b"stays.txt".to_vec()],
+        },
+    );
+    let (done, failed) = finished(&mut engine).await;
+    std::fs::set_permissions(to.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(done, 0);
+    assert!(failed >= 1);
+    assert_eq!(
+        std::fs::read(from.path().join("stays.txt")).unwrap(),
+        b"stays",
+        "not copied, so not removed"
+    );
+    assert!(!to.path().join("stays.txt").exists());
+}
