@@ -796,7 +796,7 @@ fn custom_commands_ask_their_questions_and_run_on_what_is_selected() {
     };
     harness.state_mut().save_commands(vec![
         command("Go and look", "&cd /sub\nDelay 0.05\nList\nNOOP"),
-        command("Not yet", "Compare"),
+        command("Not yet", "&window Results"),
         command("", "SITE WHO"),
         command("No text", "  "),
     ]);
@@ -824,7 +824,7 @@ fn custom_commands_ask_their_questions_and_run_on_what_is_selected() {
             .state()
             .log
             .iter()
-            .any(|line| line.text.contains("\"Compare\"") && line.text.contains("not available")),
+            .any(|line| line.text.contains("\"&window\"") && line.text.contains("not available")),
         "{:?}",
         harness.state().log.last()
     );
@@ -852,5 +852,97 @@ fn custom_commands_ask_their_questions_and_run_on_what_is_selected() {
             .commands
             .commands
             .is_empty()
+    );
+}
+
+#[test]
+fn folders_are_compared_and_browsed_together() {
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    for root in [local.path(), remote.path()] {
+        std::fs::create_dir_all(root.join("Shared/deeper")).unwrap();
+        std::fs::write(root.join("same.bin"), vec![1u8; 100]).unwrap();
+    }
+    std::fs::write(local.path().join("differs.bin"), vec![1u8; 10]).unwrap();
+    std::fs::write(remote.path().join("differs.bin"), vec![1u8; 20]).unwrap();
+    std::fs::write(local.path().join("only-here.bin"), b"x").unwrap();
+    std::fs::create_dir(remote.path().join("only-there")).unwrap();
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = connected(&server_runtime, local.path(), remote.path(), app);
+    wait_until(&mut harness, "the listings", |app| {
+        names(app, PaneId::Left).len() == 4 && names(app, PaneId::Right).len() == 4
+    });
+    let selected = |app: &App, pane: PaneId| {
+        let view = if pane == PaneId::Left {
+            &app.left
+        } else {
+            &app.right
+        };
+        view.selected
+            .iter()
+            .map(|index| view.rows[*index].name.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // What each side has that the other has not, or has differently.
+    harness.state_mut().compare_folders();
+    assert_eq!(
+        selected(harness.state(), PaneId::Left),
+        ["differs.bin", "only-here.bin"]
+    );
+    assert_eq!(
+        selected(harness.state(), PaneId::Right),
+        ["only-there", "differs.bin"]
+    );
+    harness.run_steps(2);
+
+    // Apart: entering a folder on one side leaves the other where it was.
+    assert!(!harness.state().synchronized_browsing);
+    harness
+        .state_mut()
+        .browse(PaneId::Right, b"Shared".to_vec());
+    wait_until(&mut harness, "the site in Shared", |app| {
+        app.right.path == "/Shared"
+    });
+    assert_eq!(harness.state().left.path, local.path().to_string_lossy());
+    harness.state_mut().browse(PaneId::Right, b"..".to_vec());
+    wait_until(&mut harness, "the site back at the top", |app| {
+        app.right.path == "/"
+    });
+
+    // Together: both enter, both go deeper, both come back up.
+    harness.state_mut().synchronized_browsing = true;
+    harness
+        .state_mut()
+        .browse(PaneId::Right, b"Shared".to_vec());
+    wait_until(&mut harness, "both in Shared", |app| {
+        app.right.path == "/Shared" && app.left.path.ends_with("Shared")
+    });
+    harness.state_mut().browse(PaneId::Left, b"deeper".to_vec());
+    wait_until(&mut harness, "both in deeper", |app| {
+        app.right.path == "/Shared/deeper" && app.left.path.ends_with("deeper")
+    });
+    harness.state_mut().browse(PaneId::Left, b"..".to_vec());
+    harness.state_mut().browse(PaneId::Left, b"..".to_vec());
+    wait_until(&mut harness, "both at the top", |app| {
+        app.right.path == "/" && app.left.path == local.path().to_string_lossy()
+    });
+    // A folder only one side has is entered there alone, without an error.
+    harness
+        .state_mut()
+        .browse(PaneId::Right, b"only-there".to_vec());
+    wait_until(&mut harness, "the site alone in its folder", |app| {
+        app.right.path == "/only-there"
+    });
+    harness.run_steps(5);
+    assert_eq!(harness.state().left.path, local.path().to_string_lossy());
+    assert!(
+        harness.state().notice().is_none(),
+        "{:?}",
+        harness.state().notice()
     );
 }

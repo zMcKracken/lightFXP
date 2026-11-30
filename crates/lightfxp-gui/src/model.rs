@@ -264,6 +264,28 @@ pub enum TransferMode {
     Ascii,
 }
 
+/// FlashFXP "Compare Folders": the rows of each list that the other list
+/// does not have as they are. A file is the same when its name and size
+/// are; a folder when its name is. Names are compared without regard to
+/// case, as servers and Windows disks differ about it.
+#[must_use]
+pub fn differences(left: &[FileRow], right: &[FileRow]) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    let missing_from = |rows: &[FileRow], other: &[FileRow]| {
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                !other.iter().any(|candidate| {
+                    candidate.name.to_lowercase() == row.name.to_lowercase()
+                        && (candidate.kind == FileKind::Folder) == (row.kind == FileKind::Folder)
+                        && (row.kind == FileKind::Folder || candidate.size == row.size)
+                })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    };
+    (missing_from(left, right), missing_from(right, left))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +458,36 @@ mod tests {
             by(SortColumn::Attributes, false),
             by(SortColumn::Name, false)
         );
+    }
+
+    #[test]
+    fn comparing_two_folders_marks_what_each_has_that_the_other_has_not() {
+        let left = vec![
+            row("same.bin", FileKind::File, 10, "", ""),
+            row("Case.BIN", FileKind::File, 20, "", ""),
+            row("shorter.bin", FileKind::File, 5, "", ""),
+            row("only-here.bin", FileKind::File, 1, "", ""),
+            row("folder", FileKind::Folder, 0, "", ""),
+            row("thing", FileKind::Folder, 0, "", ""),
+        ];
+        let right = vec![
+            row("folder", FileKind::Folder, 0, "2026-01-01", "someone"),
+            row("case.bin", FileKind::File, 20, "", ""),
+            row("same.bin", FileKind::File, 10, "another date", ""),
+            row("shorter.bin", FileKind::File, 9, "", ""),
+            row("thing", FileKind::File, 3, "", ""),
+            row("only-there", FileKind::Folder, 0, "", ""),
+        ];
+        let (in_left, in_right) = differences(&left, &right);
+        // A different size, a file that is missing, a folder where the
+        // other side has a file of that name.
+        assert_eq!(in_left, BTreeSet::from([2, 3, 5]));
+        assert_eq!(in_right, BTreeSet::from([3, 4, 5]));
+        // Two lists that are the same have nothing to mark.
+        let (a, b) = differences(&left, &left);
+        assert!(a.is_empty() && b.is_empty());
+        let (a, b) = differences(&left, &[]);
+        assert_eq!((a.len(), b.len()), (left.len(), 0));
     }
 
     #[test]

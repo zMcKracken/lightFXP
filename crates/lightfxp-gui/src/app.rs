@@ -213,6 +213,9 @@ pub struct App {
     import: Option<ImportWindow>,
     key_manager: Option<KeyManager>,
     command_prompt: Option<CommandPrompt>,
+    /// FlashFXP "Synchronized Browsing": entering a folder, or leaving one,
+    /// in one pane does the same in the other.
+    pub synchronized_browsing: bool,
     /// The custom commands being edited, when their window is open.
     commands_editor: Option<Vec<lightfxp_config::CustomCommand>>,
     /// FlashFXP "Logging": the files of this session, and the settings
@@ -265,6 +268,7 @@ impl App {
             import: None,
             key_manager: None,
             command_prompt: None,
+            synchronized_browsing: false,
             commands_editor: None,
             session_log: None,
             logged_activity: Activity::Session,
@@ -872,6 +876,10 @@ impl App {
             .profile
             .book
             .options_for(&self.profile.settings.site, entry);
+        // FlashFXP "Activate synchronized browsing on connect".
+        if options.synchronized_browsing {
+            self.synchronized_browsing = true;
+        }
         let built = ConnectionSpec::from_site(
             entry,
             options,
@@ -1290,6 +1298,42 @@ impl App {
         entered
     }
 
+    /// Enters a folder of a pane by its name, or `..` for the one above.
+    /// With synchronized browsing the other pane makes the same move, if
+    /// it has a folder of that name: one that has not stays where it is.
+    pub fn browse(&mut self, pane: PaneId, name: Vec<u8>) {
+        if self.synchronized_browsing {
+            let other = pane.other();
+            let view = self.pane_mut(other);
+            let can_follow = view.security != Security::Offline
+                && (name == b".."
+                    || view.rows.iter().any(|row| {
+                        row.kind != FileKind::File && row.raw_name.eq_ignore_ascii_case(&name)
+                    }));
+            if can_follow {
+                // By the name the other pane has it under, whatever its case.
+                let theirs = view
+                    .rows
+                    .iter()
+                    .find(|row| row.raw_name.eq_ignore_ascii_case(&name))
+                    .map_or_else(|| name.clone(), |row| row.raw_name.clone());
+                self.send(Request::ChangeDirectory {
+                    pane: other,
+                    path: theirs,
+                });
+            }
+        }
+        self.send(Request::ChangeDirectory { pane, path: name });
+    }
+
+    /// FlashFXP "Compare Folders": selects in each pane what the other pane
+    /// does not have as it is.
+    pub fn compare_folders(&mut self) {
+        let (left, right) = model::differences(&self.left.rows, &self.right.rows);
+        self.left.selected = left;
+        self.right.selected = right;
+    }
+
     /// Runs a custom command of the Commands menu on the active pane. One
     /// that asks something asks first.
     pub fn run_command(&mut self, index: usize) {
@@ -1386,7 +1430,10 @@ impl App {
                     pane = pane.other();
                     None
                 }
-                Step::Compare => Some("Compare"),
+                Step::Compare => {
+                    self.compare_folders();
+                    None
+                }
                 Step::Window(_) => Some("&window"),
                 Step::ListToWindow(_) => Some("&list"),
             };
@@ -2032,10 +2079,7 @@ impl App {
             match action {
                 PaneAction::Activate => self.active = pane,
                 PaneAction::Refresh => self.send(Request::Refresh { pane }),
-                PaneAction::GoUp => self.send(Request::ChangeDirectory {
-                    pane,
-                    path: b"..".to_vec(),
-                }),
+                PaneAction::GoUp => self.browse(pane, b"..".to_vec()),
                 PaneAction::GoTo(path) => self.send(Request::ChangeDirectory {
                     pane,
                     path: path.into_bytes(),
@@ -2077,7 +2121,7 @@ impl App {
                             _ => {}
                         }
                     } else {
-                        self.send(Request::ChangeDirectory { pane, path: name });
+                        self.browse(pane, name);
                     }
                 }
             }
@@ -2513,6 +2557,7 @@ impl App {
         let mut open_keys = false;
         let mut edit_commands = false;
         let mut run_command = None;
+        let mut compare = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -2553,9 +2598,12 @@ impl App {
                 }
             });
             ui.menu_button(t("menu-tools"), |ui| {
-                let _ = ui.button(t("menu-tools-compare"));
+                compare |= ui.button(t("menu-tools-compare")).clicked();
                 let _ = ui.button(t("menu-tools-find"));
-                let _ = ui.button(t("menu-tools-sync-browsing"));
+                ui.checkbox(
+                    &mut self.synchronized_browsing,
+                    t("menu-tools-sync-browsing"),
+                );
                 let _ = ui.button(t("menu-tools-schedule"));
                 ui.separator();
                 open_preferences |= ui.button(t("menu-tools-preferences")).clicked();
@@ -2604,6 +2652,9 @@ impl App {
         }
         if edit_commands {
             self.open_commands_editor();
+        }
+        if compare {
+            self.compare_folders();
         }
         if let Some(index) = run_command {
             self.run_command(index);
