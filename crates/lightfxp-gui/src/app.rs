@@ -10,7 +10,7 @@ use lightfxp_config::{Site, SiteEntry, Store};
 use lightfxp_engine::service::{
     Event, ItemState, LogKind as EngineLogKind, PaneId, PaneSecurity, Request, TransferKind,
 };
-use lightfxp_engine::{Answer, ConnectionSpec, Credentials, SpecError};
+use lightfxp_engine::{Answer, ConnectionSpec, Credentials, LegacyTls, SpecError};
 use lightfxp_net::Fingerprint;
 
 use crate::i18n::{I18n, Language};
@@ -52,6 +52,14 @@ struct CertificatePrompt {
     spec: Box<ConnectionSpec>,
     host: String,
     fingerprint: Fingerprint,
+    reason: String,
+}
+
+/// A site with nothing but outdated encryption the user is being asked about.
+struct EncryptionPrompt {
+    pane: PaneId,
+    spec: Box<ConnectionSpec>,
+    host: String,
     reason: String,
 }
 
@@ -209,6 +217,7 @@ pub struct App {
     trusted: Vec<Fingerprint>,
     certificate: Option<CertificatePrompt>,
     host_key: Option<HostKeyPrompt>,
+    encryption: Option<EncryptionPrompt>,
     file_prompt: Option<FilePrompt>,
     import: Option<ImportWindow>,
     key_manager: Option<KeyManager>,
@@ -270,6 +279,7 @@ impl App {
             trusted: Vec::new(),
             certificate: None,
             host_key: None,
+            encryption: None,
             file_prompt: None,
             import: None,
             key_manager: None,
@@ -649,6 +659,19 @@ impl App {
                     spec,
                     host,
                     fingerprint,
+                    reason,
+                });
+            }
+            Event::EncryptionRefused {
+                pane,
+                spec,
+                host,
+                reason,
+            } => {
+                self.encryption = Some(EncryptionPrompt {
+                    pane,
+                    spec,
+                    host,
                     reason,
                 });
             }
@@ -2261,6 +2284,7 @@ impl App {
         self.command_windows(&ctx);
         self.certificate_window(&ctx);
         self.host_key_window(&ctx);
+        self.encryption_window(&ctx);
         self.vault_window(&ctx);
         self.password_window(&ctx);
         self.proxy_password_window(&ctx);
@@ -2572,6 +2596,54 @@ impl App {
         }
     }
 
+    /// Asks whether to reach with the legacy backend a site that has only
+    /// encryption the default one refuses.
+    fn encryption_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &self.encryption else {
+            return;
+        };
+        let palette = self.palette();
+        let mut decision = None;
+        egui::Window::new(self.i18n.t("encryption-title"))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Warning, palette.insecure);
+                    ui.label(self.i18n.t_with(
+                        "encryption-question",
+                        &[("host", prompt.host.clone().into())],
+                    ));
+                });
+                ui.weak(self.i18n.t_with(
+                    "certificate-reason",
+                    &[("reason", prompt.reason.clone().into())],
+                ));
+                ui.add_space(6.0);
+                ui.label(self.i18n.t("encryption-explanation"));
+                ui.add_space(6.0);
+                ui.weak(self.i18n.t(if prompt.spec.site_id.is_some() {
+                    "encryption-kept"
+                } else {
+                    "encryption-once"
+                }));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(self.i18n.t("encryption-accept")).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(self.i18n.t("action-cancel")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+
+        if let Some(accept) = decision {
+            self.answer_encryption(accept);
+        }
+    }
+
     /// Asks whether to trust an SSH host key never seen before; says, and
     /// only says, when a site's key is not the one accepted before.
     fn host_key_window(&mut self, ctx: &egui::Context) {
@@ -2663,6 +2735,40 @@ impl App {
         }
         if let Some(sftp) = &mut prompt.spec.sftp {
             sftp.host_keys.push(key);
+        }
+        self.send(Request::Connect {
+            pane: prompt.pane,
+            spec: prompt.spec,
+        });
+    }
+
+    /// The host whose outdated encryption the user is being asked about, if any.
+    #[must_use]
+    pub fn pending_encryption(&self) -> Option<&str> {
+        self.encryption.as_ref().map(|prompt| prompt.host.as_str())
+    }
+
+    /// Answers the question about a site with only outdated encryption:
+    /// accepting connects again with the legacy backend, and for a stored
+    /// site keeps the choice with it, as the oldest protocol version the
+    /// site may use.
+    pub fn answer_encryption(&mut self, accept: bool) {
+        let Some(mut prompt) = self.encryption.take() else {
+            return;
+        };
+        if !accept || !prompt.spec.allow_legacy_tls() {
+            return;
+        }
+        if let Some(site) = prompt
+            .spec
+            .site_id
+            .as_deref()
+            .and_then(|id| self.profile.book.site_mut(id))
+        {
+            site.options.tls_minimum_version = Some(LegacyTls::widest().oldest);
+            if let Err(error) = self.profile.save_sites() {
+                self.notice = Some(error.to_string());
+            }
         }
         self.send(Request::Connect {
             pane: prompt.pane,

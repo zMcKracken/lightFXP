@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 use lightfxp_config::Settings;
 use lightfxp_config::choices::{OnComplete, TransferMode};
 use lightfxp_ftp::{Destination, FtpError, Observer, Security, Session};
-use lightfxp_net::{Fingerprint, IdentServer, Identity, RustlsSession, TlsError, TlsSession};
+use lightfxp_net::{
+    Fingerprint, IdentServer, Identity, RustlsSession, TlsError, TlsSession, TrustPolicy,
+};
 use lightfxp_proto::{Entry, EntryKind, ListingTime, Reply};
 use lightfxp_sftp::{SftpError, SftpSession};
 use tokio::sync::Notify;
@@ -34,7 +36,7 @@ use crate::queue::{
     Work,
 };
 use crate::runner::{self, Answer, Ends, Link, Outcome, Report, Shared, target_name};
-use crate::spec::{ConnectionSpec, Protection};
+use crate::spec::{ConnectionSpec, LEGACY_TLS_AVAILABLE, LegacyTls, Protection};
 
 /// One of the two panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -375,6 +377,20 @@ pub enum Event {
         /// Why it was refused.
         reason: String,
     },
+    /// A site offers only protocol versions or ciphers that the default TLS
+    /// backend refuses. Connecting again with the spec marked as legacy
+    /// ([`ConnectionSpec::allow_legacy_tls`]) reaches it with the legacy
+    /// backend. Sent only by a build that has that backend.
+    EncryptionRefused {
+        /// The pane that was connecting.
+        pane: PaneId,
+        /// The connection that was being made.
+        spec: Box<ConnectionSpec>,
+        /// The host that was being connected to.
+        host: String,
+        /// What the handshake failed with.
+        reason: String,
+    },
     /// An SFTP site presented a host key that is not among the ones
     /// accepted for it. When no key was ever accepted (`changed` is false),
     /// connecting again with the key among the spec's host keys accepts it.
@@ -563,12 +579,25 @@ fn tls_for(
     host: &str,
     observer: &dyn Observer,
 ) -> Result<Arc<dyn TlsSession>, FtpError> {
-    let Some(legacy) = &spec.legacy else {
-        return Ok(Arc::new(RustlsSession::new(host, &spec.trust)?));
+    if spec.legacy.is_some() {
+        observer.note(
+            "This site is marked as legacy: using encryption that is no longer considered secure.",
+        );
+    }
+    Ok(tls_backend(host, &spec.trust, spec.legacy.as_ref())?)
+}
+
+/// The TLS state for one session with `host`: the default backend, or with
+/// `legacy` the one that still speaks old protocol versions and ciphers.
+/// A build made without the legacy backend refuses the second.
+pub fn tls_backend(
+    host: &str,
+    trust: &TrustPolicy,
+    legacy: Option<&LegacyTls>,
+) -> Result<Arc<dyn TlsSession>, TlsError> {
+    let Some(legacy) = legacy else {
+        return Ok(Arc::new(RustlsSession::new(host, trust)?));
     };
-    observer.note(
-        "This site is marked as legacy: using encryption that is no longer considered secure.",
-    );
     #[cfg(feature = "legacy-tls")]
     {
         use lightfxp_config::choices::TlsFloor;
@@ -581,14 +610,14 @@ fn tls_for(
             },
             ciphers: legacy.ciphers.clone(),
         };
-        Ok(Arc::new(OpenSslSession::new(host, &spec.trust, &options)?))
+        Ok(Arc::new(OpenSslSession::new(host, trust, &options)?))
     }
     #[cfg(not(feature = "legacy-tls"))]
     {
         let _ = legacy;
-        Err(FtpError::Tls(TlsError::Configuration(
+        Err(TlsError::Configuration(
             "this build was made without the legacy TLS backend".to_owned(),
-        )))
+        ))
     }
 }
 
@@ -601,6 +630,16 @@ fn worth_retrying(error: &FtpError) -> bool {
         FtpError::Rejected { code, .. } => *code == 421,
         _ => false,
     }
+}
+
+/// Whether a login was refused because the account already has as many
+/// connections as it may: glftpd's "restricted to N simultaneous logins".
+fn is_login_limit(error: &FtpError) -> bool {
+    matches!(
+        error,
+        FtpError::Rejected { code: 530, text, .. }
+            if text.to_ascii_lowercase().contains("simultaneous login")
+    )
 }
 
 /// The same for either kind of site.
@@ -1019,6 +1058,22 @@ impl Service {
                     changed,
                 });
             }
+            Err(Refusal::Outdated { host, reason }) => {
+                self.events.log(
+                    Some(pane),
+                    LogKind::Error,
+                    format!(
+                        "{host} offers only encryption that is no longer considered secure \
+                         ({reason}). Only the legacy backend can reach it."
+                    ),
+                );
+                self.events.send(Event::EncryptionRefused {
+                    pane,
+                    spec,
+                    host,
+                    reason,
+                });
+            }
             Err(Refusal::Stopped) => {}
             Err(Refusal::Failed(message)) => self.fail(Some(pane), message),
         }
@@ -1133,6 +1188,24 @@ impl Service {
                             host: host.clone(),
                             fingerprint,
                             reason,
+                        });
+                    }
+                    // Nothing in common with the default backend: the legacy
+                    // one may do, if the person agrees and this build has it.
+                    Err(LinkError::Ftp(FtpError::Tls(TlsError::Outdated(reason))))
+                        if spec.legacy.is_none() =>
+                    {
+                        return Err(if LEGACY_TLS_AVAILABLE {
+                            Refusal::Outdated {
+                                host: host.clone(),
+                                reason,
+                            }
+                        } else {
+                            Refusal::Failed(format!(
+                                "{host} offers only encryption that is no longer considered \
+                                 secure ({reason}), and this build was made without the legacy \
+                                 TLS backend that could reach it."
+                            ))
                         });
                     }
                     Err(LinkError::Sftp(SftpError::UnknownHostKey {
@@ -1292,12 +1365,15 @@ impl Service {
         ))
     }
 
-    async fn open_ftp(
+    /// Connects to one address and logs in, as the site's user or as
+    /// another name given in its place.
+    async fn log_in(
         observer: Arc<PaneObserver>,
         spec: &ConnectionSpec,
         host: &str,
         port: u16,
-    ) -> Result<(Session, Vec<u8>), FtpError> {
+        user: Option<&str>,
+    ) -> Result<Session, FtpError> {
         let security = match spec.protection {
             Protection::None => Security::None,
             Protection::Explicit(mechanism) => Security::Explicit {
@@ -1322,21 +1398,57 @@ impl Service {
             observer,
         )
         .await?;
+        let user = user.unwrap_or(&spec.user);
         let account = (!spec.account.is_empty()).then_some(spec.account.as_str());
         match &spec.ftp_proxy {
             Some(proxy) => {
                 let site = Destination {
                     host,
                     port,
-                    user: &spec.user,
+                    user,
                     password: &spec.password,
                 };
                 session.login_through(proxy, site, account).await?;
             }
             None => {
-                session.login(&spec.user, &spec.password, account).await?;
+                session.login(user, &spec.password, account).await?;
             }
         }
+        Ok(session)
+    }
+
+    async fn open_ftp(
+        observer: Arc<PaneObserver>,
+        spec: &ConnectionSpec,
+        host: &str,
+        port: u16,
+    ) -> Result<(Session, Vec<u8>), FtpError> {
+        let mut session = match Self::log_in(observer.clone(), spec, host, port, None).await {
+            // FlashFXP's `!user` login for glftpd, as a site option: the
+            // account has too many connections, and the server is asked to
+            // drop the ones that are dead before letting this one in.
+            Err(error)
+                if spec.options.kill_ghost_logins
+                    && spec.ftp_proxy.is_none()
+                    && !spec.user.starts_with('!')
+                    && is_login_limit(&error) =>
+            {
+                observer.note(&format!(
+                    "{error}. Logging in as !{} to drop dead connections",
+                    spec.user
+                ));
+                let user = format!("!{}", spec.user);
+                // With no dead connection to drop glftpd refuses again, in
+                // a reply that mixes two codes ("230- No dead connections
+                // found" then "530 ...") and cannot be read as one: what is
+                // worth reporting then is the refusal that started this.
+                match Self::log_in(observer, spec, host, port, Some(&user)).await {
+                    Ok(session) => session,
+                    Err(_) => return Err(error),
+                }
+            }
+            other => other?,
+        };
         session.negotiate().await?;
         // glftpd can say, when it refuses an upload as a duplicate, which
         // other files of the folder it already has; it does not announce the
@@ -1415,6 +1527,16 @@ impl Service {
                 self.fail(
                     Some(pane),
                     host_key_message(&host, &algorithm, &fingerprint, changed),
+                );
+                false
+            }
+            Err(Refusal::Outdated { host, reason }) => {
+                self.fail(
+                    Some(pane),
+                    format!(
+                        "{host} offers only encryption that is no longer considered secure \
+                         ({reason})."
+                    ),
                 );
                 false
             }
@@ -2239,6 +2361,8 @@ enum Refusal {
         fingerprint: String,
         changed: bool,
     },
+    /// The site has only encryption the default TLS backend refuses.
+    Outdated { host: String, reason: String },
     /// Asked to stop trying.
     Stopped,
     /// Anything else.
@@ -2298,6 +2422,19 @@ mod tests {
     fn rejected(line: &[u8]) -> FtpError {
         let reply = ReplyParser::new().push_line(line).unwrap().unwrap();
         FtpError::rejected("USER someone", &reply)
+    }
+
+    #[test]
+    fn the_login_limit_of_glftpd_is_told_from_other_refusals() {
+        // As glftpd 2.17 says it, recorded in the lab.
+        assert!(is_login_limit(&rejected(
+            b"530 Sorry, your account is restricted to 1 simultaneous logins."
+        )));
+        assert!(!is_login_limit(&rejected(b"530 Login incorrect.")));
+        assert!(!is_login_limit(&rejected(
+            b"421 Too many simultaneous logins, try later"
+        )));
+        assert!(!is_login_limit(&FtpError::Closed));
     }
 
     #[test]

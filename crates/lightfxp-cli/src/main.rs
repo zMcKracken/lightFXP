@@ -19,10 +19,11 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use lightfxp_engine::fxp::{self, FxpOptions, Side, Unprotectable};
+use lightfxp_engine::{LEGACY_TLS_AVAILABLE, LegacyTls};
 use lightfxp_ftp::{
     AuthMechanism, FtpError, ListMethod, Observer, Security, Session, SessionOptions,
 };
-use lightfxp_net::{Fingerprint, RustlsSession, TlsError, TrustPolicy, certificates_from_pem};
+use lightfxp_net::{Fingerprint, TlsError, TrustPolicy, certificates_from_pem};
 use lightfxp_proto::{EntryKind, Reply};
 
 use lightfxp_config::{Scheme, Site};
@@ -48,6 +49,11 @@ struct Arguments {
     /// Accept the certificate with this SHA-256 fingerprint. May be repeated.
     #[arg(long, global = true, value_name = "FINGERPRINT")]
     trust: Vec<String>,
+
+    /// Reach servers that offer only old TLS versions and ciphers, with the
+    /// legacy backend. What passes over such a connection is less protected.
+    #[arg(long, global = true)]
+    legacy_tls: bool,
 
     /// How to list directories.
     #[arg(long, global = true, value_enum, default_value = "auto")]
@@ -235,6 +241,9 @@ async fn main() -> ExitCode {
 
 async fn run(arguments: &Arguments) -> Result<(), String> {
     let policy = trust_policy(arguments)?;
+    if arguments.legacy_tls && !LEGACY_TLS_AVAILABLE {
+        return Err("--legacy-tls: this build was made without the legacy TLS backend".to_owned());
+    }
     match &arguments.command {
         Action::Ls { site } => list(arguments, &policy, site).await,
         Action::Get {
@@ -301,6 +310,7 @@ async fn run(arguments: &Arguments) -> Result<(), String> {
                 },
                 verbose: arguments.verbose,
                 trust: &policy,
+                legacy_tls: arguments.legacy_tls,
                 host_keys,
                 key: key.as_deref(),
             })
@@ -329,8 +339,9 @@ fn trust_policy(arguments: &Arguments) -> Result<TrustPolicy, String> {
 /// Connects, logs in and negotiates.
 async fn open(arguments: &Arguments, policy: &TrustPolicy, site: &Site) -> Result<Session, String> {
     let secure = |mechanism| -> Result<Security, String> {
-        let tls =
-            Arc::new(RustlsSession::new(&site.host, policy).map_err(|error| error.to_string())?);
+        let legacy = arguments.legacy_tls.then(LegacyTls::widest);
+        let tls = lightfxp_engine::tls_backend(&site.host, policy, legacy.as_ref())
+            .map_err(|error| error.to_string())?;
         Ok(match mechanism {
             Some(mechanism) => Security::Explicit { tls, mechanism },
             None => Security::Implicit { tls },
@@ -390,6 +401,10 @@ fn explain(host: &str, error: &FtpError) -> String {
         }) => format!(
             "{host}: the server's certificate is not trusted ({reason}).\n\
              If you recognise this fingerprint, accept the certificate by adding:\n  --trust {fingerprint}"
+        ),
+        FtpError::Tls(TlsError::Outdated(_)) if LEGACY_TLS_AVAILABLE => format!(
+            "{host}: {error}.\n\
+             To connect with the legacy backend, which still has old TLS versions and ciphers, add:\n  --legacy-tls"
         ),
         other => format!("{host}: {other}"),
     }

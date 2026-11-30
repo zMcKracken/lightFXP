@@ -190,7 +190,9 @@ async fn the_default_backend_refuses_every_legacy_listener_with_a_clear_error() 
             Arc::new(RustlsSession::new(LEGACY, &lab_trust()).unwrap());
         let refused = connect(port, modern).await;
         match refused {
-            Err(FtpError::Tls(TlsError::Handshake(reason))) => {
+            // Told apart from other failures: this is what the offer of
+            // the legacy backend hangs on.
+            Err(FtpError::Tls(TlsError::Outdated(reason))) => {
                 println!("MODERN port {port}: refused, {reason}");
                 assert!(!reason.is_empty());
             }

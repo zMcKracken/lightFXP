@@ -74,7 +74,7 @@ const TEST_SERVICES: [&str; 10] = [
 
 /// The test binaries that need the lab: package and test name.
 /// Package, test binary, and the features it is built with.
-const LAB_TESTS: [(&str, &str, &str); 9] = [
+const LAB_TESTS: [(&str, &str, &str); 11] = [
     ("lightfxp-ftp", "lab", ""),
     ("lightfxp-engine", "lab_fxp", ""),
     ("lightfxp-engine", "lab_queue", "legacy-tls"),
@@ -82,7 +82,9 @@ const LAB_TESTS: [(&str, &str, &str); 9] = [
     ("lightfxp-sftp", "lab", ""),
     ("lightfxp-engine", "lab_sftp", ""),
     ("lightfxp-cli", "lab_sftp", ""),
+    ("lightfxp-cli", "lab_legacy", ""),
     ("lightfxp-gui", "lab_sftp", ""),
+    ("lightfxp-gui", "lab_legacy", ""),
     ("lightfxp-legacy-tls", "lab_legacy", ""),
 ];
 

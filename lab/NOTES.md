@@ -844,7 +844,7 @@ A mirror for the glftpd tarball is mentioned in the silv3rr compose file (`glftp
 | Compatibility case | Covered by | Status |
 |---|---|---|
 | TLS 1.0/1.1-only server | `legacy:21`, `legacy:990` | built, verified |
-| TLS 1.2 with no ECDHE/AEAD | `legacy:2121` | built, verified with OpenSSL client; rustls behaviour untested |
+| TLS 1.2 with no ECDHE/AEAD | `legacy:2121` | built, verified with OpenSSL client; rustls is turned away with the alert `HandshakeFailure` (ports 21 and 990: `ProtocolVersion`), which is what a DrFTPD on an old Java does too: the client tells these apart from other failures and offers the OpenSSL backend |
 | SHA-1 signed certificate | `legacy` | built |
 | Server without FEAT | `legacy:21` (`<Limit FEAT> DenyAll`) | verified: `550 FEAT: Operation not permitted` |
 | FEAT that omits AUTH TLS though TLS works | `vsftpd` | verified |
@@ -1028,3 +1028,19 @@ only ones accepted, and the user `shell`/`shell` has a shell and no chroot.
 - **A relay whose target gives up must close its end at once.** Otherwise the source goes on
   writing into a pipe nobody reads and only its idle timeout (60 s) ends the transfer, with the
   source's connection declared lost.
+
+## 10. glftpd's `!user` login (2026-11-30)
+
+An account with `num_logins 1` and one connection open:
+
+- A second login is refused with `530 Sorry, your account is restricted to 1 simultaneous logins.`
+- Logging in as `!user` drops the account's connections that are **idle**, not dead in any other
+  sense: `230- Killed 1 (idle 2 sec) out of 1 connection.` and the login goes through. A connection
+  left alone for about a second and a half was killed; one that had sent a command 200 ms earlier
+  was not. Another pane, or another program, left connected with the same account is what gets
+  dropped.
+- With nothing idle the answer is `230- No dead connections found.` followed by
+  `530 Sorry, ...`: two codes in one reply. A reader that follows RFC 959 waits for a `230 ` line
+  that never comes, and glftpd then hangs up. LightFXP reports the first refusal.
+- glftpd hangs up, without a reply, on the login of an account created a few milliseconds earlier.
+

@@ -30,6 +30,8 @@ pub(crate) struct Options<'a> {
     pub(crate) verbose: bool,
     /// Certificates accepted in addition to the sites' own.
     pub(crate) trust: &'a TrustPolicy,
+    /// Reach sites with only outdated encryption with the legacy backend.
+    pub(crate) legacy_tls: bool,
     /// SSH host keys accepted in addition to the sites' own, as
     /// `algorithm fingerprint`.
     pub(crate) host_keys: &'a [String],
@@ -139,6 +141,9 @@ fn spec_for(
         .extra_roots
         .extend(trust.extra_roots.iter().cloned());
     spec.trust.pinned.extend(trust.pinned.iter().copied());
+    if options.legacy_tls {
+        spec.allow_legacy_tls();
+    }
     if let Some(sftp) = &mut spec.sftp {
         sftp.host_keys.extend(options.host_keys.iter().cloned());
     }
@@ -247,6 +252,12 @@ pub(crate) async fn run(options: Options<'_>) -> Result<(), String> {
             } => {
                 return Err(format!(
                     "{host}: the certificate is not trusted ({reason}); to accept it: --trust {fingerprint}"
+                ));
+            }
+            Event::EncryptionRefused { host, reason, .. } => {
+                return Err(format!(
+                    "{host}: the server offers only encryption that is no longer considered \
+                     secure ({reason}); to connect with the legacy backend: --legacy-tls"
                 ));
             }
             Event::HostKeyRefused {

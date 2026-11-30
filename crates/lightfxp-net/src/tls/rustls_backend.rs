@@ -24,6 +24,23 @@ use crate::stream::{BoxStream, LenientEof};
 /// and its data connections need very few.
 const SESSION_CACHE_SIZE: usize = 16;
 
+/// Whether a failed handshake means the server has nothing this backend
+/// accepts: it answered with the alert for that, or picked a version or a
+/// cipher suite that was not offered.
+fn is_outdated(error: &std::io::Error) -> bool {
+    use rustls::AlertDescription as Alert;
+    matches!(
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+        Some(
+            rustls::Error::AlertReceived(
+                Alert::HandshakeFailure | Alert::ProtocolVersion | Alert::InsufficientSecurity
+            ) | rustls::Error::PeerIncompatible(_)
+        )
+    )
+}
+
 /// The rustls-backed TLS state of one FTP session.
 pub struct RustlsSession {
     /// One connector for the control and the data connections. rustls resumes
@@ -104,6 +121,7 @@ impl RustlsSession {
                     certificate,
                     reason,
                 },
+                None if is_outdated(&error) => TlsError::Outdated(error.to_string()),
                 None => TlsError::Handshake(error.to_string()),
             })?;
 
@@ -311,4 +329,42 @@ impl ServerCertVerifier for Verifier {
 /// Locks a mutex whose contents stay valid even if a holder panicked.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+
+    use rustls::{AlertDescription, PeerIncompatible};
+
+    use super::is_outdated;
+
+    #[test]
+    fn a_server_with_nothing_in_common_is_told_from_other_failures() {
+        let failed = |error: rustls::Error| Error::new(ErrorKind::InvalidData, error);
+        for alert in [
+            AlertDescription::HandshakeFailure,
+            AlertDescription::ProtocolVersion,
+            AlertDescription::InsufficientSecurity,
+        ] {
+            assert!(
+                is_outdated(&failed(rustls::Error::AlertReceived(alert))),
+                "{alert:?}"
+            );
+        }
+        assert!(is_outdated(&failed(rustls::Error::PeerIncompatible(
+            PeerIncompatible::ServerDoesNotSupportTls12Or13
+        ))));
+
+        // What a server that does not speak TLS at all looks like, a refused
+        // certificate, a dropped connection: none of these is cured by
+        // older encryption.
+        assert!(!is_outdated(&failed(rustls::Error::AlertReceived(
+            AlertDescription::BadCertificate
+        ))));
+        assert!(!is_outdated(&failed(rustls::Error::InvalidMessage(
+            rustls::InvalidMessage::InvalidContentType
+        ))));
+        assert!(!is_outdated(&Error::from(ErrorKind::UnexpectedEof)));
+    }
 }

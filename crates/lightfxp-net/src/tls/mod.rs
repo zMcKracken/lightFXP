@@ -156,6 +156,13 @@ pub enum TlsError {
     /// cipher, a malformed message, a dropped connection.
     #[error("TLS handshake failed: {0}")]
     Handshake(String),
+    /// The server and the default backend have no protocol version or cipher
+    /// in common: the server said so, or chose something this backend does
+    /// not have. Only the legacy backend can reach such a server.
+    #[error(
+        "TLS handshake failed: the server offers only encryption that is no longer considered secure ({0})"
+    )]
+    Outdated(String),
     /// The trust policy cannot be turned into a working configuration.
     #[error("invalid TLS configuration: {0}")]
     Configuration(String),

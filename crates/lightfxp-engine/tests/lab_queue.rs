@@ -871,26 +871,78 @@ async fn a_legacy_site_is_reached_only_when_marked_as_one() {
         return;
     }
 
-    // Not marked: the default backend, which the server turns away.
-    let mut lab = Lab::new(settings.clone());
-    let mut spec = build(
-        &entry(21, ConnectionType::FtpExplicitTls),
-        SiteOptions::default(),
-    )
-    .unwrap();
-    spec.retries = 0;
-    lab.send(Request::Connect {
-        pane: PaneId::Right,
-        spec: Box::new(spec),
-    });
-    let refused = lab
-        .wait("the refusal", |event| match event {
-            Event::Failed { message, .. } => Some(message.clone()),
-            Event::Listing { .. } => panic!("the default backend must not get through"),
-            _ => None,
-        })
-        .await;
-    assert!(refused.contains("TLS handshake failed"), "{refused}");
+    // Not marked: the default backend, which the server turns away. That
+    // is told apart from other failures and handed back with the
+    // connection, so that whoever asked can agree to the legacy backend
+    // and connect again. The listener on 2121 is the kind met in the wild:
+    // TLS 1.2, but with ciphers the default backend does not have.
+    for (port, protocol) in [(21, "TLS 1.1"), (2121, "TLS 1.2")] {
+        let mut lab = Lab::new(settings.clone());
+        let mut spec = build(
+            &entry(port, ConnectionType::FtpExplicitTls),
+            SiteOptions::default(),
+        )
+        .unwrap();
+        assert!(spec.legacy.is_none());
+        // A refusal of this kind is not tried again: there would be a
+        // "Trying again" in the log, and a long wait.
+        spec.retries = 3;
+        lab.send(Request::Connect {
+            pane: PaneId::Right,
+            spec: Box::new(spec),
+        });
+        let (mut spec, reason) = lab
+            .wait("the refusal", |event| match event {
+                Event::EncryptionRefused {
+                    pane: PaneId::Right,
+                    spec,
+                    host,
+                    reason,
+                } => {
+                    assert_eq!(host, "10.213.77.51");
+                    Some((spec.clone(), reason.clone()))
+                }
+                Event::Failed { message, .. } => panic!("port {port}: {message}"),
+                Event::Listing { .. } => panic!("the default backend must not get through"),
+                _ => None,
+            })
+            .await;
+        println!("LEGACY port {port}: refused by the default backend, {reason}");
+        assert!(
+            !lab.log
+                .iter()
+                .any(|(_, text)| text.contains("Trying again")),
+            "port {port}: {:?}",
+            lab.log
+        );
+        assert!(
+            lab.log
+                .iter()
+                .any(|(_, text)| text.contains("no longer considered secure")),
+            "port {port}: the log says why"
+        );
+
+        // Agreed to: the same connection, marked, gets through.
+        assert!(spec.allow_legacy_tls());
+        assert_eq!(spec.legacy, Some(lightfxp_engine::LegacyTls::widest()));
+        lab.send(Request::Connect {
+            pane: PaneId::Right,
+            spec,
+        });
+        let security = lab
+            .wait("the old site", |event| match event {
+                Event::PaneOpened { security, .. } => Some(security.clone()),
+                Event::Failed { message, .. } => panic!("port {port}: {message}"),
+                Event::EncryptionRefused { .. } => panic!("port {port}: asked twice"),
+                _ => None,
+            })
+            .await;
+        assert_eq!(
+            security,
+            lightfxp_engine::PaneSecurity::Encrypted(protocol.to_owned()),
+            "port {port}"
+        );
+    }
 
     // Marked: each of the three old listeners, with a release up and back.
     for (port, connection, protocol) in [
@@ -963,5 +1015,238 @@ async fn a_legacy_site_is_reached_only_when_marked_as_one() {
         });
         lab.send(Request::Start);
         assert_eq!(lab.finished().await.1, 0, "port {port}: {:?}", lab.errors());
+    }
+}
+
+/// The last line of a reply: three digits and a space.
+async fn reply(
+    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>>,
+) -> Option<String> {
+    loop {
+        let line = lines.next_line().await.ok()??;
+        let bytes = line.as_bytes();
+        if bytes.len() >= 4 && bytes[..3].iter().all(u8::is_ascii_digit) && bytes[3] == b' ' {
+            return Some(line);
+        }
+    }
+}
+
+/// A plain connection to a lab server, logged in and kept busy with `NOOP`
+/// until told to go quiet: what another client of the same account looks
+/// like to the server.
+struct Holder {
+    quiet: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<bool>,
+}
+
+impl Holder {
+    async fn log_in(server: Server, user: &str, password: &str) -> Self {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let stream = tokio::net::TcpStream::connect((server.host, server.port))
+            .await
+            .unwrap();
+        let (reading, mut writing) = stream.into_split();
+        let mut lines = BufReader::new(reading).lines();
+        reply(&mut lines).await.unwrap();
+        for command in [format!("USER {user}"), format!("PASS {password}")] {
+            writing
+                .write_all(format!("{command}\r\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        reply(&mut lines).await.unwrap();
+        let logged_in = reply(&mut lines).await.unwrap();
+        assert!(logged_in.starts_with("230"), "{logged_in}");
+        let (quiet, mut told) = tokio::sync::watch::channel(false);
+        // Returns whether the server was still answering at the end.
+        let task = tokio::spawn(async move {
+            loop {
+                if *told.borrow() {
+                    // Quiet from now on: only watch for the server hanging up.
+                    return lines.next_line().await.ok().flatten().is_some();
+                }
+                if writing.write_all(b"NOOP\r\n").await.is_err()
+                    || reply(&mut lines).await.is_none()
+                {
+                    return false;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_millis(150)) => {}
+                    _ = told.changed() => {}
+                }
+            }
+        });
+        Self { quiet, task }
+    }
+
+    fn go_quiet(&self) {
+        let _ = self.quiet.send(true);
+    }
+}
+
+/// glftpd lets an account in only so many times at once, and offers
+/// `!user` to drop the connections of that account that it takes for dead.
+/// Recorded in the lab: dead means idle for more than a second or so
+/// ("Killed 1 (idle 2 sec) out of 1 connection"); with none idle it answers
+/// "230- No dead connections found" followed by "530 ...", two codes in
+/// one reply, and hangs up. The refusal reported is then the first one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn an_account_at_its_login_limit_is_asked_to_drop_dead_connections_if_the_site_says_so() {
+    let mut settings = settings();
+    settings.site.retry_count = 0;
+    let user = format!("g{}", std::process::id() % 1_000_000);
+    let as_user = |name: &str, password: &str, kill_ghosts: bool| {
+        let mut made = spec(GL2, &settings);
+        made.user = name.to_owned();
+        made.password = password.to_owned();
+        made.options.kill_ghost_logins = kill_ghosts;
+        made
+    };
+
+    // The site operator makes an account that may log in once.
+    let mut admin = Lab::new(settings.clone());
+    admin.send(Request::Connect {
+        pane: PaneId::Left,
+        spec: Box::new(as_user("glftpd", "glftpd", false)),
+    });
+    admin.listing(PaneId::Left).await;
+    for line in [
+        format!("SITE ADDUSER {user} secret1 *@10.213.77.*"),
+        format!("SITE CHANGE {user} num_logins 1"),
+    ] {
+        admin.send(Request::Raw {
+            pane: PaneId::Left,
+            line,
+        });
+    }
+    // The limit is in place before anyone logs in: the answer awaited is
+    // the one to the second command.
+    let mut changing = false;
+    admin
+        .wait("the account to be set up", |event| match event {
+            Event::Log {
+                kind: LogKind::Command,
+                text,
+                ..
+            } => {
+                changing |= text.starts_with("SITE CHANGE");
+                None
+            }
+            Event::Log {
+                kind: LogKind::Reply,
+                text,
+                ..
+            } => (changing && text.starts_with("200 ")).then_some(()),
+            Event::Failed { message, .. } => panic!("{message}"),
+            _ => None,
+        })
+        .await;
+    // glftpd hangs up on an account made a moment ago.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    // Its one login is taken by a client that is busy.
+    let holder = Holder::log_in(GL2, &user, "secret1").await;
+    let users_asked = |lab: &Lab| -> Vec<String> {
+        lab.commands()
+            .into_iter()
+            .filter(|command| command.starts_with("USER "))
+            .map(str::to_owned)
+            .collect()
+    };
+    for kill_ghosts in [false, true] {
+        let mut second = Lab::new(settings.clone());
+        second.send(Request::Connect {
+            pane: PaneId::Right,
+            spec: Box::new(as_user(&user, "secret1", kill_ghosts)),
+        });
+        let refusal = second
+            .wait("the refusal", |event| match event {
+                Event::Failed { message, .. } => Some(message.clone()),
+                Event::Listing { .. } => panic!("let in beside a connection that is in use"),
+                _ => None,
+            })
+            .await;
+        assert!(refusal.contains("simultaneous logins"), "{refusal}");
+        if kill_ghosts {
+            assert_eq!(
+                users_asked(&second),
+                [format!("USER {user}"), format!("USER !{user}")],
+                "once as itself, then once asking for dead connections to go"
+            );
+        } else {
+            assert_eq!(
+                users_asked(&second),
+                [format!("USER {user}")],
+                "not unless the site says so"
+            );
+        }
+    }
+
+    // The other client goes idle. Without the option it still holds the
+    // account; with it, glftpd takes the idle connection for dead.
+    holder.go_quiet();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut without = Lab::new(settings.clone());
+    without.send(Request::Connect {
+        pane: PaneId::Right,
+        spec: Box::new(as_user(&user, "secret1", false)),
+    });
+    without
+        .wait("the refusal", |event| match event {
+            Event::Failed { message, .. } => message.contains("simultaneous logins").then_some(()),
+            Event::Listing { .. } => panic!("the limit was not enforced"),
+            _ => None,
+        })
+        .await;
+    let mut with = Lab::new(settings.clone());
+    with.send(Request::Connect {
+        pane: PaneId::Right,
+        spec: Box::new(as_user(&user, "secret1", true)),
+    });
+    with.listing(PaneId::Right).await;
+    assert_eq!(
+        users_asked(&with),
+        [format!("USER {user}"), format!("USER !{user}")]
+    );
+    assert!(
+        with.log.iter().any(|(_, text)| text.contains("Killed 1")),
+        "what glftpd did is in the log: {:?}",
+        with.log
+    );
+    let still_answering = tokio::time::timeout(Duration::from_secs(10), holder.task)
+        .await
+        .expect("the idle connection ends")
+        .unwrap();
+    assert!(!still_answering, "the idle connection was the one dropped");
+
+    // An account that is online is not purged: the one connection left goes first.
+    with.send(Request::Disconnect {
+        pane: PaneId::Right,
+    });
+    drop(with);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    admin.log.clear();
+    for line in [format!("SITE DELUSER {user}"), format!("SITE PURGE {user}")] {
+        admin.send(Request::Raw {
+            pane: PaneId::Left,
+            line,
+        });
+    }
+    // Tidying up is not what is being tested: it is given a moment, and
+    // what the server said is shown if it did not happen.
+    let removed = tokio::time::timeout(
+        Duration::from_secs(15),
+        admin.wait("the account to be removed", |event| match event {
+            Event::Log { text, .. } => {
+                (text.contains("purge") && !text.contains("Failed purge")).then_some(())
+            }
+            Event::Failed { .. } => Some(()),
+            _ => None,
+        }),
+    )
+    .await;
+    if removed.is_err() {
+        eprintln!("the account {user} was not removed: {:?}", admin.log);
     }
 }

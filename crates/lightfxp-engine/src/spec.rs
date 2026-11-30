@@ -44,6 +44,20 @@ pub struct LegacyTls {
     pub ciphers: String,
 }
 
+impl LegacyTls {
+    /// Everything the legacy backend has: TLS 1.0 and later, every cipher.
+    /// What a site is given when nothing more is known about it than that
+    /// the default backend cannot reach it. The newest version the server
+    /// has is still the one that gets used.
+    #[must_use]
+    pub const fn widest() -> Self {
+        Self {
+            oldest: TlsFloor::Tls10,
+            ciphers: String::new(),
+        }
+    }
+}
+
 /// Whether this build can reach sites that need the legacy TLS backend.
 pub const LEGACY_TLS_AVAILABLE: bool = cfg!(feature = "legacy-tls");
 
@@ -165,6 +179,20 @@ pub struct Credentials {
 }
 
 impl ConnectionSpec {
+    /// Marks an encrypted FTP connection for the legacy TLS backend, unless
+    /// it is marked already. Returns whether the connection is now one for
+    /// that backend: not for a clear connection or an SFTP one, and not in
+    /// a build made without it.
+    pub fn allow_legacy_tls(&mut self) -> bool {
+        if !LEGACY_TLS_AVAILABLE || self.sftp.is_some() || self.protection == Protection::None {
+            return false;
+        }
+        if self.legacy.is_none() {
+            self.legacy = Some(LegacyTls::widest());
+        }
+        true
+    }
+
     /// The connection for an address typed in the quick-connect box or on
     /// the command line, using the global options.
     #[must_use]
@@ -925,6 +953,38 @@ mod tests {
             spec(&entry, SiteOptions::default()).unwrap_err(),
             SpecError::NoAddress
         );
+    }
+
+    #[test]
+    fn only_an_encrypted_ftp_connection_can_be_marked_for_the_legacy_backend() {
+        let settings = Settings::default();
+        let address =
+            |text: &str| ConnectionSpec::from_address(&Site::parse(text).unwrap(), &settings, &[]);
+        for encrypted in ["ftpes://old.example.net", "ftps://old.example.net"] {
+            let mut spec = address(encrypted);
+            assert!(spec.legacy.is_none());
+            assert_eq!(spec.allow_legacy_tls(), LEGACY_TLS_AVAILABLE, "{encrypted}");
+            assert_eq!(
+                spec.legacy,
+                LEGACY_TLS_AVAILABLE.then(LegacyTls::widest),
+                "{encrypted}"
+            );
+        }
+        for other in ["ftp://old.example.net", "sftp://old.example.net"] {
+            let mut spec = address(other);
+            assert!(!spec.allow_legacy_tls(), "{other}");
+            assert!(spec.legacy.is_none(), "{other}");
+        }
+        // A site that says what it wants keeps it.
+        let mut spec = address("ftpes://old.example.net");
+        let chosen = LegacyTls {
+            oldest: TlsFloor::Tls11,
+            ciphers: "AES128-SHA".to_owned(),
+        };
+        spec.legacy = Some(chosen.clone());
+        if spec.allow_legacy_tls() {
+            assert_eq!(spec.legacy, Some(chosen));
+        }
     }
 
     #[test]

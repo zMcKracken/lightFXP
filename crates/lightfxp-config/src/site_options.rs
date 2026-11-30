@@ -194,7 +194,9 @@ inheritable! {
 
         // ---- glftpd ----------------------------------------------------
         /// When the site says the account has too many connections, log in
-        /// again as `!user` to drop the stale ones. LightFXP extension.
+        /// again as `!user`: glftpd then drops the connections of the account
+        /// that have sat idle for more than a second or so, which includes
+        /// another pane or another program left connected. LightFXP extension.
         kill_ghost_logins: bool = false,
     }
 }

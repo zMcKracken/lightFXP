@@ -57,7 +57,7 @@ Cose non ancora decise o non ancora verificate. Ogni voce dice entro quale fase 
 
 ## Opzioni memorizzate ma non ancora applicate (2026-11-30)
 
-Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **110 su 266 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
+Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salvate, ma **109 su 266 non producono ancora alcun effetto**: nessuna parte del programma, fuori dalla configurazione, le legge. L'elenco è ricavato cercando ogni chiave nel codice di motore, sessioni, interfaccia e CLI, quindi è per difetto: una chiave letta ma applicata solo in parte non compare.
 
 | Sezione | Quante | Chiavi |
 |---|---|---|
@@ -75,6 +75,6 @@ Tutte le opzioni si possono vedere e modificare dall'interfaccia e vengono salva
 | `FileBrowser` | 8 di 15 | `autosize_file_columns`, `autosize_queue_columns`, `full_row_select`, `grid_lines`, `tree_auto_expand`, `tree_double_click`, `folders_in_selection_size`, `delete_to_bin` |
 | `Fonts` | 4 di 5 | `application`, `file_list`, `status`, `graph` |
 | `Graph` | 12 di 13 | `clear_on_connect`, `monitor`, `scale`, `no_hint`, `grid`, `maximum_kbps`, `colour_transfer`, `colour_text`, `colour_grid`, `colour_border`, `colour_graph_background`, `colour_background` |
-| `SiteOptions` | 13 di 61 | `cache_directories`, `cache_refresh_on_transfer`, `cache_expiry_minutes`, `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `http_url`, `http_root_path`, `sftp_version`, `kill_ghost_logins` |
+| `SiteOptions` | 12 di 61 | `cache_directories`, `cache_refresh_on_transfer`, `cache_expiry_minutes`, `strict_character_encoding`, `noop_during_transfer`, `noop_during_transfer_interval_seconds`, `clear_command_channel`, `tls_compression`, `simultaneous_transfers`, `http_url`, `http_root_path`, `sftp_version` |
 
 Come leggerlo: molte sono aspetti dell'interfaccia (colori, caratteri, grafico, albero delle cartelle, barra di sistema), altre sono intere funzioni ancora da scrivere (suoni, visualizza e modifica, aggiornamenti, monitor degli appunti, cache delle cartelle, trasferimenti simultanei, `CCC`, NOOP durante il trasferimento, programma da eseguire dopo un trasferimento). `sftp_version` e `tls_compression` non avranno effetto per scelta (vedi T11 e la fase 8).
