@@ -160,3 +160,11 @@ keys-show-public = Öffentlichen Schlüssel anzeigen
 keys-name-taken = Es gibt bereits einen Schlüssel mit diesem Namen.
 keys-no-name = Der Schlüssel braucht einen Namen.
 keys-done = Der Schlüssel { $name } liegt im Tresor.
+
+commands-title = Eigene Befehle
+commands-command = Befehl
+commands-menu = Menü (Ebenen durch / getrennt)
+commands-shortcut = Tastenkürzel
+commands-add = Befehl hinzufügen
+commands-unsupported = „{ $step }“ in einem eigenen Befehl ist noch nicht verfügbar.
+commands-run = Ausführen

@@ -194,6 +194,10 @@ pub enum Request {
         /// Where the queue is saved as it changes, if anywhere.
         autosave: Option<PathBuf>,
     },
+    /// FlashFXP's `Delay` in a custom command: do nothing for a while, so
+    /// that what was asked before has time to take effect. Never more than
+    /// a minute.
+    Wait(Duration),
     /// FlashFXP "Session > Transfer Mode".
     SetTransferMode(TransferMode),
     /// FlashFXP "Session > Speed Limits": limits for this session, in KB/s,
@@ -911,6 +915,9 @@ impl Service {
                 if ident.enabled && !ident.only_while_connecting {
                     self.start_ident().await;
                 }
+            }
+            Request::Wait(pause) => {
+                tokio::time::sleep(pause.min(Duration::from_secs(60))).await;
             }
             Request::SetTransferMode(mode) => self.mode = mode,
             Request::SetSpeedLimits { download, upload } => {

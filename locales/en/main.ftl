@@ -161,3 +161,11 @@ keys-show-public = Show public key
 keys-name-taken = There is already a key with this name.
 keys-no-name = The key needs a name.
 keys-done = Key { $name } is in the vault.
+
+commands-title = Custom commands
+commands-command = Command
+commands-menu = Menu (levels separated by /)
+commands-shortcut = Shortcut
+commands-add = Add a command
+commands-unsupported = "{ $step }" in a custom command is not available yet.
+commands-run = Run

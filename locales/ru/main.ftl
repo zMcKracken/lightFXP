@@ -161,3 +161,11 @@ keys-show-public = Показать открытый ключ
 keys-name-taken = Ключ с таким названием уже есть.
 keys-no-name = Ключу нужно название.
 keys-done = Ключ { $name } сохранён в хранилище.
+
+commands-title = Пользовательские команды
+commands-command = Команда
+commands-menu = Меню (уровни через /)
+commands-shortcut = Сочетание клавиш
+commands-add = Добавить команду
+commands-unsupported = «{ $step }» в пользовательской команде пока недоступно.
+commands-run = Выполнить

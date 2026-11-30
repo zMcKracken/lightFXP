@@ -146,6 +146,14 @@ struct ProxyPrompt {
     password: String,
 }
 
+/// A custom command that asks something before it runs.
+struct CommandPrompt {
+    index: usize,
+    name: String,
+    questions: Vec<String>,
+    answers: Vec<String>,
+}
+
 /// The key manager: what is being typed in it, and what it has to say.
 #[derive(Default)]
 struct KeyManager {
@@ -204,6 +212,9 @@ pub struct App {
     file_prompt: Option<FilePrompt>,
     import: Option<ImportWindow>,
     key_manager: Option<KeyManager>,
+    command_prompt: Option<CommandPrompt>,
+    /// The custom commands being edited, when their window is open.
+    commands_editor: Option<Vec<lightfxp_config::CustomCommand>>,
     /// FlashFXP "Logging": the files of this session, and the settings
     /// they were started with.
     session_log: Option<(lightfxp_config::settings::Logging, SessionLog)>,
@@ -253,6 +264,8 @@ impl App {
             file_prompt: None,
             import: None,
             key_manager: None,
+            command_prompt: None,
+            commands_editor: None,
             session_log: None,
             logged_activity: Activity::Session,
             raw_command: String::new(),
@@ -322,6 +335,12 @@ impl App {
         self.profile
             .store()
             .map(|store| store.folder().join("queue.toml"))
+    }
+
+    /// What the status bar is saying about something that went wrong.
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     /// Asks for a fresh listing of a pane.
@@ -1271,6 +1290,220 @@ impl App {
         entered
     }
 
+    /// Runs a custom command of the Commands menu on the active pane. One
+    /// that asks something asks first.
+    pub fn run_command(&mut self, index: usize) {
+        let Some(command) = self.profile.commands.commands.get(index) else {
+            return;
+        };
+        let questions = lightfxp_config::commands::questions(&command.command);
+        if questions.is_empty() {
+            self.execute_command(index, Vec::new());
+        } else {
+            self.command_prompt = Some(CommandPrompt {
+                index,
+                name: command.name.clone(),
+                answers: vec![String::new(); questions.len()],
+                questions,
+            });
+        }
+    }
+
+    /// What the custom command waiting for answers asks, if one is.
+    #[must_use]
+    pub fn command_questions(&self) -> Option<&[String]> {
+        self.command_prompt
+            .as_ref()
+            .map(|prompt| prompt.questions.as_slice())
+    }
+
+    /// Answers the questions of a custom command, in order: `None` gives up.
+    pub fn answer_command(&mut self, answers: Option<Vec<String>>) {
+        if let (Some(prompt), Some(answers)) = (self.command_prompt.take(), answers) {
+            self.execute_command(prompt.index, answers);
+        }
+    }
+
+    /// Works out what a custom command does with what is selected, and
+    /// asks the engine for each step in order.
+    fn execute_command(&mut self, index: usize, answers: Vec<String>) {
+        use lightfxp_config::commands::{Context, Item, Step, plan};
+        let Some(command) = self.profile.commands.commands.get(index) else {
+            return;
+        };
+        let text = command.command.clone();
+        let mut pane = self.active;
+        let view = self.pane_mut(pane);
+        let context = Context {
+            items: view
+                .selected
+                .iter()
+                .filter_map(|index| view.rows.get(*index))
+                .map(|row| {
+                    // The owner column holds "owner group".
+                    let mut parts = row.owner.splitn(2, ' ');
+                    Item {
+                        name: row.name.clone(),
+                        owner: parts.next().unwrap_or_default().to_owned(),
+                        group: parts.next().unwrap_or_default().to_owned(),
+                    }
+                })
+                .collect(),
+            path: view.path.clone(),
+            answers,
+            ..Context::default()
+        };
+        let steps = match plan(&text, &context) {
+            Ok(steps) => steps,
+            Err(error) => {
+                self.notice = Some(error.to_string());
+                return;
+            }
+        };
+        self.notice = None;
+        for step in steps {
+            let unsupported = match step {
+                Step::Send(line) => {
+                    self.send(Request::Raw { pane, line });
+                    None
+                }
+                Step::Delay(pause) => {
+                    self.send(Request::Wait(pause));
+                    None
+                }
+                Step::List(_) => {
+                    self.send(Request::Refresh { pane });
+                    None
+                }
+                Step::ChangeDirectory(path) => {
+                    self.send(Request::ChangeDirectory {
+                        pane,
+                        path: path.into_bytes(),
+                    });
+                    None
+                }
+                Step::Switch => {
+                    pane = pane.other();
+                    None
+                }
+                Step::Compare => Some("Compare"),
+                Step::Window(_) => Some("&window"),
+                Step::ListToWindow(_) => Some("&list"),
+            };
+            if let Some(step) = unsupported {
+                let text = self
+                    .i18n
+                    .t_with("commands-unsupported", &[("step", step.into())]);
+                self.log.push(LogLine {
+                    side: LogSide::App,
+                    kind: LogKind::Info,
+                    text,
+                    time: clock(),
+                });
+            }
+        }
+    }
+
+    /// Opens the editor of the custom commands on a copy of them.
+    pub fn open_commands_editor(&mut self) {
+        self.commands_editor = Some(self.profile.commands.commands.clone());
+    }
+
+    /// Replaces the custom commands and writes them to disk. Commands
+    /// without a name or without a text are left out.
+    pub fn save_commands(&mut self, commands: Vec<lightfxp_config::CustomCommand>) {
+        self.profile.commands.commands = commands
+            .into_iter()
+            .filter(|command| !command.name.trim().is_empty() && !command.command.trim().is_empty())
+            .collect();
+        if let Err(error) = self.profile.save_commands() {
+            self.notice = Some(error.to_string());
+        }
+    }
+
+    /// The question window of a custom command, and the editor of them all.
+    fn command_windows(&mut self, ctx: &egui::Context) {
+        let i18n = &self.i18n;
+        if let Some(prompt) = &mut self.command_prompt {
+            let mut decision = None;
+            egui::Window::new(&prompt.name)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    egui::Grid::new("command_questions")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            for (question, answer) in
+                                prompt.questions.iter().zip(&mut prompt.answers)
+                            {
+                                let label = ui.label(question).id;
+                                ui.add(egui::TextEdit::singleline(answer).desired_width(260.0))
+                                    .labelled_by(label);
+                                ui.end_row();
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(i18n.t("commands-run")).clicked() {
+                            decision = Some(Some(prompt.answers.clone()));
+                        }
+                        if ui.button(i18n.t("action-cancel")).clicked() {
+                            decision = Some(None);
+                        }
+                    });
+                });
+            if let Some(answers) = decision {
+                self.answer_command(answers);
+            }
+        }
+
+        let i18n = &self.i18n;
+        let Some(commands) = &mut self.commands_editor else {
+            return;
+        };
+        let mut open = true;
+        let (mut save, mut cancel) = (false, false);
+        egui::Window::new(i18n.t("commands-title"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([760.0, 480.0])
+            .show(ctx, |ui| {
+                egui::Panel::bottom("commands_buttons").show(ui, |ui| {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        save = ui.button(i18n.t("action-save")).clicked();
+                        cancel = ui.button(i18n.t("action-cancel")).clicked();
+                        if ui.button(i18n.t("commands-add")).clicked() {
+                            commands.push(lightfxp_config::CustomCommand::default());
+                        }
+                    });
+                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut remove = None;
+                        for (index, command) in commands.iter_mut().enumerate() {
+                            ui.group(|ui| {
+                                if command_fields(ui, command, index, i18n) {
+                                    remove = Some(index);
+                                }
+                            });
+                        }
+                        if let Some(index) = remove {
+                            commands.remove(index);
+                        }
+                    });
+            });
+        if save {
+            if let Some(commands) = self.commands_editor.take() {
+                self.save_commands(commands);
+            }
+        } else if cancel || !open {
+            self.commands_editor = None;
+        }
+    }
+
     /// Opens the key manager.
     pub fn open_key_manager(&mut self) {
         self.key_manager = Some(KeyManager::default());
@@ -1925,6 +2158,7 @@ impl App {
         self.file_prompt_window(&ctx);
         self.import_window(&ctx);
         self.key_manager_window(&ctx);
+        self.command_windows(&ctx);
         self.certificate_window(&ctx);
         self.host_key_window(&ctx);
         self.vault_window(&ctx);
@@ -2277,6 +2511,8 @@ impl App {
         let mut show_raw_line = false;
         let mut open_import = false;
         let mut open_keys = false;
+        let mut edit_commands = false;
+        let mut run_command = None;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -2310,7 +2546,11 @@ impl App {
             });
             ui.menu_button(t("menu-commands"), |ui| {
                 show_raw_line |= ui.button(t("menu-commands-raw")).clicked();
-                let _ = ui.button(t("menu-commands-edit"));
+                edit_commands |= ui.button(t("menu-commands-edit")).clicked();
+                ui.separator();
+                if let Some(index) = commands_menu(ui, &self.profile.commands.commands, &[]) {
+                    run_command = Some(index);
+                }
             });
             ui.menu_button(t("menu-tools"), |ui| {
                 let _ = ui.button(t("menu-tools-compare"));
@@ -2361,6 +2601,12 @@ impl App {
         }
         if open_keys {
             self.open_key_manager();
+        }
+        if edit_commands {
+            self.open_commands_editor();
+        }
+        if let Some(index) = run_command {
+            self.run_command(index);
         }
         if show_raw_line {
             // FlashFXP "View > Raw Command Line": shown from now on.
@@ -2517,4 +2763,94 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+}
+
+/// The custom commands as nested menus, by the submenu each is under.
+/// Returns the position of the one clicked.
+fn commands_menu(
+    ui: &mut egui::Ui,
+    commands: &[lightfxp_config::CustomCommand],
+    under: &[String],
+) -> Option<usize> {
+    let mut clicked = None;
+    // Submenus first, in the order their first command appears.
+    let mut submenus: Vec<&String> = Vec::new();
+    for command in commands {
+        if command.menu.len() > under.len()
+            && command.menu.starts_with(under)
+            && let Some(next) = command.menu.get(under.len())
+            && !submenus.contains(&next)
+        {
+            submenus.push(next);
+        }
+    }
+    for name in submenus {
+        let mut deeper = under.to_vec();
+        deeper.push(name.clone());
+        ui.menu_button(name, |ui| {
+            if let Some(index) = commands_menu(ui, commands, &deeper) {
+                clicked = Some(index);
+            }
+        });
+    }
+    for (index, command) in commands.iter().enumerate() {
+        if command.menu == under && ui.button(&command.name).clicked() {
+            clicked = Some(index);
+            ui.close();
+        }
+    }
+    clicked
+}
+
+/// The fields of one custom command in the editor. Returns whether it is
+/// to be removed.
+fn command_fields(
+    ui: &mut egui::Ui,
+    command: &mut lightfxp_config::CustomCommand,
+    index: usize,
+    i18n: &I18n,
+) -> bool {
+    let mut remove = false;
+    egui::Grid::new(("command_editor", index))
+        .num_columns(2)
+        .spacing([10.0, 5.0])
+        .show(ui, |ui| {
+            let label = ui.label(i18n.t("prefs-proxy-name")).id;
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut command.name).desired_width(300.0))
+                    .labelled_by(label);
+                remove = ui.button(i18n.t("action-delete")).clicked();
+            });
+            ui.end_row();
+            let label = ui.label(i18n.t("commands-command")).id;
+            ui.add(
+                egui::TextEdit::multiline(&mut command.command)
+                    .code_editor()
+                    .desired_rows(1)
+                    .desired_width(520.0),
+            )
+            .labelled_by(label);
+            ui.end_row();
+            // The submenu is typed as one line: "glftpd/Statistics".
+            let label = ui.label(i18n.t("commands-menu")).id;
+            let mut menu = command.menu.join("/");
+            if ui
+                .add(egui::TextEdit::singleline(&mut menu).desired_width(300.0))
+                .labelled_by(label)
+                .changed()
+            {
+                command.menu = menu
+                    .split('/')
+                    .map(str::trim)
+                    .filter(|level| !level.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            ui.end_row();
+            let label = ui.label(i18n.t("commands-shortcut")).id;
+            ui.add(egui::TextEdit::singleline(&mut command.shortcut).desired_width(160.0))
+                .labelled_by(label);
+            ui.end_row();
+        });
+    remove
 }

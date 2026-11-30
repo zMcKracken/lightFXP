@@ -160,3 +160,11 @@ keys-show-public = Mostrar clave pública
 keys-name-taken = Ya existe una clave con este nombre.
 keys-no-name = La clave necesita un nombre.
 keys-done = La clave { $name } está en el almacén.
+
+commands-title = Comandos personalizados
+commands-command = Comando
+commands-menu = Menú (niveles separados por /)
+commands-shortcut = Atajo
+commands-add = Añadir un comando
+commands-unsupported = "{ $step }" en un comando personalizado aún no está disponible.
+commands-run = Ejecutar

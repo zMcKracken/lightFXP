@@ -689,3 +689,168 @@ fn the_session_and_the_transfers_are_logged_to_files_when_asked() {
     harness.run_steps(20);
     assert_eq!(std::fs::metadata(&session).unwrap().len(), size);
 }
+
+#[test]
+fn custom_commands_ask_their_questions_and_run_on_what_is_selected() {
+    use lightfxp_config::{CustomCommand, Store};
+    use lightfxp_gui::profile::Profile;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("UPPER.TXT"), b"x").unwrap();
+    std::fs::create_dir(remote.path().join("sub")).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let app = App::with_profile(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+        Profile::load(Store::at(data.path())).unwrap(),
+    );
+    // A fresh installation has the usual commands of glftpd sites.
+    let position = |app: &App, name: &str| {
+        app.profile
+            .commands
+            .commands
+            .iter()
+            .position(|command| command.name == name)
+            .unwrap_or_else(|| panic!("there is a command called {name}"))
+    };
+    assert!(app.profile.commands.commands.len() > 20);
+    assert!(
+        app.profile
+            .commands
+            .commands
+            .iter()
+            .all(|command| command.menu == ["glftpd"])
+    );
+    let mut harness = connected(&server_runtime, local.path(), remote.path(), app);
+    wait_until(&mut harness, "the listing", |app| {
+        names(app, PaneId::Right).len() == 2
+    });
+    let sent = |app: &App, line: &str| app.log.iter().any(|logged| logged.text == line);
+
+    // One that asks nothing goes at once, to the active pane's site.
+    let who = position(harness.state(), "Who is online");
+    harness.state_mut().run_command(who);
+    assert!(harness.state().command_questions().is_none());
+    wait_until(&mut harness, "SITE WHO", |app| sent(app, "SITE WHO"));
+
+    // One that asks: the question is on screen, and the answer goes in.
+    let newest = position(harness.state(), "Newest directories");
+    harness.state_mut().run_command(newest);
+    assert_eq!(
+        harness.state().command_questions(),
+        Some(&["How many".to_owned()][..])
+    );
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.state_mut().answer_command(None);
+    harness.run_steps(3);
+    assert!(
+        !sent(harness.state(), "SITE NEW "),
+        "given up: nothing is sent"
+    );
+    harness.state_mut().run_command(newest);
+    harness
+        .state_mut()
+        .answer_command(Some(vec!["5".to_owned()]));
+    wait_until(&mut harness, "SITE NEW 5", |app| sent(app, "SITE NEW 5"));
+
+    // One that works on what is selected says so when nothing is.
+    let lower = position(harness.state(), "Rename to lower case");
+    harness.state_mut().right.selected.clear();
+    harness.state_mut().run_command(lower);
+    assert!(
+        harness
+            .state()
+            .notice()
+            .is_some_and(|notice| notice.contains("nothing is selected")),
+        "{:?}",
+        harness.state().notice()
+    );
+    // With a selection its two lines go together, and the file is renamed.
+    select(harness.state_mut(), PaneId::Right, "UPPER.TXT");
+    harness.state_mut().run_command(lower);
+    assert!(harness.state().notice().is_none());
+    wait_until(&mut harness, "the rename", |app| {
+        sent(app, "RNTO upper.txt")
+    });
+    assert!(sent(harness.state(), "RNFR UPPER.TXT"));
+    harness.state_mut().refresh(PaneId::Right);
+    wait_until(&mut harness, "the new name", |app| {
+        names(app, PaneId::Right).contains(&"upper.txt".to_owned())
+    });
+
+    // Commands of one's own: what the editor saves replaces the list, a
+    // command without a name or a text is left out, and the file is written.
+    harness.state_mut().open_commands_editor();
+    harness.run_steps(2);
+    let command = |name: &str, text: &str| CustomCommand {
+        name: name.to_owned(),
+        command: text.to_owned(),
+        shortcut: String::new(),
+        menu: vec!["Mine".to_owned(), "Deep".to_owned()],
+    };
+    harness.state_mut().save_commands(vec![
+        command("Go and look", "&cd /sub\nDelay 0.05\nList\nNOOP"),
+        command("Not yet", "Compare"),
+        command("", "SITE WHO"),
+        command("No text", "  "),
+    ]);
+    assert_eq!(harness.state().profile.commands.commands.len(), 2);
+    let on_disk = std::fs::read_to_string(data.path().join("commands.toml")).unwrap();
+    assert!(
+        on_disk.contains("Go and look") && !on_disk.contains("No text"),
+        "{on_disk}"
+    );
+    // The menus draw with the new list.
+    harness.run_steps(2);
+
+    harness.state_mut().active = PaneId::Right;
+    harness.state_mut().run_command(0);
+    wait_until(&mut harness, "the folder to be entered", |app| {
+        app.right.path == "/sub"
+    });
+    wait_until(&mut harness, "the command after the pause", |app| {
+        sent(app, "NOOP")
+    });
+    // A step that cannot be done yet is said in the log, not dropped in silence.
+    harness.state_mut().run_command(1);
+    assert!(
+        harness
+            .state()
+            .log
+            .iter()
+            .any(|line| line.text.contains("\"Compare\"") && line.text.contains("not available")),
+        "{:?}",
+        harness.state().log.last()
+    );
+
+    // Another run has the list that was saved, not the starting one; and a
+    // list emptied on purpose stays empty.
+    drop(harness);
+    let again = Profile::load(Store::at(data.path())).unwrap();
+    let kept: Vec<&str> = again
+        .commands
+        .commands
+        .iter()
+        .map(|command| command.name.as_str())
+        .collect();
+    assert_eq!(kept, ["Go and look", "Not yet"]);
+    let mut app = App::with_profile(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+        again,
+    );
+    app.save_commands(Vec::new());
+    assert!(
+        Profile::load(Store::at(data.path()))
+            .unwrap()
+            .commands
+            .commands
+            .is_empty()
+    );
+}

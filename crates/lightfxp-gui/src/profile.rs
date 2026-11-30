@@ -7,7 +7,9 @@
 
 use lightfxp_config::keeper::{KeeperError, MasterPasswordKeeper};
 use lightfxp_config::vault::KdfParameters;
-use lightfxp_config::{Settings, SiteBook, SiteEntry, StorageError, Store, Vault, VaultError};
+use lightfxp_config::{
+    CommandBook, Settings, SiteBook, SiteEntry, StorageError, Store, Vault, VaultError,
+};
 
 /// Where the vault stands.
 pub enum VaultState {
@@ -26,12 +28,21 @@ pub struct Profile {
     pub settings: Settings,
     /// The Site Manager's contents.
     pub book: SiteBook,
+    /// The custom commands of the Commands menu.
+    pub commands: CommandBook,
     /// Passwords and keys.
     pub vault: VaultState,
     /// How hard new vaults are to unlock; lowered by tests to stay quick.
     pub kdf: KdfParameters,
     /// Where the master password can be left so the vault unlocks by itself.
     keeper: Option<Box<dyn MasterPasswordKeeper>>,
+}
+
+/// The commands a fresh installation has: the usual ones of glftpd sites.
+fn starting_commands() -> CommandBook {
+    let mut book = CommandBook::new();
+    book.commands = CommandBook::glftpd();
+    book
 }
 
 impl Profile {
@@ -42,6 +53,7 @@ impl Profile {
             store: None,
             settings: Settings::new(),
             book: SiteBook::new(),
+            commands: starting_commands(),
             vault: VaultState::Absent,
             kdf: KdfParameters::STANDARD,
             keeper: None,
@@ -105,9 +117,17 @@ impl Profile {
     /// Reads the profile kept in a data folder. Missing files give a fresh
     /// profile; a file that cannot be understood is an error and is left alone.
     pub fn load(store: Store) -> Result<Self, StorageError> {
+        // An installation that never kept commands starts with the set
+        // for glftpd; one that emptied its list keeps it empty.
+        let commands = if store.folder().join("commands.toml").exists() {
+            store.load_commands()?
+        } else {
+            starting_commands()
+        };
         Ok(Self {
             settings: store.load_settings()?,
             book: store.load_sites()?,
+            commands,
             vault: if store.has_vault() {
                 VaultState::Locked
             } else {
@@ -130,6 +150,13 @@ impl Profile {
         self.store
             .as_ref()
             .map_or(Ok(()), |store| store.save_settings(&self.settings))
+    }
+
+    /// Writes the custom commands.
+    pub fn save_commands(&self) -> Result<(), StorageError> {
+        self.store
+            .as_ref()
+            .map_or(Ok(()), |store| store.save_commands(&self.commands))
     }
 
     /// Writes the sites.
