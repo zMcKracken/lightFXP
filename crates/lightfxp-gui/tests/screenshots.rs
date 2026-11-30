@@ -404,3 +404,12 @@ fn transfer_graph_italian() {
     }
     render("graph-dark-it", app);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn folder_trees_italian() {
+    let mut app = App::demo(Language::Italian);
+    app.profile.settings.interface.show_left_tree = true;
+    app.profile.settings.interface.show_right_tree = true;
+    render("tree-dark-it", app);
+}

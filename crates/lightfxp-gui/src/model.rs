@@ -68,6 +68,8 @@ pub struct Pane {
     pub selected: BTreeSet<usize>,
     /// Whether hidden files are shown here, for the mark in the menu.
     pub show_hidden: bool,
+    /// FlashFXP "Folder Tree": what is known of the folders here.
+    pub tree: crate::tree::FolderTree,
 }
 
 impl Pane {
@@ -87,6 +89,28 @@ impl Pane {
             };
             (count + 1, bytes.saturating_add(size))
         })
+    }
+
+    /// How paths are written here: a site's way, or this computer's.
+    #[must_use]
+    pub fn paths(&self) -> crate::tree::Paths {
+        if self.security == Security::Local {
+            crate::tree::Paths::Computer
+        } else {
+            crate::tree::Paths::Site
+        }
+    }
+
+    /// Tells the folder tree what the list shows now. With `expand`,
+    /// FlashFXP's "Auto expand folders", the folder shown is opened in it.
+    pub fn learn_folders(&mut self, expand: bool) {
+        let folders = self
+            .rows
+            .iter()
+            .filter(|row| row.kind == FileKind::Folder)
+            .map(|row| row.name.clone())
+            .collect();
+        self.tree.visited(self.paths(), &self.path, folders, expand);
     }
 
     /// Whether there is a folder above the one shown: what the `..` row
@@ -711,6 +735,7 @@ mod tests {
             ],
             selected: [0, 1, 3, 4, 99].into(),
             show_hidden: true,
+            tree: crate::tree::FolderTree::default(),
         };
         // Four rows that exist; the folder's own size left out by default.
         assert_eq!(pane.selection_total(false), (4, 1007));

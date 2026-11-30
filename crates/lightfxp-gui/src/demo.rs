@@ -59,14 +59,17 @@ pub fn left_pane() -> Pane {
     rows.push(file("demo.project-lfxp.nfo", 4096, "2026-11-29 18:21"));
     rows.push(file("demo.project-lfxp.sfv", 1280, "2026-11-29 18:21"));
     rows.extend(archive_parts("demo.project-lfxp", 9, "2026-11-29 18:28"));
-    Pane {
+    let mut pane = Pane {
         title: "glftpd-one".to_owned(),
         security: Security::Encrypted("TLS 1.3".to_owned()),
         path: "/site/incoming/Demo.Project.2026-LFXP".to_owned(),
         rows,
         selected: BTreeSet::from([5, 6, 7]),
         show_hidden: true,
-    }
+        tree: crate::tree::FolderTree::default(),
+    };
+    pane.learn_folders(true);
+    pane
 }
 
 /// The right pane: the same directory, half transferred, on the second lab server.
@@ -76,14 +79,17 @@ pub fn right_pane() -> Pane {
     rows.push(file("demo.project-lfxp.nfo", 4096, "2026-11-29 18:31"));
     rows.push(file("demo.project-lfxp.sfv", 1280, "2026-11-29 18:31"));
     rows.extend(archive_parts("demo.project-lfxp", 3, "2026-11-29 18:33"));
-    Pane {
+    let mut pane = Pane {
         title: "glftpd-two".to_owned(),
         security: Security::Encrypted("TLS 1.3".to_owned()),
         path: "/site/incoming/Demo.Project.2026-LFXP".to_owned(),
         rows,
         selected: BTreeSet::new(),
         show_hidden: true,
-    }
+        tree: crate::tree::FolderTree::default(),
+    };
+    pane.learn_folders(true);
+    pane
 }
 
 /// A queue in the middle of a site-to-site transfer.

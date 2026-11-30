@@ -23,6 +23,18 @@ pub struct UrlBase {
 }
 
 impl UrlBase {
+    /// Whether this is the connection an address of that scheme's usual
+    /// kind leads to: the same host, whatever the case, and the same port.
+    #[must_use]
+    pub fn is_at(&self, host: &str, port: u16) -> bool {
+        let usual = match self.scheme {
+            "sftp" => 22,
+            "ftps" => 990,
+            _ => 21,
+        };
+        self.host.eq_ignore_ascii_case(host) && self.port.unwrap_or(usual) == port
+    }
+
     /// What a connection's addresses start with.
     #[must_use]
     pub fn of(spec: &ConnectionSpec) -> Self {

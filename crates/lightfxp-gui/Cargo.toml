@@ -24,6 +24,10 @@ legacy-tls = ["lightfxp-engine/legacy-tls"]
 vendored-openssl = ["legacy-tls", "lightfxp-engine/vendored-openssl"]
 
 [dependencies]
+# Reads the clipboard for the URL clipboard monitor (the program itself,
+# never the library or its tests). On Wayland this needs the compositor's
+# data-control protocol, which is what lets a window not in front read it.
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 # Local dates and times: when the schedule of the queue is typed and shown.
 jiff = "1.0.3"
 eframe = "0.37.0"

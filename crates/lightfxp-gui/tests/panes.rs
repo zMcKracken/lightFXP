@@ -1728,3 +1728,381 @@ fn the_program_starts_on_the_transfer_view_of_the_log_and_cuts_long_menus_if_tol
     assert!(harness.query_by_label("Five").is_none());
     assert_eq!(harness.query_all_by_label("More").count(), 2);
 }
+
+/// Clicks the leftmost widget with this label, `times` in one frame (the
+/// harness lets a quarter of a second pass at every event it is given,
+/// which would make separate clicks of them): with the tree beside the
+/// list, that is the one in the tree.
+fn click_leftmost(harness: &mut Harness<'_, App>, label: &str, times: usize) {
+    let at = harness
+        .query_all_by_label(label)
+        .min_by(|one, other| one.rect().left().total_cmp(&other.rect().left()))
+        .unwrap_or_else(|| panic!("nothing labelled {label:?}"))
+        .rect()
+        .center();
+    harness.hover_at(at);
+    harness.run_steps(4);
+    for _ in 0..times {
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+    harness.step();
+}
+
+#[test]
+fn the_folder_tree_shows_the_way_to_where_a_pane_is_and_goes_where_it_is_told() {
+    use lightfxp_config::choices::Orientation;
+
+    let data = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(local.path().join("alpha/deep")).unwrap();
+    std::fs::create_dir_all(local.path().join("beta/inner")).unwrap();
+    std::fs::write(local.path().join("plain.txt"), b"plain").unwrap();
+    let shown = local
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let count = |harness: &Harness<'_, App>, label: &str| harness.query_all_by_label(label).count();
+    let lefts = |harness: &Harness<'_, App>, label: &str| {
+        let mut lefts: Vec<f32> = harness
+            .query_all_by_label(label)
+            .map(|node| node.rect().left())
+            .collect();
+        lefts.sort_by(f32::total_cmp);
+        lefts
+    };
+
+    let mut harness = harness_for(app_at(data.path()));
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    wait_until(&mut harness, "the local listing", |app| {
+        names(app, PaneId::Left) == ["alpha", "beta", "plain.txt"]
+    });
+    harness.run();
+    // Not shown until asked for.
+    assert_eq!(count(&harness, "alpha"), 1, "the list alone");
+    assert_eq!(count(&harness, &shown), 0);
+    let list_alone = lefts(&harness, "plain.txt")[0];
+
+    // From the View menu, and kept.
+    harness.get_by_label("View").click();
+    harness.run_steps(3);
+    harness.get_by_label("Left Folder Tree").click();
+    harness.run_steps(4);
+    assert!(harness.state().profile.settings.interface.show_left_tree);
+    let kept = std::fs::read_to_string(data.path().join("settings.toml")).unwrap();
+    assert!(kept.contains("show_left_tree = true"), "{kept}");
+    // The way down to the folder shown, which keeps its branches to itself.
+    assert_eq!(count(&harness, &shown), 1);
+    assert_eq!(count(&harness, "alpha"), 1);
+    // The tree is beside the list, which moved over to make room.
+    assert!(lefts(&harness, "plain.txt")[0] > list_alone + 60.0);
+
+    // The triangle brings the branches out, and puts them away.
+    harness
+        .get_by_label(&format!("Show the folders in {shown}"))
+        .click();
+    harness.run_steps(3);
+    assert_eq!(count(&harness, "alpha"), 2, "in the tree and in the list");
+    assert_eq!(count(&harness, "plain.txt"), 1, "files are not in the tree");
+    let (in_tree, in_list) = (lefts(&harness, "alpha")[0], lefts(&harness, "alpha")[1]);
+    assert!(in_tree + 60.0 < in_list, "{in_tree} {in_list}");
+    harness
+        .get_by_label(&format!("Hide the folders in {shown}"))
+        .click();
+    harness.run_steps(3);
+    assert_eq!(count(&harness, "alpha"), 1);
+    harness
+        .get_by_label(&format!("Show the folders in {shown}"))
+        .click();
+    harness.run_steps(3);
+
+    // A click on a folder of the tree goes there. Without "Auto expand
+    // folders" what is in it shows in the list alone.
+    click_leftmost(&mut harness, "alpha", 1);
+    wait_until(&mut harness, "the folder chosen in the tree", |app| {
+        names(app, PaneId::Left) == ["deep"]
+    });
+    harness.run();
+    assert_eq!(
+        harness.state().left.path,
+        local.path().join("alpha").to_string_lossy()
+    );
+    assert_eq!(count(&harness, "deep"), 1);
+    assert_eq!(
+        count(&harness, "beta"),
+        1,
+        "the folders beside it stay in sight"
+    );
+
+    // With it, the folder gone to opens.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .file_browser
+        .tree_auto_expand = true;
+    click_leftmost(&mut harness, "beta", 1);
+    wait_until(&mut harness, "the second folder", |app| {
+        names(app, PaneId::Left) == ["inner"]
+    });
+    harness.run();
+    assert_eq!(count(&harness, "inner"), 2);
+
+    // "Double click to change folder": one click picks, and goes nowhere.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .file_browser
+        .tree_double_click = true;
+    click_leftmost(&mut harness, "alpha", 1);
+    harness.run_steps(6);
+    std::thread::sleep(Duration::from_millis(150));
+    harness.run_steps(4);
+    assert_eq!(names(harness.state(), PaneId::Left), ["inner"]);
+    assert_eq!(
+        harness.state().left.tree.picked.as_deref(),
+        Some(&*local.path().join("alpha").to_string_lossy())
+    );
+    // Two do.
+    click_leftmost(&mut harness, "alpha", 2);
+    wait_until(&mut harness, "the folder double clicked", |app| {
+        names(app, PaneId::Left) == ["deep"]
+    });
+    harness.run();
+    assert_eq!(harness.state().left.tree.picked, None);
+    assert_eq!(count(&harness, "deep"), 2, "opened, as the preferences say");
+
+    // "Layout: Folder Tree": above the list instead of beside it.
+    assert!(lefts(&harness, "deep")[1] > list_alone + 60.0);
+    harness.state_mut().profile.settings.interface.folder_tree = Orientation::Vertical;
+    harness.run_steps(5);
+    assert_eq!(count(&harness, "deep"), 2);
+    // The list has the whole width of the pane again.
+    let list_row = harness
+        .query_all_by_label("deep")
+        .max_by(|one, other| one.rect().top().total_cmp(&other.rect().top()))
+        .unwrap()
+        .rect();
+    assert!((list_row.left() - list_alone).abs() < 2.0, "{list_row:?}");
+
+    // A pane that shows nothing has no tree, asked for or not; and every
+    // language has the words.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .interface
+        .show_right_tree = true;
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(3);
+        harness.render().unwrap();
+    }
+    assert_eq!(count(&harness, "deep"), 2);
+}
+
+#[test]
+fn the_address_of_a_file_copied_on_this_computer_is_queued_or_transferred() {
+    use lightfxp_gui::model::LogKind;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(remote.path().join("pub")).unwrap();
+    std::fs::create_dir_all(remote.path().join("deep/er")).unwrap();
+    std::fs::write(remote.path().join("pub/file.bin"), b"the file").unwrap();
+    std::fs::write(remote.path().join("pub/other.bin"), b"the other").unwrap();
+    std::fs::write(remote.path().join("deep/more.bin"), b"more").unwrap();
+    let port = start_server(&server_runtime, remote.path().to_owned()).port();
+    let at = |path: &str| format!("ftp://127.0.0.1:{port}{path}");
+    let logins = |app: &App| {
+        app.log
+            .iter()
+            .filter(|line| line.kind == LogKind::Command && line.text.starts_with("USER "))
+            .count()
+    };
+
+    let mut harness = harness_for(app_at(data.path()));
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    wait_until(&mut harness, "the local listing", |app| {
+        app.left.path == local.path().to_string_lossy()
+    });
+    // On unless the preferences say otherwise; nothing reads the clipboard
+    // until something feeds the monitor, which this test does by hand.
+    assert!(harness.state().clipboard_on);
+    let mut feed = harness.state_mut().watch_clipboard();
+    assert!(feed.wanted());
+
+    // What was copied before the program looked is left alone.
+    assert!(!feed.seen(Some(&at("/pub/other.bin"))));
+    harness.run_steps(4);
+    assert_eq!(harness.state().right.security, Security::Offline);
+    assert!(harness.state().queue.is_empty());
+
+    // A copy: the pane that shows nothing connects, goes to the folder,
+    // and the file is queued towards the other pane. Nothing starts.
+    assert!(feed.seen(Some(&at("/pub/file.bin"))));
+    wait_until(&mut harness, "the copied file in the queue", |app| {
+        app.queue.len() == 1
+    });
+    harness.run_steps(6);
+    {
+        let app = harness.state();
+        assert_eq!(app.right.security, Security::Plain);
+        assert_eq!(app.right.path, "/pub");
+        assert_eq!(names(app, PaneId::Right), ["file.bin", "other.bin"]);
+        assert_eq!(app.right.selected.iter().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(app.queue[0].name, "file.bin");
+        assert_eq!(
+            app.notice(),
+            Some("Copied address: file.bin added to the queue")
+        );
+        assert_eq!(logins(app), 1);
+    }
+    assert!(
+        !local.path().join("file.bin").exists(),
+        "queued, not started"
+    );
+
+    // Another address of the same site: the pane goes there as it is.
+    assert!(feed.seen(Some(&at("/deep/more.bin"))));
+    wait_until(&mut harness, "the second copied file", |app| {
+        app.queue.len() == 2 && app.right.path == "/deep"
+    });
+    assert_eq!(logins(harness.state()), 1, "no second connection");
+
+    // An address that ends at a folder shows it, and queues nothing.
+    assert!(feed.seen(Some(&at("/deep/er/"))));
+    wait_until(&mut harness, "the copied folder", |app| {
+        app.right.path == "/deep/er"
+    });
+    harness.run_steps(4);
+    assert_eq!(harness.state().queue.len(), 2);
+
+    // A file that is not there is said to be missing.
+    assert!(feed.seen(Some(&at("/pub/gone.bin"))));
+    wait_until(&mut harness, "the missing file", |app| {
+        app.notice() == Some("Copied address: gone.bin is not there")
+    });
+    assert_eq!(harness.state().queue.len(), 2);
+
+    // "Auto Transfer": the file comes over at once.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .actions
+        .clipboard_auto_transfer = true;
+    assert!(feed.seen(Some(&at("/pub/other.bin"))));
+    wait_until(&mut harness, "the file transferred by itself", |_| {
+        std::fs::read(local.path().join("other.bin")).is_ok_and(|bytes| bytes == b"the other")
+    });
+
+    // Off from the Tools menu, and remembered: the clipboard is no longer
+    // to be read, and nothing is taken up.
+    harness.get_by_label("Tools").click();
+    harness.run_steps(3);
+    harness.get_by_label("URL Clipboard Monitor").click();
+    harness.run_steps(4);
+    assert!(!harness.state().clipboard_on);
+    assert!(!feed.wanted());
+    feed.rest();
+    let kept = std::fs::read_to_string(data.path().join("remembered.toml")).unwrap();
+    assert!(kept.contains("clipboard_monitor = false"), "{kept}");
+    let queued = harness.state().queue.len();
+    harness.state_mut().address_copied("not an address");
+    harness.run_steps(4);
+    assert_eq!(harness.state().queue.len(), queued);
+
+    // "Use previous setting": the next run starts as this one was left.
+    {
+        use lightfxp_config::choices::ClipboardMonitor;
+        let mut again = Profile::load(Store::at(data.path())).unwrap();
+        assert_eq!(again.remembered.clipboard_monitor, Some(false));
+        again.settings.actions.clipboard_monitor = ClipboardMonitor::Previous;
+        again.kdf = QUICK;
+        let app = App::with_profile(
+            Language::English,
+            Live::start(egui::Context::default()).unwrap(),
+            again,
+        );
+        assert!(!app.clipboard_on);
+    }
+
+    // Both panes on a site, and the address on a third: asked first. A
+    // password in the address is not shown.
+    harness.state_mut().set_clipboard_monitor(true);
+    harness.run_steps(3);
+    assert!(feed.wanted());
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Left;
+        app.quick_connect = at("/pub");
+        app.connect();
+    }
+    wait_until(&mut harness, "a site on the left as well", |app| {
+        app.left.security == Security::Plain && app.left.path == "/pub"
+    });
+    let elsewhere = format!("ftp://someone:hunter2@localhost:{port}/deep/more.bin");
+    assert!(!feed.seen(Some("x")));
+    assert!(feed.seen(Some(&elsewhere)));
+    harness.run_steps(4);
+    assert!(harness.state().clipboard_question.is_some());
+    assert_eq!(harness.state().right.path, "/pub", "nothing done yet");
+    assert!(
+        harness
+            .query_by_label_contains(&format!("ftp://someone@localhost:{port}/deep/more.bin"))
+            .is_some()
+    );
+    assert!(harness.query_by_label_contains("hunter2").is_none());
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(3);
+        harness.render().unwrap();
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+    harness.run_steps(3);
+    harness.get_by_label("Ignore").click();
+    harness.run_steps(4);
+    assert!(harness.state().clipboard_question.is_none());
+    assert_eq!(harness.state().right.title, "127.0.0.1");
+
+    // Asked again, and told to go ahead: the right pane leaves its site.
+    harness.state_mut().address_copied(&elsewhere);
+    harness.run_steps(4);
+    harness.get_by_label("Connect the right pane").click();
+    wait_until(
+        &mut harness,
+        "the right pane on the address copied",
+        |app| {
+            app.right.title == "localhost"
+                && app.right.path == "/deep"
+                && app
+                    .queue
+                    .iter()
+                    .any(|item| item.name == "more.bin" && item.source == "localhost")
+        },
+    );
+    assert!(
+        harness
+            .state()
+            .log
+            .iter()
+            .all(|line| !line.text.contains("hunter2")),
+        "the password is never written in the log"
+    );
+}

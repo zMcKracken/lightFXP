@@ -69,11 +69,45 @@ fn main() -> eframe::Result {
                 );
                 // A real run: "On Transfer Complete" may turn the computer off.
                 app.allow_power_actions();
+                // And the clipboard is read, while the monitor is on.
+                watch_clipboard(app.watch_clipboard(), creation.egui_ctx.clone());
                 app
             };
             Ok(Box::new(app))
         }),
     )
+}
+
+/// FlashFXP "URL Clipboard Monitor": about once a second, while the
+/// monitor is on, tells it what text the clipboard holds. It takes up the
+/// addresses of sites and lets go of everything else. Ends with the
+/// application.
+fn watch_clipboard(mut feed: lightfxp_gui::clipboard::Feed, ctx: egui::Context) {
+    let watching = move || {
+        let mut clipboard: Option<arboard::Clipboard> = None;
+        while feed.listened_to() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if !feed.wanted() {
+                // Off: the clipboard is not touched at all.
+                feed.rest();
+                clipboard = None;
+                continue;
+            }
+            if clipboard.is_none() {
+                clipboard = arboard::Clipboard::new().ok();
+            }
+            let text = clipboard
+                .as_mut()
+                .and_then(|clipboard| clipboard.get_text().ok());
+            if feed.seen(text.as_deref()) {
+                ctx.request_repaint();
+            }
+        }
+    };
+    // Without the thread there is no monitor, and everything else works.
+    let _ = std::thread::Builder::new()
+        .name("clipboard".to_owned())
+        .spawn(watching);
 }
 
 /// The way of drawing a name on the command line stands for.

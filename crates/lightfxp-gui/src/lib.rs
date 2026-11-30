@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod caption;
+pub mod clipboard;
 pub mod demo;
 pub mod edits;
 pub mod format;
@@ -19,6 +20,7 @@ pub mod model;
 pub mod power;
 pub mod profile;
 pub mod theme;
+pub mod tree;
 pub mod ui;
 pub mod url;
 

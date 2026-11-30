@@ -55,6 +55,9 @@ pub struct Remembered {
     /// FlashFXP "Remember edit history": the files of sites edited
     /// lately, newest first, as the site's name and the file's path.
     pub edit_history: Vec<(String, String)>,
+    /// FlashFXP "URL Clipboard Monitor: Use previous setting": whether the
+    /// monitor was on when it was last turned on or off by hand.
+    pub clipboard_monitor: Option<bool>,
 }
 
 impl Remembered {

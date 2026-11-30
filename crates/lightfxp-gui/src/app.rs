@@ -312,6 +312,19 @@ pub struct App {
     pub log_view: model::LogView,
     /// The panes a connection is being made for, left then right.
     connecting: [bool; 2],
+    /// FlashFXP "URL Clipboard Monitor": where the addresses copied on
+    /// this computer arrive, once something feeds it.
+    clipboard: Option<crate::clipboard::Watch>,
+    /// Whether the monitor is on now: the Tools menu turns it on and off.
+    pub clipboard_on: bool,
+    /// The setting the monitor was last made to follow.
+    clipboard_setting: lightfxp_config::choices::ClipboardMonitor,
+    /// The file of an address copied, still to be taken once its pane
+    /// shows the folder it is in.
+    copied_file: Option<CopiedFile>,
+    /// An address copied that needs a pane which shows another site: the
+    /// pane, and the address, asked about first.
+    pub clipboard_question: Option<(PaneId, String)>,
     /// What the icon of the window last showed, once it was given one.
     icon_shown: Option<crate::icon::Shown>,
     /// FlashFXP "Transfer Graph": the speed over the last minutes.
@@ -427,6 +440,12 @@ impl App {
             pane_areas: [egui::Rect::NOTHING; 2],
             log_view: model::LogView::Session,
             connecting: [false; 2],
+            clipboard: None,
+            // The demonstration watches nothing.
+            clipboard_on: false,
+            clipboard_setting: lightfxp_config::choices::ClipboardMonitor::Off,
+            copied_file: None,
+            clipboard_question: None,
             icon_shown: None,
             speed_graph: crate::graph::SpeedGraph::default(),
             graph_read_at: None,
@@ -486,6 +505,7 @@ impl App {
             rows: Vec::new(),
             selected: BTreeSet::new(),
             show_hidden: false,
+            tree: crate::tree::FolderTree::default(),
         };
         live.send(Request::OpenLocal {
             pane: PaneId::Left,
@@ -507,6 +527,9 @@ impl App {
         app.site_manager.open = app.profile.settings.behaviour.open_site_manager_on_startup;
         app.apply_settings();
         app.restore_queue();
+        // FlashFXP "URL Clipboard Monitor": off, on, or as it was left.
+        app.clipboard_setting = app.profile.settings.actions.clipboard_monitor;
+        app.clipboard_on = clipboard_at_start(&app.profile);
         // FlashFXP "Start with Error/Transfer Status".
         if app.profile.settings.behaviour.start_with_transfer_status {
             app.log_view = model::LogView::Transfers;
@@ -1079,6 +1102,15 @@ impl App {
             } => self.set_connecting(*pane, false),
             _ => {}
         }
+        // Nor is the file of an address copied waited for where the
+        // connection or the folder could not be had.
+        if let Event::PaneClosed { pane }
+        | Event::Failed {
+            pane: Some(pane), ..
+        } = &event
+        {
+            let _ = self.copied_file.take_if(|wanted| wanted.pane == *pane);
+        }
         match event {
             Event::PaneOpened {
                 pane,
@@ -1086,6 +1118,7 @@ impl App {
                 security,
             } => {
                 let view = self.pane_mut(pane);
+                view.tree = crate::tree::FolderTree::default();
                 view.title = title;
                 view.security = match security {
                     PaneSecurity::Local => Security::Local,
@@ -1135,6 +1168,7 @@ impl App {
                 view.path.clear();
                 view.rows.clear();
                 view.selected.clear();
+                view.tree = crate::tree::FolderTree::default();
             }
             Event::Listing {
                 pane,
@@ -1147,10 +1181,15 @@ impl App {
                     rows.retain(|row| !row.name.starts_with('.'));
                 }
                 model::sort_rows(&mut rows, self.sorting(local));
+                // FlashFXP "Folder Tree: Auto expand folders".
+                let expand = self.profile.settings.file_browser.tree_auto_expand;
                 let view = self.pane_mut(pane);
                 view.path = String::from_utf8_lossy(&path).into_owned();
                 view.rows = rows;
                 view.selected.clear();
+                view.learn_folders(expand);
+                self.copied_file_listed(pane);
+                let view = self.pane_mut(pane);
                 // Where the next run starts, if it is to start where this one was.
                 let shown = view.path.clone();
                 if local && self.profile.remembered.local_folder != shown {
@@ -1420,30 +1459,232 @@ impl App {
                 self.notice = None;
                 // A password typed into the address must not stay on screen.
                 self.quick_connect = site.without_password();
-                // FlashFXP "Include Quick Connect sites in history".
-                if self.profile.settings.behaviour.quick_connect_in_history {
-                    self.remember_quick_connect(&site);
-                }
-                // A typed address goes through the default proxy, like a site
-                // that leaves the choice to the preferences.
-                let settings = &self.profile.settings;
-                let choice = ProxyChoice::Global;
-                let proxy_password = self.proxy_password(&choice);
-                let spec = ConnectionSpec::from_address(&site, settings, &self.trusted).through(
-                    settings,
-                    &choice,
-                    proxy_password.as_deref(),
-                );
-                match spec {
-                    Ok(spec) => self.connect_pane(self.active, Box::new(spec)),
-                    Err(error) => self.notice = Some(error.to_string()),
-                }
+                self.connect_address(self.active, &site);
             }
             Err(error) => {
                 self.notice = Some(self.i18n.t_with(
                     "status-address-invalid",
                     &[("reason", error.to_string().into())],
                 ));
+            }
+        }
+    }
+
+    /// Connects a pane to an address: one typed, or one copied.
+    fn connect_address(&mut self, pane: PaneId, site: &Site) {
+        // FlashFXP "Include Quick Connect sites in history".
+        if self.profile.settings.behaviour.quick_connect_in_history {
+            self.remember_quick_connect(site);
+        }
+        // An address goes through the default proxy, like a site that
+        // leaves the choice to the preferences.
+        let settings = &self.profile.settings;
+        let choice = ProxyChoice::Global;
+        let proxy_password = self.proxy_password(&choice);
+        let spec = ConnectionSpec::from_address(site, settings, &self.trusted).through(
+            settings,
+            &choice,
+            proxy_password.as_deref(),
+        );
+        match spec {
+            Ok(spec) => self.connect_pane(pane, Box::new(spec)),
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// FlashFXP "URL Clipboard Monitor": starts taking up the addresses
+    /// copied on this computer. Returns the end to tell what the
+    /// clipboard holds; nothing reads the clipboard until something does
+    /// that, which only the real program does.
+    pub fn watch_clipboard(&mut self) -> crate::clipboard::Feed {
+        let (feed, watch) = crate::clipboard::monitor();
+        watch.set_wanted(self.clipboard_on);
+        self.clipboard = Some(watch);
+        feed
+    }
+
+    /// Turns the monitor on or off, and remembers which for "Use previous
+    /// setting".
+    pub fn set_clipboard_monitor(&mut self, on: bool) {
+        self.clipboard_on = on;
+        if self.profile.remembered.clipboard_monitor != Some(on) {
+            self.profile.remembered.clipboard_monitor = Some(on);
+            self.profile.save_remembered();
+        }
+    }
+
+    /// Takes up an address that was copied since the last frame.
+    fn follow_clipboard(&mut self) {
+        // A change of the preference is followed; saving the others
+        // leaves what the menu chose.
+        let setting = self.profile.settings.actions.clipboard_monitor;
+        if setting != self.clipboard_setting {
+            self.clipboard_setting = setting;
+            self.clipboard_on = clipboard_at_start(&self.profile);
+        }
+        let Some(watch) = &self.clipboard else {
+            return;
+        };
+        watch.set_wanted(self.clipboard_on);
+        let copied = watch.take();
+        if let Some(address) = copied.filter(|_| self.clipboard_on) {
+            self.address_copied(&address);
+        }
+    }
+
+    /// What is done with the address of a site that was copied: the pane
+    /// that is on that site, or one that shows no site, goes to the folder
+    /// the address is in, and the file it names is queued towards the
+    /// other pane (transferred, with "Auto Transfer"). A pane on another
+    /// site is not taken from it without asking.
+    pub fn address_copied(&mut self, address: &str) {
+        let Ok(site) = Site::parse(address) else {
+            return;
+        };
+        let on_a_site =
+            |view: &Pane| matches!(view.security, Security::Plain | Security::Encrypted(_));
+        let there = PaneId::BOTH.into_iter().find(|pane| {
+            let (view, base) = match pane {
+                PaneId::Left => (&self.left, self.url_bases.first()),
+                PaneId::Right => (&self.right, self.url_bases.get(1)),
+            };
+            on_a_site(view)
+                && base
+                    .and_then(Option::as_ref)
+                    .is_some_and(|base| base.is_at(&site.host, site.port))
+        });
+        if let Some(pane) = there {
+            return self.take_copied(pane, &site, false);
+        }
+        let (left, right) = (on_a_site(&self.left), on_a_site(&self.right));
+        match (left, right) {
+            // Room for it: the right pane first, as a site usually is.
+            (_, false) => self.take_copied(PaneId::Right, &site, true),
+            (false, true) if self.left.security == Security::Offline => {
+                self.take_copied(PaneId::Left, &site, true);
+            }
+            // A site would have to be left: the one opposite this
+            // computer's files, or the right one of two.
+            _ => self.clipboard_question = Some((PaneId::Right, address.to_owned())),
+        }
+    }
+
+    /// Goes where an address copied points, in that pane, connecting it
+    /// first if it is not there yet.
+    fn take_copied(&mut self, pane: PaneId, site: &Site, connect: bool) {
+        let (folder, name) = crate::clipboard::folder_and_file(&site.path);
+        self.copied_file = name.map(|name| CopiedFile {
+            pane,
+            folder: folder.clone(),
+            name,
+            sought: connect,
+        });
+        self.notice = Some(self.i18n.t_with(
+            "clipboard-taken",
+            &[("address", site.without_password().into())],
+        ));
+        if connect {
+            // The connection starts in the folder, not at the file.
+            let mut site = site.clone();
+            site.path.clone_from(&folder);
+            self.connect_address(pane, &site);
+        } else if !folder.is_empty() {
+            self.send(Request::ChangeDirectory { pane, path: folder });
+        } else {
+            self.send(Request::Refresh { pane });
+        }
+    }
+
+    /// A pane was listed: if the file of an address copied was waited for
+    /// there, it is queued or transferred now.
+    fn copied_file_listed(&mut self, pane: PaneId) {
+        let Some(wanted) = self.copied_file.take_if(|wanted| wanted.pane == pane) else {
+            return;
+        };
+        let view = self.pane_mut(pane);
+        let same_folder = |one: &[u8], other: &[u8]| {
+            let trimmed = |path: &[u8]| {
+                let mut path = path.to_vec();
+                while path.len() > 1 && path.ends_with(b"/") {
+                    path.pop();
+                }
+                path
+            };
+            trimmed(one) == trimmed(other)
+        };
+        let here = wanted.folder.is_empty() || same_folder(view.path.as_bytes(), &wanted.folder);
+        let found = view
+            .rows
+            .iter()
+            .position(|row| row.raw_name == wanted.name)
+            .filter(|_| here);
+        let shown = String::from_utf8_lossy(&wanted.name).into_owned();
+        match found {
+            Some(index) => {
+                view.selected = BTreeSet::from([index]);
+                self.active = pane;
+                // FlashFXP "Clipboard > Auto Transfer".
+                if self.profile.settings.actions.clipboard_auto_transfer {
+                    self.transfer_selection();
+                } else {
+                    self.queue_selection();
+                }
+                self.notice = Some(
+                    self.i18n
+                        .t_with("clipboard-queued", &[("name", shown.into())]),
+                );
+            }
+            // The connection began somewhere else: the folder once more.
+            None if !here && wanted.sought => {
+                let folder = wanted.folder.clone();
+                self.copied_file = Some(CopiedFile {
+                    sought: false,
+                    ..wanted
+                });
+                self.send(Request::ChangeDirectory { pane, path: folder });
+            }
+            None => {
+                self.notice = Some(
+                    self.i18n
+                        .t_with("clipboard-not-found", &[("name", shown.into())]),
+                );
+            }
+        }
+    }
+
+    /// Asks before a pane leaves its site for an address copied.
+    fn clipboard_window(&mut self, ctx: &egui::Context) {
+        self.follow_clipboard();
+        let Some((pane, address)) = &self.clipboard_question else {
+            return;
+        };
+        let (pane, address) = (*pane, address.clone());
+        let Ok(site) = Site::parse(&address) else {
+            self.clipboard_question = None;
+            return;
+        };
+        let mut answer = None;
+        egui::Window::new(self.i18n.t("clipboard-title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(self.i18n.t("clipboard-ask"));
+                ui.add(egui::Label::new(RichText::new(site.without_password()).monospace()).wrap());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(self.i18n.t("clipboard-connect")).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button(self.i18n.t("clipboard-ignore")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(connect) = answer {
+            self.clipboard_question = None;
+            if connect {
+                self.take_copied(pane, &site, true);
             }
         }
     }
@@ -3846,6 +4087,7 @@ impl App {
         self.search_window(ctx);
         self.schedule_window(ctx);
         self.edit_windows(ctx);
+        self.clipboard_window(ctx);
     }
 
     fn edit_windows(&mut self, ctx: &egui::Context) {
@@ -4071,15 +4313,23 @@ impl App {
         let list_text_size = theme::font_size(&self.profile.settings.fonts.file_list);
         let interface = &self.profile.settings.interface;
         let (list_style, break_menu_at) = (interface.list_style, interface.break_menu_at as usize);
+        // FlashFXP "View > Left / Right Folder Tree", "Layout: Folder Tree".
+        let (left_tree, right_tree) = (
+            interface.show_left_tree.then_some(interface.folder_tree),
+            interface.show_right_tree.then_some(interface.folder_tree),
+        );
+        let tree_double_click = browser.tree_double_click;
         // FlashFXP "Layout: Main": the two panes side by side, or one above the other.
         let stacked = self.profile.settings.interface.panes
             == lightfxp_config::choices::Orientation::Vertical;
-        let look = |i18n| Look {
+        let look = |i18n, tree| Look {
             i18n,
             palette,
             display,
             marks: &marks,
             sites: &sites,
+            tree,
+            tree_double_click,
             grid_lines,
             full_row_select,
             list_text_size,
@@ -4110,7 +4360,7 @@ impl App {
                         "left_files",
                         &mut self.left,
                         active,
-                        &look(&self.i18n),
+                        &look(&self.i18n, left_tree),
                     );
                 });
             let right = egui::CentralPanel::default().show(ui, |ui| {
@@ -4120,7 +4370,7 @@ impl App {
                     "right_files",
                     &mut self.right,
                     active,
-                    &look(&self.i18n),
+                    &look(&self.i18n, right_tree),
                 );
             });
             // Where each pane is, for what is dropped on the window.
@@ -4819,6 +5069,7 @@ impl App {
         let mut open_space = false;
         let mut open_schedule = false;
         let mut open_edits = false;
+        let mut clipboard_monitor = None;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -4870,6 +5121,14 @@ impl App {
                 );
                 open_schedule |= ui.button(t("menu-tools-schedule")).clicked();
                 open_edits |= ui.button(t("menu-tools-edits")).clicked();
+                // FlashFXP "URL Clipboard Monitor", on and off.
+                let mut monitor = self.clipboard_on;
+                if ui
+                    .checkbox(&mut monitor, t("menu-tools-clipboard"))
+                    .changed()
+                {
+                    clipboard_monitor = Some(monitor);
+                }
                 ui.separator();
                 open_preferences |= ui.button(t("menu-tools-preferences")).clicked();
             });
@@ -4894,6 +5153,8 @@ impl App {
                     (&mut interface.show_queue, "menu-view-queue"),
                     (&mut interface.show_raw_command_line, "menu-view-raw"),
                     (&mut interface.show_graph, "menu-view-graph"),
+                    (&mut interface.show_left_tree, "menu-view-left-tree"),
+                    (&mut interface.show_right_tree, "menu-view-right-tree"),
                 ] {
                     view_changed |= ui.checkbox(shown, t(key)).changed();
                 }
@@ -4955,6 +5216,9 @@ impl App {
         }
         if open_edits {
             self.edits_open = true;
+        }
+        if let Some(on) = clipboard_monitor {
+            self.set_clipboard_monitor(on);
         }
         if let Some(index) = run_command {
             self.run_command(index);
@@ -5121,6 +5385,31 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+}
+
+/// The file of an address copied, waited for in a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CopiedFile {
+    /// The pane that goes to its folder.
+    pane: PaneId,
+    /// The folder it is in; empty for the one the site starts in.
+    folder: Vec<u8>,
+    /// Its name.
+    name: Vec<u8>,
+    /// Whether the folder is still to be asked for by itself, should the
+    /// connection begin somewhere else.
+    sought: bool,
+}
+
+/// FlashFXP "URL Clipboard Monitor": whether the monitor is on when the
+/// preferences are read: off, on, or as it was left.
+fn clipboard_at_start(profile: &Profile) -> bool {
+    use lightfxp_config::choices::ClipboardMonitor;
+    match profile.settings.actions.clipboard_monitor {
+        ClipboardMonitor::Off => false,
+        ClipboardMonitor::On => true,
+        ClipboardMonitor::Previous => profile.remembered.clipboard_monitor.unwrap_or(true),
     }
 }
 

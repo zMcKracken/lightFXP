@@ -129,6 +129,12 @@ pub struct Look<'a> {
     pub marks: &'a Marks,
     /// The stored sites a pane can be connected to.
     pub sites: &'a [SiteChoice],
+    /// FlashFXP "View > Left / Right Folder Tree" and "Layout: Folder
+    /// Tree": whether this pane shows its tree, and beside the list
+    /// (horizontal) or above it (vertical).
+    pub tree: Option<lightfxp_config::choices::Orientation>,
+    /// FlashFXP "Folder Tree: Double click to change folder".
+    pub tree_double_click: bool,
     /// FlashFXP "Grid lines": a line under every row of the lists.
     pub grid_lines: bool,
     /// FlashFXP "Full row select": the whole row of what is selected is
@@ -197,6 +203,9 @@ pub fn show(
         egui::vec2(ui.available_width(), table_height),
         Layout::top_down(Align::Min),
         |ui| {
+            if let Some(orientation) = look.tree.filter(|_| pane.security != Security::Offline) {
+                folder_tree(ui, id, pane, look, orientation, &mut actions);
+            }
             // "File Listing: Background", and its offline variant.
             let background = if pane.security == Security::Offline {
                 palette.chosen.list_background_offline
@@ -237,6 +246,43 @@ pub fn show(
         }
     });
     actions
+}
+
+/// FlashFXP "Folder Tree": the folders of the pane as a tree, in a part
+/// of the list's space that can be made wider or narrower.
+fn folder_tree(
+    ui: &mut egui::Ui,
+    id: &str,
+    pane: &mut Pane,
+    look: &Look<'_>,
+    orientation: lightfxp_config::choices::Orientation,
+    actions: &mut Vec<PaneAction>,
+) {
+    use lightfxp_config::choices::Orientation;
+    let panel = match orientation {
+        Orientation::Horizontal => egui::Panel::left(egui::Id::unique((id, "tree_beside")))
+            .default_size(170.0)
+            .min_size(70.0),
+        Orientation::Vertical => egui::Panel::top(egui::Id::unique((id, "tree_above")))
+            .default_size((ui.available_height() / 3.0).max(ROW_HEIGHT * 2.0))
+            .min_size(ROW_HEIGHT * 2.0),
+    };
+    let paths = pane.paths();
+    let tree_look = crate::ui::tree::TreeLook {
+        i18n: look.i18n,
+        palette: look.palette,
+        double_click: look.tree_double_click,
+        text_size: look.list_text_size,
+    };
+    panel
+        .resizable(true)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::same(2)))
+        .show(ui, |ui| {
+            if let Some(path) = crate::ui::tree::show(ui, id, &mut pane.tree, paths, tree_look) {
+                actions.push(PaneAction::Activate);
+                actions.push(PaneAction::GoTo(path));
+            }
+        });
 }
 
 fn header(
