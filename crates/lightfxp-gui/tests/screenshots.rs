@@ -292,3 +292,20 @@ fn live_site_to_site_between_two_glftpd() {
         .expect("the screenshot can be written");
     let _ = std::fs::remove_dir_all(&local);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn about_window_italian() {
+    let mut app = App::demo(Language::Italian);
+    app.about_open = true;
+    render("about-dark-it", app);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn about_window_light() {
+    let mut app = App::demo(Language::English);
+    app.theme = Theme::Light;
+    app.about_open = true;
+    render("about-light-en", app);
+}

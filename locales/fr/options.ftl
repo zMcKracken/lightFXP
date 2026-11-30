@@ -281,6 +281,7 @@ opt-file_browser-grid_lines = Quadrillage
 opt-file_browser-tree_auto_expand = Arborescence des dossiers : développer automatiquement les dossiers
 opt-file_browser-tree_double_click = Arborescence des dossiers : double-clic pour changer de dossier
 opt-file_browser-show_hidden_local = Explorateur local : afficher les fichiers, dossiers et lecteurs cachés
+opt-file_browser-show_hidden_remote = Panneau des sites : afficher les fichiers cachés (noms commençant par un point)
 opt-file_browser-folders_in_selection_size = Compter les dossiers dans la taille de la sélection
 opt-file_browser-delete_to_bin = Mettre à la corbeille les fichiers locaux supprimés
 

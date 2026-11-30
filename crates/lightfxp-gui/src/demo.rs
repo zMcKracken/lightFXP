@@ -65,6 +65,7 @@ pub fn left_pane() -> Pane {
         path: "/site/incoming/Demo.Project.2026-LFXP".to_owned(),
         rows,
         selected: BTreeSet::from([5, 6, 7]),
+        show_hidden: true,
     }
 }
 
@@ -81,6 +82,7 @@ pub fn right_pane() -> Pane {
         path: "/site/incoming/Demo.Project.2026-LFXP".to_owned(),
         rows,
         selected: BTreeSet::new(),
+        show_hidden: true,
     }
 }
 

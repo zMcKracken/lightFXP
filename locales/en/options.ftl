@@ -281,6 +281,7 @@ opt-file_browser-grid_lines = Grid lines
 opt-file_browser-tree_auto_expand = Folder tree: auto expand folders
 opt-file_browser-tree_double_click = Folder tree: double click to change folder
 opt-file_browser-show_hidden_local = Local browser: show hidden files, folders and drives
+opt-file_browser-show_hidden_remote = Site browser: show hidden files (names that start with a dot)
 opt-file_browser-folders_in_selection_size = Count folders in the size of the selection
 opt-file_browser-delete_to_bin = Delete local files to the recycle bin
 

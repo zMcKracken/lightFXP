@@ -22,7 +22,7 @@ use crate::model::{
 };
 use crate::profile::{Profile, VaultState};
 use crate::theme::{self, Palette, Theme};
-use crate::ui::file_pane::{Look, Marks, PaneAction};
+use crate::ui::file_pane::{Look, Marks, PaneAction, SiteChoice};
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
 use crate::ui::site_manager::{Outcome, SiteManager};
@@ -45,6 +45,24 @@ fn clock() -> String {
         seconds % 60
     )
 }
+
+/// FlashFXP "Default download folder": where a local pane starts.
+fn starting_folder(settings: &lightfxp_config::Settings) -> std::path::PathBuf {
+    let start = std::path::PathBuf::from(settings.general.default_download_folder.trim());
+    if start.is_dir() {
+        start
+    } else {
+        live::home_directory()
+    }
+}
+
+/// Who made this.
+const AUTHOR: &str = "Cesare Vairetti";
+/// The year of the copyright notice.
+const COPYRIGHT_YEAR: &str = "2026";
+/// The logo for a light background, and the one for a dark background.
+const LOGO: &[u8] = include_bytes!("../../../assets/logo.png");
+const LOGO_DARK: &[u8] = include_bytes!("../../../assets/logo-dark.png");
 
 /// A certificate the user is being asked about.
 struct CertificatePrompt {
@@ -218,6 +236,10 @@ pub struct App {
     certificate: Option<CertificatePrompt>,
     host_key: Option<HostKeyPrompt>,
     encryption: Option<EncryptionPrompt>,
+    /// Whether the window that says what this program is is open.
+    pub about_open: bool,
+    /// The logo shown there, with the theme it was made for.
+    about_logo: Option<(Theme, egui::TextureHandle)>,
     file_prompt: Option<FilePrompt>,
     import: Option<ImportWindow>,
     key_manager: Option<KeyManager>,
@@ -280,6 +302,8 @@ impl App {
             certificate: None,
             host_key: None,
             encryption: None,
+            about_open: false,
+            about_logo: None,
             file_prompt: None,
             import: None,
             key_manager: None,
@@ -322,17 +346,11 @@ impl App {
             path: String::new(),
             rows: Vec::new(),
             selected: BTreeSet::new(),
+            show_hidden: false,
         };
-        // FlashFXP "Default download folder": where the local pane starts.
-        let start =
-            std::path::PathBuf::from(profile.settings.general.default_download_folder.trim());
         live.send(Request::OpenLocal {
             pane: PaneId::Left,
-            path: if start.is_dir() {
-                start
-            } else {
-                live::home_directory()
-            },
+            path: starting_folder(&profile.settings),
         });
         let mut app = Self {
             left: empty(Security::Local),
@@ -369,6 +387,61 @@ impl App {
     /// Asks for a fresh listing of a pane.
     pub fn refresh(&mut self, pane: PaneId) {
         self.send(Request::Refresh { pane });
+    }
+
+    /// What the panes need before they are drawn: each is told whether
+    /// its menu marks "Show hidden files", and the stored sites are
+    /// returned as the menu that connects a pane lists them.
+    fn prepare_panes(&mut self) -> Vec<SiteChoice> {
+        for pane in PaneId::BOTH {
+            let local = self.pane_mut(pane).security == Security::Local;
+            self.pane_mut(pane).show_hidden = self.shows_hidden(local);
+        }
+        self.profile
+            .book
+            .sites
+            .iter()
+            .map(|site| SiteChoice {
+                id: site.id.clone(),
+                name: site.name.clone(),
+                group: site.group.join(" / "),
+            })
+            .collect()
+    }
+
+    /// Whether hidden files (names that start with a dot) are shown in
+    /// the lists of this computer, or in those of sites.
+    #[must_use]
+    pub fn shows_hidden(&self, local: bool) -> bool {
+        let browser = &self.profile.settings.file_browser;
+        if local {
+            browser.show_hidden_local
+        } else {
+            browser.show_hidden_remote
+        }
+    }
+
+    /// Shows hidden files in lists of the kind `pane` shows, or stops
+    /// showing them: the choice is kept in the preferences, and the lists
+    /// on screen follow at once.
+    pub fn toggle_hidden(&mut self, pane: PaneId) {
+        let local = self.pane_mut(pane).security == Security::Local;
+        let browser = &mut self.profile.settings.file_browser;
+        if local {
+            browser.show_hidden_local = !browser.show_hidden_local;
+        } else {
+            browser.show_hidden_remote = !browser.show_hidden_remote;
+        }
+        if let Err(error) = self.profile.save_settings() {
+            self.notice = Some(error.to_string());
+        }
+        self.apply_settings();
+        for each in PaneId::BOTH {
+            let security = &self.pane_mut(each).security;
+            if *security != Security::Offline && (*security == Security::Local) == local {
+                self.send(Request::Refresh { pane: each });
+            }
+        }
     }
 
     /// The colours in use: the theme's, with those chosen in the preferences.
@@ -608,6 +681,9 @@ impl App {
             } => {
                 let mut rows = live::rows(&entries);
                 let local = self.pane_mut(pane).security == Security::Local;
+                if !self.shows_hidden(local) {
+                    rows.retain(|row| !row.name.starts_with('.'));
+                }
                 model::sort_rows(&mut rows, self.sorting(local));
                 let view = self.pane_mut(pane);
                 view.path = String::from_utf8_lossy(&path).into_owned();
@@ -962,8 +1038,12 @@ impl App {
         );
         match built {
             Ok(spec) => {
-                // FlashFXP shows the site's local folder beside it.
-                if !entry.local_path.is_empty() {
+                // FlashFXP shows the site's local folder beside it. Not in
+                // the place of another site: two sites side by side are
+                // what a site-to-site transfer is made from.
+                let beside = &self.pane_mut(pane.other()).security;
+                let beside_is_a_site = matches!(beside, Security::Plain | Security::Encrypted(_));
+                if !entry.local_path.is_empty() && !beside_is_a_site {
                     self.send(Request::OpenLocal {
                         pane: pane.other(),
                         path: entry.local_path.clone().into(),
@@ -2168,6 +2248,17 @@ impl App {
                 PaneAction::Delete => self.ask_delete(pane),
                 PaneAction::Rename => self.ask_rename(pane),
                 PaneAction::NewFolder => self.ask_new_folder(pane),
+                PaneAction::ToggleHidden => self.toggle_hidden(pane),
+                PaneAction::ShowLocal => {
+                    let path = starting_folder(&self.profile.settings);
+                    self.open_local(pane, path);
+                }
+                PaneAction::Connect(id) => self.connect_site(pane, &id),
+                PaneAction::Disconnect => self.send(Request::Disconnect { pane }),
+                PaneAction::SiteManager => {
+                    self.active = pane;
+                    self.site_manager.open = true;
+                }
                 PaneAction::Open(index) => {
                     let Some(row) = self.pane_mut(pane).rows.get(index) else {
                         continue;
@@ -2223,11 +2314,13 @@ impl App {
 
         let display = self.display();
         let marks = self.marks();
+        let sites = self.prepare_panes();
         let look = |i18n| Look {
             i18n,
             palette: &palette,
             display,
             marks: &marks,
+            sites: &sites,
         };
         let mut left_actions = Vec::new();
         let mut right_actions = Vec::new();
@@ -2285,6 +2378,7 @@ impl App {
         self.certificate_window(&ctx);
         self.host_key_window(&ctx);
         self.encryption_window(&ctx);
+        self.about_window(&ctx);
         self.vault_window(&ctx);
         self.password_window(&ctx);
         self.proxy_password_window(&ctx);
@@ -2596,6 +2690,76 @@ impl App {
         }
     }
 
+    /// Says what this program is: logo, version, who made it, licence.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        // The logo is drawn for the background it will stand on.
+        let theme = self.theme;
+        if self
+            .about_logo
+            .as_ref()
+            .is_none_or(|(made_for, _)| *made_for != theme)
+        {
+            let bytes = match theme {
+                Theme::Dark => LOGO_DARK,
+                Theme::Light => LOGO,
+            };
+            self.about_logo = eframe::icon_data::from_png_bytes(bytes).ok().map(|logo| {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [logo.width as usize, logo.height as usize],
+                    &logo.rgba,
+                );
+                (
+                    theme,
+                    ctx.load_texture("about-logo", image, egui::TextureOptions::LINEAR),
+                )
+            });
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new(self.i18n.t("menu-help-about"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(8.0);
+                    match &self.about_logo {
+                        Some((_, logo)) => {
+                            ui.add(
+                                egui::Image::new(logo)
+                                    .fit_to_exact_size(egui::vec2(350.0, 100.0))
+                                    .alt_text(self.i18n.t("app-title")),
+                            );
+                        }
+                        None => {
+                            ui.heading(self.i18n.t("app-title"));
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.label(self.i18n.t("about-description"));
+                    ui.add_space(6.0);
+                    ui.strong(self.i18n.t_with(
+                        "about-version",
+                        &[("version", env!("CARGO_PKG_VERSION").into())],
+                    ));
+                    ui.label(format!("© {COPYRIGHT_YEAR} {AUTHOR}"));
+                    ui.add_space(8.0);
+                    ui.weak(self.i18n.t("about-licence"));
+                    ui.add_space(10.0);
+                    close = ui.button(self.i18n.t("action-close")).clicked();
+                    ui.add_space(4.0);
+                });
+            });
+        if close || !open {
+            self.about_open = false;
+        }
+    }
+
     /// Asks whether to reach with the legacy backend a site that has only
     /// encryption the default one refuses.
     fn encryption_window(&mut self, ctx: &egui::Context) {
@@ -2819,6 +2983,7 @@ impl App {
         let mut show_raw_line = false;
         let mut open_import = false;
         let mut open_keys = false;
+        let mut open_about = false;
         let mut edit_commands = false;
         let mut run_command = None;
         let mut compare = false;
@@ -2898,9 +3063,12 @@ impl App {
                 });
             });
             ui.menu_button(t("menu-help"), |ui| {
-                let _ = ui.button(t("menu-help-about"));
+                open_about |= ui.button(t("menu-help-about")).clicked();
             });
         });
+        if open_about {
+            self.about_open = true;
+        }
 
         if open_site_manager {
             self.site_manager.open = true;

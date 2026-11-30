@@ -66,9 +66,22 @@ pub struct Pane {
     pub rows: Vec<FileRow>,
     /// Indexes of the selected rows.
     pub selected: BTreeSet<usize>,
+    /// Whether hidden files are shown here, for the mark in the menu.
+    pub show_hidden: bool,
 }
 
 impl Pane {
+    /// Whether there is a folder above the one shown: what the `..` row
+    /// at the top of the list leads to.
+    #[must_use]
+    pub fn has_parent(&self) -> bool {
+        match self.security {
+            Security::Offline => false,
+            Security::Local => std::path::Path::new(&self.path).parent().is_some(),
+            Security::Plain | Security::Encrypted(_) => !self.path.is_empty() && self.path != "/",
+        }
+    }
+
     /// Number of folders, number of files, and total size of the files.
     #[must_use]
     pub fn totals(&self) -> (usize, usize, u64) {

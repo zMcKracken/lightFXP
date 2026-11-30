@@ -37,6 +37,27 @@ pub enum PaneAction {
     Rename,
     /// Asked for a new folder here.
     NewFolder,
+    /// Asked for hidden files to be shown, or not shown any more.
+    ToggleHidden,
+    /// Asked for this pane to show the files of this computer.
+    ShowLocal,
+    /// Asked for this pane to connect to the stored site with this identifier.
+    Connect(String),
+    /// Asked for the connection of this pane to be closed.
+    Disconnect,
+    /// Asked for the Site Manager, to connect this pane from there.
+    SiteManager,
+}
+
+/// A stored site, as the menu that connects a pane lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteChoice {
+    /// What identifies the site.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The group it is in, written out; empty for none.
+    pub group: String,
 }
 
 /// What marks some names in a file list: FlashFXP's "Highlights" and the
@@ -90,6 +111,8 @@ pub struct Look<'a> {
     pub display: format::Display,
     /// What marks some names.
     pub marks: &'a Marks,
+    /// The stored sites a pane can be connected to.
+    pub sites: &'a [SiteChoice],
 }
 
 /// Draws a pane and returns what the user did in it. `id` distinguishes the
@@ -106,9 +129,10 @@ pub fn show(
         palette,
         display,
         marks,
+        sites,
     } = *look;
     let mut actions = Vec::new();
-    header(ui, pane, active, i18n, palette, &mut actions);
+    header(ui, pane, active, (i18n, palette, sites), &mut actions);
 
     let path = ui.add(
         egui::TextEdit::singleline(&mut pane.path)
@@ -164,8 +188,7 @@ fn header(
     ui: &mut egui::Ui,
     pane: &Pane,
     active: bool,
-    i18n: &I18n,
-    palette: &Palette,
+    (i18n, palette, sites): (&I18n, &Palette, &[SiteChoice]),
     actions: &mut Vec<PaneAction>,
 ) {
     ui.horizontal(|ui| {
@@ -228,28 +251,121 @@ fn header(
                 actions.push(PaneAction::Activate);
                 actions.push(PaneAction::NewFolder);
             }
+            // What this pane shows: this computer, or a site. Either pane
+            // can be connected, and two connected panes are what a
+            // site-to-site transfer needs.
+            let connect = icons::button(ui, Icon::Bolt, &i18n.t("pane-connect"), palette.accent)
+                .on_hover_text(i18n.t("pane-connect-hint"));
+            egui::Popup::menu(&connect).show(|ui| {
+                if let Some(action) = connect_menu(ui, pane, i18n, sites) {
+                    actions.push(PaneAction::Activate);
+                    actions.push(action);
+                }
+            });
         });
     });
 }
 
+/// The menu that says what a pane shows. Returns what was chosen.
+fn connect_menu(
+    ui: &mut egui::Ui,
+    pane: &Pane,
+    i18n: &I18n,
+    sites: &[SiteChoice],
+) -> Option<PaneAction> {
+    let mut chosen = None;
+    let local = pane.security == Security::Local;
+    if ui
+        .add_enabled(!local, egui::Button::new(i18n.t("pane-show-local")))
+        .clicked()
+    {
+        chosen = Some(PaneAction::ShowLocal);
+    }
+    let connected = matches!(pane.security, Security::Plain | Security::Encrypted(_));
+    if ui
+        .add_enabled(connected, egui::Button::new(i18n.t("action-disconnect")))
+        .clicked()
+    {
+        chosen = Some(PaneAction::Disconnect);
+    }
+    ui.separator();
+    if sites.is_empty() {
+        ui.weak(i18n.t("pane-no-sites"));
+    }
+    // Sites outside any group first, then one submenu for each group.
+    for site in sites.iter().filter(|site| site.group.is_empty()) {
+        if ui.button(&site.name).clicked() {
+            chosen = Some(PaneAction::Connect(site.id.clone()));
+        }
+    }
+    let mut groups: Vec<&str> = sites
+        .iter()
+        .map(|site| site.group.as_str())
+        .filter(|group| !group.is_empty())
+        .collect();
+    groups.dedup();
+    let mut seen = std::collections::BTreeSet::new();
+    groups.retain(|group| seen.insert(*group));
+    for group in groups {
+        ui.menu_button(group, |ui| {
+            for site in sites.iter().filter(|site| site.group == group) {
+                if ui.button(&site.name).clicked() {
+                    chosen = Some(PaneAction::Connect(site.id.clone()));
+                }
+            }
+        });
+    }
+    ui.separator();
+    if ui.button(i18n.t("menu-sites-manager")).clicked() {
+        chosen = Some(PaneAction::SiteManager);
+    }
+    if chosen.is_some() {
+        ui.close();
+    }
+    chosen
+}
+
 /// The menu of a right click on a row. Returns what was chosen.
-fn row_menu(ui: &mut egui::Ui, i18n: &I18n) -> Option<PaneAction> {
+fn row_menu(ui: &mut egui::Ui, i18n: &I18n, hidden_shown: bool) -> Option<PaneAction> {
     let mut chosen = None;
     for (key, action) in [
         ("action-transfer", PaneAction::Transfer),
         ("action-queue", PaneAction::Queue),
         ("action-delete", PaneAction::Delete),
         ("action-rename", PaneAction::Rename),
-        ("action-new-folder", PaneAction::NewFolder),
-        ("action-refresh", PaneAction::Refresh),
     ] {
-        if matches!(action, PaneAction::Delete | PaneAction::Refresh) {
+        if matches!(action, PaneAction::Delete) {
             ui.separator();
         }
         if ui.button(i18n.t(key)).clicked() {
             chosen = Some(action);
             ui.close();
         }
+    }
+    chosen.or_else(|| folder_menu(ui, i18n, hidden_shown))
+}
+
+/// The part of the menu that is about the folder shown and not about a
+/// row: all there is in the menu of the `..` row and of the empty space
+/// below the rows. Returns what was chosen.
+fn folder_menu(ui: &mut egui::Ui, i18n: &I18n, hidden_shown: bool) -> Option<PaneAction> {
+    let mut chosen = None;
+    if ui.button(i18n.t("action-new-folder")).clicked() {
+        chosen = Some(PaneAction::NewFolder);
+    }
+    ui.separator();
+    if ui.button(i18n.t("action-refresh")).clicked() {
+        chosen = Some(PaneAction::Refresh);
+    }
+    let mut shown = hidden_shown;
+    if ui
+        .checkbox(&mut shown, i18n.t("action-show-hidden"))
+        .changed()
+    {
+        chosen = Some(PaneAction::ToggleHidden);
+    }
+    if chosen.is_some() {
+        ui.close();
     }
     chosen
 }
@@ -268,109 +384,159 @@ fn table(
     let mut opened = None;
     let mut context = None;
     let mut chosen = None;
+    let mut go_up = false;
+    let mut on_parent = false;
     let rows = &pane.rows;
     let selected = &pane.selected;
     let path_of_pane = pane.path.as_str();
+    let hidden_shown = pane.show_hidden;
+    // The first row is `..` wherever there is a folder above this one.
+    let parent_rows = usize::from(pane.has_parent());
 
-    TableBuilder::new(ui)
-        .id_salt(id)
-        .striped(true)
-        .resizable(true)
-        .sense(Sense::click())
-        .cell_layout(Layout::left_to_right(Align::Center))
-        .column(Column::remainder().at_least(160.0).clip(true))
-        .column(Column::auto().at_least(64.0))
-        .column(Column::auto().at_least(118.0))
-        .column(Column::auto().at_least(84.0))
-        .column(Column::auto().at_least(70.0))
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, false])
-        .header(HEADER_HEIGHT, |mut header| {
-            for key in [
-                "column-name",
-                "column-size",
-                "column-modified",
-                "column-permissions",
-                "column-owner",
-            ] {
-                header.col(|ui| {
-                    ui.strong(i18n.t(key));
-                });
-            }
-        })
-        .body(|body| {
-            body.rows(ROW_HEIGHT, rows.len(), |mut row| {
-                let index = row.index();
-                let Some(file) = rows.get(index) else {
-                    return;
-                };
-                row.set_selected(selected.contains(&index));
+    // The space the rows leave empty has a menu too: with nothing in the
+    // folder there would be no other way to the folder's commands.
+    let around = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+        TableBuilder::new(ui)
+            .id_salt(id)
+            .striped(true)
+            .resizable(true)
+            .sense(Sense::click())
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::remainder().at_least(160.0).clip(true))
+            .column(Column::auto().at_least(64.0))
+            .column(Column::auto().at_least(118.0))
+            .column(Column::auto().at_least(84.0))
+            .column(Column::auto().at_least(70.0))
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, false])
+            .header(HEADER_HEIGHT, |mut header| {
+                for key in [
+                    "column-name",
+                    "column-size",
+                    "column-modified",
+                    "column-permissions",
+                    "column-owner",
+                ] {
+                    header.col(|ui| {
+                        ui.strong(i18n.t(key));
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(ROW_HEIGHT, rows.len() + parent_rows, |mut row| {
+                    if row.index() < parent_rows {
+                        row.col(|ui| {
+                            icons::show(ui, Icon::Up, palette.folder);
+                            ui.add(
+                                egui::Label::new(RichText::new("..").strong()).selectable(false),
+                            );
+                        });
+                        for _ in 0..4 {
+                            row.col(|_| {});
+                        }
+                        let response = row.response().on_hover_text(i18n.t("action-up"));
+                        if response.double_clicked() {
+                            go_up = true;
+                        } else if response.clicked() || response.secondary_clicked() {
+                            on_parent = true;
+                        }
+                        response.context_menu(|ui| {
+                            if let Some(action) = folder_menu(ui, i18n, hidden_shown) {
+                                chosen = Some(action);
+                            }
+                        });
+                        return;
+                    }
+                    let index = row.index() - parent_rows;
+                    let Some(file) = rows.get(index) else {
+                        return;
+                    };
+                    row.set_selected(selected.contains(&index));
 
-                row.col(|ui| {
-                    let (icon, colour) = match file.kind {
-                        FileKind::Folder => (Icon::Folder, palette.folder),
-                        FileKind::File => (Icon::File, ui.visuals().weak_text_color()),
-                        FileKind::Link => (Icon::Link, palette.accent),
-                    };
-                    icons::show(ui, icon, colour);
-                    let name = RichText::new(&file.name);
-                    let name = if file.kind == FileKind::Folder {
-                        name.strong()
-                    } else {
-                        name
-                    };
-                    // A highlight or the skip list first, then the colour
-                    // chosen for all names, then the theme's.
-                    let is_folder = file.kind == FileKind::Folder;
-                    let marked = marks
-                        .colour_of(&file.name, path_of_pane, is_folder, palette)
-                        .or(palette.chosen.list_text);
-                    let name = match marked {
-                        Some(colour) => name.color(colour),
-                        None => name,
-                    };
-                    ui.add(egui::Label::new(name).truncate().selectable(false));
-                });
-                row.col(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(size) = file.size {
-                            ui.add(egui::Label::new(display.size(size)).selectable(false));
+                    row.col(|ui| {
+                        let (icon, colour) = match file.kind {
+                            FileKind::Folder => (Icon::Folder, palette.folder),
+                            FileKind::File => (Icon::File, ui.visuals().weak_text_color()),
+                            FileKind::Link => (Icon::Link, palette.accent),
+                        };
+                        icons::show(ui, icon, colour);
+                        let name = RichText::new(&file.name);
+                        let name = if file.kind == FileKind::Folder {
+                            name.strong()
+                        } else {
+                            name
+                        };
+                        // A highlight or the skip list first, then the colour
+                        // chosen for all names, then the theme's.
+                        let is_folder = file.kind == FileKind::Folder;
+                        let marked = marks
+                            .colour_of(&file.name, path_of_pane, is_folder, palette)
+                            .or(palette.chosen.list_text);
+                        let name = match marked {
+                            Some(colour) => name.color(colour),
+                            None => name,
+                        };
+                        ui.add(egui::Label::new(name).truncate().selectable(false));
+                    });
+                    row.col(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(size) = file.size {
+                                ui.add(egui::Label::new(display.size(size)).selectable(false));
+                            }
+                        });
+                    });
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(&file.modified).selectable(false));
+                    });
+                    row.col(|ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&file.permissions).monospace().weak())
+                                .selectable(false),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&file.owner).weak())
+                                .truncate()
+                                .selectable(false),
+                        );
+                    });
+
+                    let response = row.response();
+                    if response.double_clicked() {
+                        opened = Some(index);
+                    } else if response.clicked() {
+                        clicked = Some(index);
+                    } else if response.secondary_clicked() {
+                        context = Some(index);
+                    }
+                    response.context_menu(|ui| {
+                        if let Some(action) = row_menu(ui, i18n, hidden_shown) {
+                            chosen = Some(action);
                         }
                     });
                 });
-                row.col(|ui| {
-                    ui.add(egui::Label::new(&file.modified).selectable(false));
-                });
-                row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(&file.permissions).monospace().weak())
-                            .selectable(false),
-                    );
-                });
-                row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(&file.owner).weak())
-                            .truncate()
-                            .selectable(false),
-                    );
-                });
-
-                let response = row.response();
-                if response.double_clicked() {
-                    opened = Some(index);
-                } else if response.clicked() {
-                    clicked = Some(index);
-                } else if response.secondary_clicked() {
-                    context = Some(index);
-                }
-                response.context_menu(|ui| {
-                    if let Some(action) = row_menu(ui, i18n) {
-                        chosen = Some(action);
-                    }
-                });
             });
-        });
+    });
+    let mut in_the_empty_space = false;
+    if around.response.clicked() || around.response.secondary_clicked() {
+        in_the_empty_space = true;
+    }
+    around.response.context_menu(|ui| {
+        if let Some(action) = folder_menu(ui, i18n, hidden_shown) {
+            chosen = Some(action);
+        }
+    });
 
+    if go_up {
+        actions.push(PaneAction::Activate);
+        actions.push(PaneAction::GoUp);
+    }
+    // A click on `..` or beside the rows is a click on none of them.
+    if on_parent || in_the_empty_space {
+        actions.push(PaneAction::Activate);
+        pane.selected.clear();
+    }
     if let Some(index) = opened {
         actions.push(PaneAction::Activate);
         actions.push(PaneAction::Open(index));

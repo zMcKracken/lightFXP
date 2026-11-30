@@ -281,6 +281,7 @@ opt-file_browser-grid_lines = Linee della griglia
 opt-file_browser-tree_auto_expand = Albero delle cartelle: espandi automaticamente le cartelle
 opt-file_browser-tree_double_click = Albero delle cartelle: doppio clic per cambiare cartella
 opt-file_browser-show_hidden_local = Pannello locale: mostra file, cartelle e unità nascosti
+opt-file_browser-show_hidden_remote = Pannello dei siti: mostra i file nascosti (nomi che iniziano con un punto)
 opt-file_browser-folders_in_selection_size = Conta le cartelle nella dimensione della selezione
 opt-file_browser-delete_to_bin = Sposta nel cestino i file locali eliminati
 

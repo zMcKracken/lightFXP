@@ -281,6 +281,7 @@ opt-file_browser-grid_lines = Líneas de cuadrícula
 opt-file_browser-tree_auto_expand = Árbol de carpetas: expandir las carpetas automáticamente
 opt-file_browser-tree_double_click = Árbol de carpetas: doble clic para cambiar de carpeta
 opt-file_browser-show_hidden_local = Explorador local: mostrar archivos, carpetas y unidades ocultos
+opt-file_browser-show_hidden_remote = Panel de sitios: mostrar archivos ocultos (nombres que empiezan por un punto)
 opt-file_browser-folders_in_selection_size = Contar las carpetas en el tamaño de la selección
 opt-file_browser-delete_to_bin = Enviar a la papelera los archivos locales eliminados
 

@@ -523,6 +523,8 @@ section! {
         tree_double_click: bool = false,
         /// "Local Browser: Show Hidden Files, folders, or drives". Hidden items are not transferred either when off.
         show_hidden_local: bool = false,
+        /// Site browser: show the hidden files (names that start with a dot) a site lists. A site lists them only if its list parameters ask for them.
+        show_hidden_remote: bool = true,
         /// `CDiT`: include folder sizes in the selection total.
         folders_in_selection_size: bool = false,
         /// `app.browser.delete.recycle`: local deletions go to the system's bin.

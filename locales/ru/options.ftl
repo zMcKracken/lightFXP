@@ -281,6 +281,7 @@ opt-file_browser-grid_lines = Линии сетки
 opt-file_browser-tree_auto_expand = Дерево папок: автоматически раскрывать папки
 opt-file_browser-tree_double_click = Дерево папок: смена папки двойным щелчком
 opt-file_browser-show_hidden_local = Локальный обозреватель: показывать скрытые файлы, папки и диски
+opt-file_browser-show_hidden_remote = Панель сайтов: показывать скрытые файлы (имена, начинающиеся с точки)
 opt-file_browser-folders_in_selection_size = Учитывать папки в размере выделенного
 opt-file_browser-delete_to_bin = Удалять локальные файлы в корзину
 

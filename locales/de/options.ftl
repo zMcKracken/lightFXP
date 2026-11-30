@@ -281,6 +281,7 @@ opt-file_browser-grid_lines = Gitternetzlinien
 opt-file_browser-tree_auto_expand = Ordnerbaum: Ordner automatisch aufklappen
 opt-file_browser-tree_double_click = Ordnerbaum: Ordnerwechsel per Doppelklick
 opt-file_browser-show_hidden_local = Lokaler Browser: versteckte Dateien, Ordner und Laufwerke anzeigen
+opt-file_browser-show_hidden_remote = Server-Fenster: versteckte Dateien anzeigen (Namen, die mit einem Punkt beginnen)
 opt-file_browser-folders_in_selection_size = Ordner in die Größe der Auswahl einrechnen
 opt-file_browser-delete_to_bin = Lokale Dateien in den Papierkorb verschieben
 

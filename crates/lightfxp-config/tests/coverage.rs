@@ -31,6 +31,10 @@ const EXTENSIONS: &[(&str, &str)] = &[
         "dark and light themes replace FlashFXP's toolbar skins (D4)",
     ),
     (
+        "file_browser.show_hidden_remote",
+        "hidden files of a site shown or not from the pane's menu, as for the local pane",
+    ),
+    (
         "site.pret",
         "FlashFXP sends PRET on its own; DrFTPD needs a way to force it (lab finding)",
     ),
