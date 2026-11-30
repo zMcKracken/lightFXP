@@ -10,6 +10,12 @@ prefs-structured-hint = Wird vorerst als Text bearbeitet. Ein ungültiger Wert w
 prefs-invalid = Dieser Wert ist ungültig: { $reason }
 prefs-saved = Einstellungen gespeichert.
 prefs-add-line = Ein Eintrag pro Zeile
+prefs-proxy-name = Name
+prefs-proxy-add = Proxy hinzufügen
+prefs-proxy-type = Typ
+prefs-proxy-ask = Passwort beim Verbinden abfragen
+prefs-proxy-vault-locked = Der Tresor ist gesperrt: Die eingegebenen Proxy-Passwörter wurden nicht gespeichert.
+prefs-proxy-password-hint = leer lassen, um das gespeicherte zu behalten
 
 ## Bereiche
 prefs-section-general = Allgemein

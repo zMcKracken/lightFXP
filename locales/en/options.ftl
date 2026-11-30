@@ -10,6 +10,12 @@ prefs-structured-hint = Edited as text for now. An invalid value is not saved.
 prefs-invalid = This value is not valid: { $reason }
 prefs-saved = Preferences saved.
 prefs-add-line = One per line
+prefs-proxy-name = Name
+prefs-proxy-add = Add a proxy
+prefs-proxy-type = Type
+prefs-proxy-ask = Ask for the password when connecting
+prefs-proxy-vault-locked = The vault is locked: the proxy passwords typed were not saved.
+prefs-proxy-password-hint = leave blank to keep the one stored
 
 ## Sections
 prefs-section-general = General

@@ -122,6 +122,15 @@ pub enum FilePrompt {
     },
 }
 
+/// The password of a proxy whose profile says to ask for it.
+struct ProxyPrompt {
+    pane: PaneId,
+    site: String,
+    credentials: Credentials,
+    proxy: String,
+    password: String,
+}
+
 /// The import from FlashFXP: where from, what was found, what was done.
 #[derive(Default)]
 struct ImportWindow {
@@ -177,6 +186,9 @@ pub struct App {
     quit_when_possible: bool,
     /// Passwords typed at connect time, kept until the application closes.
     session_passwords: HashMap<String, String>,
+    /// Proxy passwords typed during this run, by the name of the profile.
+    session_proxy_passwords: HashMap<String, String>,
+    proxy_prompt: Option<ProxyPrompt>,
     /// The latest message for the status bar.
     notice: Option<String>,
     theme_installed: bool,
@@ -214,6 +226,8 @@ impl App {
             queue_running: false,
             quit_when_possible: false,
             session_passwords: HashMap::new(),
+            session_proxy_passwords: HashMap::new(),
+            proxy_prompt: None,
             notice: None,
             theme_installed: false,
         }
@@ -643,6 +657,13 @@ impl App {
         if credentials.proxy_password.is_none() {
             credentials.proxy_password = self.proxy_password(&entry.proxy);
         }
+        // One typed earlier in this run, for a proxy that asks.
+        if credentials.proxy_password.is_none()
+            && let Some(name) = ConnectionSpec::proxy_profile(&self.profile.settings, &entry.proxy)
+        {
+            credentials.proxy_password = self.session_proxy_passwords.get(name).cloned();
+        }
+        let asked_with = credentials.clone();
         if entry.login == LoginType::Key && credentials.private_key.is_none() {
             credentials.private_key = self.private_key_of(entry);
         }
@@ -672,6 +693,15 @@ impl App {
                 });
             }
             Err(SpecError::NoPassword | SpecError::NoUser) => self.ask_password(pane, entry),
+            Err(SpecError::NoProxyPassword(proxy)) => {
+                self.proxy_prompt = Some(ProxyPrompt {
+                    pane,
+                    site: entry.id.clone(),
+                    credentials: asked_with,
+                    proxy,
+                    password: String::new(),
+                });
+            }
             Err(error) => self.notice = Some(error.to_string()),
         }
     }
@@ -683,6 +713,67 @@ impl App {
             .private_key_secret()
             .and_then(|name| self.profile.secret(&name))
             .or_else(|| std::fs::read_to_string(entry.private_key.trim()).ok())
+    }
+
+    /// Whether the password of a proxy is being asked for.
+    #[must_use]
+    pub fn asks_for_proxy_password(&self) -> bool {
+        self.proxy_prompt.is_some()
+    }
+
+    /// Answers the question about a proxy's password: `None` gives up. The
+    /// password is remembered until the application closes, as a site's is.
+    pub fn answer_proxy_password(&mut self, answer: Option<&str>) {
+        let Some(prompt) = self.proxy_prompt.take() else {
+            return;
+        };
+        let (Some(password), Some(entry)) = (answer, self.profile.book.site(&prompt.site).cloned())
+        else {
+            return;
+        };
+        self.session_proxy_passwords
+            .insert(prompt.proxy, password.to_owned());
+        let credentials = Credentials {
+            proxy_password: Some(password.to_owned()),
+            ..prompt.credentials
+        };
+        self.connect_with(prompt.pane, &entry, credentials);
+    }
+
+    fn proxy_password_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.proxy_prompt else {
+            return;
+        };
+        let i18n = &self.i18n;
+        let mut decision = None;
+        egui::Window::new(i18n.t("proxy-password-title"))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(i18n.t_with(
+                    "proxy-password-question",
+                    &[("proxy", prompt.proxy.clone().into())],
+                ));
+                ui.add_space(6.0);
+                let label = ui.label(i18n.t("sites-field-password")).id;
+                let field = ui
+                    .add(egui::TextEdit::singleline(&mut prompt.password).password(true))
+                    .labelled_by(label);
+                let entered =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(i18n.t("action-connect")).clicked() || entered {
+                        decision = Some(Some(prompt.password.clone()));
+                    }
+                    if ui.button(i18n.t("action-cancel")).clicked() {
+                        decision = Some(None);
+                    }
+                });
+            });
+        if let Some(answer) = decision {
+            self.answer_proxy_password(answer.as_deref());
+        }
     }
 
     /// Answers the question about a site's password: `None` gives up.
@@ -1396,6 +1487,7 @@ impl App {
         self.host_key_window(&ctx);
         self.vault_window(&ctx);
         self.password_window(&ctx);
+        self.proxy_password_window(&ctx);
         self.ask_window(&ctx);
         if self.quit_when_possible {
             // FlashFXP "On Transfer Complete: Quit".

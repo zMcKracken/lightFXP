@@ -254,3 +254,128 @@ fn what_would_not_be_a_valid_file_is_not_saved_and_cancel_changes_nothing() {
     assert_eq!(app.profile.settings.transfer.retry_uploads, 9);
     assert!(data.path().join("settings.toml").exists());
 }
+
+#[test]
+fn proxies_are_added_edited_and_removed_and_their_passwords_go_to_the_vault() {
+    let data = tempfile::tempdir().unwrap();
+    let mut app = app_at(data.path());
+    app.profile.kdf = lightfxp_config::vault::KdfParameters {
+        memory_kib: 8192,
+        passes: 1,
+        lanes: 1,
+    };
+    app.open_preferences();
+    app.preferences.section = "proxies".to_owned();
+    let mut harness = harness_for(app);
+    harness.run_steps(2);
+
+    // A new profile starts as SOCKS 5 on the usual port.
+    harness.get_by_label("Add a proxy").click();
+    harness.run_steps(2);
+    let profiles = |app: &App| {
+        app.preferences
+            .value("proxies", "profiles")
+            .and_then(toml::Value::as_array)
+            .cloned()
+            .unwrap()
+    };
+    let added = profiles(harness.state());
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0]["kind"].as_integer(), Some(3));
+    assert_eq!(added[0]["port"].as_integer(), Some(1080));
+    // The window draws it in every language.
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+
+    // Filled in as the fields would, with a password typed for it.
+    {
+        let preferences = &mut harness.state_mut().preferences;
+        let mut profile = toml::Table::new();
+        profile.insert("name".to_owned(), "office".into());
+        profile.insert("kind".to_owned(), 4.into());
+        profile.insert("host".to_owned(), "proxy.example.org".into());
+        profile.insert("port".to_owned(), 8080.into());
+        profile.insert("user".to_owned(), "me".into());
+        profile.insert("prompt_for_password".to_owned(), false.into());
+        preferences.set(
+            "proxies",
+            "profiles",
+            toml::Value::Array(vec![toml::Value::Table(profile)]),
+        );
+        preferences.set("proxies", "default_profile", "office".into());
+        preferences
+            .proxy_passwords
+            .insert("office".to_owned(), "proxy-secret".to_owned());
+    }
+    harness.run_steps(2);
+
+    // Without an open vault the settings are saved and the password is not,
+    // and that is said.
+    harness.get_by_label("Apply").click();
+    harness.run_steps(2);
+    let app = harness.state();
+    let saved = &app.profile.settings.proxies;
+    assert_eq!(saved.default_profile, "office");
+    assert_eq!(saved.profiles.len(), 1);
+    assert_eq!(
+        (
+            saved.profiles[0].kind,
+            saved.profiles[0].host.as_str(),
+            saved.profiles[0].port
+        ),
+        (4, "proxy.example.org", 8080)
+    );
+    assert_eq!(app.profile.secret("proxy/office"), None);
+    assert!(
+        app.preferences
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("vault")),
+        "{:?}",
+        app.preferences.message
+    );
+    let on_disk = std::fs::read_to_string(data.path().join("settings.toml")).unwrap();
+    assert!(on_disk.contains("proxy.example.org") && !on_disk.contains("proxy-secret"));
+
+    // With the vault open the password is kept in it, under the profile's name.
+    harness.state_mut().profile.create_vault("master").unwrap();
+    harness
+        .state_mut()
+        .preferences
+        .proxy_passwords
+        .insert("office".to_owned(), "proxy-secret".to_owned());
+    harness.get_by_label("Apply").click();
+    harness.run_steps(2);
+    let app = harness.state();
+    assert_eq!(
+        app.profile.secret("proxy/office").as_deref(),
+        Some("proxy-secret")
+    );
+    assert!(
+        app.preferences
+            .proxy_passwords
+            .values()
+            .all(String::is_empty),
+        "typed passwords are not kept around"
+    );
+    let on_disk = std::fs::read_to_string(data.path().join("settings.toml")).unwrap();
+    assert!(
+        !on_disk.contains("proxy-secret"),
+        "never in the settings file"
+    );
+    // A blank password box leaves the stored one alone.
+    harness.get_by_label("Apply").click();
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().profile.secret("proxy/office").as_deref(),
+        Some("proxy-secret")
+    );
+
+    // Removed with its button.
+    harness.get_by_label("Delete").click();
+    harness.run_steps(2);
+    assert!(profiles(harness.state()).is_empty());
+}

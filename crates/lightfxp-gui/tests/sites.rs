@@ -1117,3 +1117,69 @@ fn a_flashfxp_folder_is_imported_from_the_sites_menu() {
         app.import_report()
     );
 }
+
+#[test]
+fn a_proxy_that_asks_for_its_password_is_asked_once_per_run() {
+    use lightfxp_config::choices::ProxyChoice;
+    use lightfxp_config::settings::Proxy;
+
+    let data = tempfile::tempdir().unwrap();
+    let mut app = app_at(data.path());
+    app.profile.settings.proxies.profiles = vec![Proxy {
+        name: "gate".to_owned(),
+        kind: 3,
+        // Nothing listens here: the connection fails at once, which is
+        // all this test needs after the question.
+        host: "127.0.0.1".to_owned(),
+        port: 1,
+        user: "me".to_owned(),
+        prompt_for_password: true,
+    }];
+    app.profile.create_vault("master").unwrap();
+    let id = save_site(&mut app, "behind", "127.0.0.1:1".parse().unwrap(), "pw");
+    {
+        let site = app.profile.book.site_mut(&id).unwrap();
+        site.proxy = ProxyChoice::Named("gate".to_owned());
+    }
+    let mut harness = harness_for(app);
+
+    harness.state_mut().connect_site(PaneId::Right, &id);
+    assert!(harness.state().asks_for_proxy_password());
+    assert!(
+        !harness.state().asks_for_password(),
+        "the site's own is known"
+    );
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(2);
+    }
+    harness.state_mut().i18n.set_language(Language::English);
+
+    // Giving up asks nothing more and remembers nothing.
+    harness.state_mut().answer_proxy_password(None);
+    assert!(!harness.state().asks_for_proxy_password());
+    harness.state_mut().connect_site(PaneId::Right, &id);
+    assert!(harness.state().asks_for_proxy_password());
+
+    // Answered: the connection is attempted, and the next one does not ask.
+    harness
+        .state_mut()
+        .answer_proxy_password(Some("gate-secret"));
+    assert!(!harness.state().asks_for_proxy_password());
+    wait_until(
+        &mut harness,
+        "the attempt through the proxy to fail",
+        |app| app.log.iter().any(|line| line.text.contains("127.0.0.1:1")),
+    );
+    harness.state_mut().connect_site(PaneId::Right, &id);
+    assert!(
+        !harness.state().asks_for_proxy_password(),
+        "remembered until the application closes"
+    );
+    // It is nowhere on disk.
+    for file in ["settings.toml", "sites.toml"] {
+        let text = std::fs::read_to_string(data.path().join(file)).unwrap_or_default();
+        assert!(!text.contains("gate-secret"), "{file}");
+    }
+    assert_eq!(harness.state().profile.secret("proxy/gate"), None);
+}

@@ -143,3 +143,6 @@ import-left-out = Пропущено: { $name } ({ $reason })
 import-not-understood = { $file }: настройки пока не распознаны и не импортированы: { $names }
 import-queue-saved = Очередь { $name } сохранена среди очередей.
 import-warning = FlashFXP хранит пароли в виде, который может прочитать кто угодно. Когда всё перенесено, удалите копию его файлов.
+
+proxy-password-title = Пароль прокси
+proxy-password-question = Прокси { $proxy } запрашивает пароль.

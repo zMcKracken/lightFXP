@@ -40,6 +40,37 @@ pub struct Preferences {
     typed: BTreeMap<(String, String), (String, Option<String>)>,
     /// What to tell the user: a save that failed, or that it worked.
     pub message: Option<String>,
+    /// Proxy passwords typed, by the name of the profile. They are not
+    /// settings: on "Apply" they go to the vault. Blank keeps the stored one.
+    pub proxy_passwords: BTreeMap<String, String>,
+}
+
+/// FlashFXP's proxy types by their number, 1 to 15. The FTP ones are named
+/// by the command the proxy is told where to go with.
+const PROXY_KINDS: [&str; 15] = [
+    "SOCKS 4",
+    "SOCKS 4a",
+    "SOCKS 5",
+    "HTTP CONNECT",
+    "FTP: CheckPoint Firewall 1",
+    "FTP: OPEN host:port",
+    "FTP: SITE host port",
+    "FTP: SITE host:port",
+    "FTP: SITE user@host port",
+    "FTP: SITE user@host:port",
+    "FTP: USER user@host port",
+    "FTP: USER user@host:port",
+    "FTP: USER user@host proxy-user",
+    "FTP: USER proxy-user@host",
+    "FTP: Novell Border Manager",
+];
+
+fn proxy_kind_name(number: i64) -> &'static str {
+    usize::try_from(number - 1)
+        .ok()
+        .and_then(|index| PROXY_KINDS.get(index))
+        .copied()
+        .unwrap_or("?")
 }
 
 /// The name of a setting's label among the translations.
@@ -95,6 +126,7 @@ impl Preferences {
     pub fn open_with(&mut self, settings: &Settings) {
         self.draft = as_file(settings);
         self.typed.clear();
+        self.proxy_passwords.clear();
         self.message = None;
         self.search.clear();
         if self.section.is_empty() {
@@ -157,6 +189,23 @@ impl Preferences {
                         // What is on screen is what was saved, as read back.
                         self.draft = as_file(&profile.settings);
                         self.typed.clear();
+                        // The passwords of proxies go to the vault, under
+                        // the name the connection looks them up by.
+                        let typed = std::mem::take(&mut self.proxy_passwords);
+                        let typed: Vec<_> = typed
+                            .into_iter()
+                            .filter(|(name, password)| !name.is_empty() && !password.is_empty())
+                            .collect();
+                        if !typed.is_empty() && !profile.vault_is_open() {
+                            self.message = Some(i18n.t("prefs-proxy-vault-locked"));
+                        }
+                        for (name, password) in typed {
+                            if let Err(error) =
+                                profile.set_secret(&format!("proxy/{name}"), &password)
+                            {
+                                self.message = Some(error.to_string());
+                            }
+                        }
                         true
                     }
                     Err(error) => {
@@ -318,6 +367,9 @@ fn row(
     i18n: &I18n,
 ) {
     let label = ui.label(i18n.t(&label_key(section, setting.key))).id;
+    if section == "proxies" {
+        return proxies_row(ui, state, setting.key, label, i18n);
+    }
     let Some(toml::Value::Table(table)) = state.draft.get_mut(section) else {
         return;
     };
@@ -416,6 +468,160 @@ fn row(
             });
         }
     }
+}
+
+/// The two settings of the Proxy section: the profiles, each with its own
+/// fields and its password, and which of them is the default.
+fn proxies_row(
+    ui: &mut egui::Ui,
+    state: &mut Preferences,
+    key: &str,
+    label: egui::Id,
+    i18n: &I18n,
+) {
+    let Some(toml::Value::Table(table)) = state.draft.get_mut("proxies") else {
+        return;
+    };
+    if key == "default_profile" {
+        let names: Vec<String> = table
+            .get("profiles")
+            .and_then(toml::Value::as_array)
+            .map_or_default(|profiles| {
+                profiles
+                    .iter()
+                    .filter_map(|profile| profile.get("name")?.as_str().map(str::to_owned))
+                    .collect()
+            });
+        let Some(toml::Value::String(chosen)) = table.get_mut(key) else {
+            return;
+        };
+        let none = i18n.t("choice-none");
+        let shown = if chosen.is_empty() {
+            none.clone()
+        } else {
+            chosen.clone()
+        };
+        egui::ComboBox::from_id_salt("preferences_default_proxy")
+            .selected_text(shown)
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(chosen, String::new(), none);
+                for name in names {
+                    ui.selectable_value(chosen, name.clone(), name);
+                }
+            })
+            .response
+            .labelled_by(label);
+        return;
+    }
+    let Some(toml::Value::Array(profiles)) = table.get_mut("profiles") else {
+        return;
+    };
+    let passwords = &mut state.proxy_passwords;
+    ui.vertical(|ui| {
+        let mut remove = None;
+        for (index, profile) in profiles.iter_mut().enumerate() {
+            let Some(profile) = profile.as_table_mut() else {
+                continue;
+            };
+            ui.group(|ui| {
+                egui::Grid::new(("preferences_proxy", index))
+                    .num_columns(2)
+                    .spacing([10.0, 5.0])
+                    .show(ui, |ui| {
+                        if proxy_fields(ui, profile, passwords, index, i18n) {
+                            remove = Some(index);
+                        }
+                    });
+            });
+        }
+        if let Some(index) = remove {
+            profiles.remove(index);
+        }
+        if ui.button(i18n.t("prefs-proxy-add")).clicked() {
+            let mut fresh = toml::Table::new();
+            fresh.insert("name".to_owned(), toml::Value::String(String::new()));
+            fresh.insert("kind".to_owned(), toml::Value::Integer(3));
+            fresh.insert("host".to_owned(), toml::Value::String(String::new()));
+            fresh.insert("port".to_owned(), toml::Value::Integer(1080));
+            fresh.insert("user".to_owned(), toml::Value::String(String::new()));
+            fresh.insert(
+                "prompt_for_password".to_owned(),
+                toml::Value::Boolean(false),
+            );
+            profiles.push(toml::Value::Table(fresh));
+        }
+    });
+}
+
+/// The fields of one proxy profile. Returns whether it is to be removed.
+fn proxy_fields(
+    ui: &mut egui::Ui,
+    profile: &mut toml::Table,
+    passwords: &mut BTreeMap<String, String>,
+    index: usize,
+    i18n: &I18n,
+) -> bool {
+    let mut remove = false;
+    let text = |ui: &mut egui::Ui, profile: &mut toml::Table, key: &str, label_key: &str| {
+        let label = ui.label(i18n.t(label_key)).id;
+        if let Some(toml::Value::String(value)) = profile.get_mut(key) {
+            ui.add(egui::TextEdit::singleline(value).desired_width(240.0))
+                .labelled_by(label);
+        }
+        ui.end_row();
+    };
+    text(ui, profile, "name", "prefs-proxy-name");
+
+    let label = ui.label(i18n.t("prefs-proxy-type")).id;
+    if let Some(toml::Value::Integer(kind)) = profile.get_mut("kind") {
+        egui::ComboBox::from_id_salt(("preferences_proxy_kind", index))
+            .selected_text(proxy_kind_name(*kind))
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                for (number, name) in (1i64..).zip(PROXY_KINDS) {
+                    ui.selectable_value(kind, number, name);
+                }
+            })
+            .response
+            .labelled_by(label);
+    }
+    ui.end_row();
+
+    text(ui, profile, "host", "sites-field-address");
+    let label = ui.label(i18n.t("sites-field-port")).id;
+    if let Some(toml::Value::Integer(port)) = profile.get_mut("port") {
+        ui.add(egui::DragValue::new(port).range(1..=65_535))
+            .labelled_by(label);
+    }
+    ui.end_row();
+    text(ui, profile, "user", "sites-field-user");
+
+    // The password is kept apart from the settings, by the profile's name.
+    let name = profile
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let label = ui.label(i18n.t("sites-field-password")).id;
+    let typed = passwords.entry(name).or_default();
+    ui.add(
+        egui::TextEdit::singleline(typed)
+            .password(true)
+            .hint_text(i18n.t("prefs-proxy-password-hint"))
+            .desired_width(240.0),
+    )
+    .labelled_by(label);
+    ui.end_row();
+
+    if let Some(toml::Value::Boolean(ask)) = profile.get_mut("prompt_for_password") {
+        ui.checkbox(ask, i18n.t("prefs-proxy-ask"));
+    }
+    if ui.button(i18n.t("action-delete")).clicked() {
+        remove = true;
+    }
+    ui.end_row();
+    remove
 }
 
 #[cfg(test)]

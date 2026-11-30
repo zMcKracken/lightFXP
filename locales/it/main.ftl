@@ -142,3 +142,6 @@ import-left-out = Escluso: { $name } ({ $reason })
 import-not-understood = { $file }: impostazioni non ancora comprese e non importate: { $names }
 import-queue-saved = Coda { $name } salvata tra le code.
 import-warning = FlashFXP conserva le password in una forma che chiunque può leggere. Quando tutto è qui, elimina la copia dei suoi file.
+
+proxy-password-title = Password del proxy
+proxy-password-question = Il proxy { $proxy } richiede la sua password.

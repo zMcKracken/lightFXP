@@ -10,6 +10,12 @@ prefs-structured-hint = Пока редактируется как текст. �
 prefs-invalid = Недопустимое значение: { $reason }
 prefs-saved = Настройки сохранены.
 prefs-add-line = По одному в строке
+prefs-proxy-name = Название
+prefs-proxy-add = Добавить прокси
+prefs-proxy-type = Тип
+prefs-proxy-ask = Спрашивать пароль при подключении
+prefs-proxy-vault-locked = Хранилище заблокировано: введённые пароли прокси не сохранены.
+prefs-proxy-password-hint = оставьте пустым, чтобы сохранить текущий
 
 ## Разделы
 prefs-section-general = Общие

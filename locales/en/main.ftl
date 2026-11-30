@@ -143,3 +143,6 @@ import-left-out = Left out: { $name } ({ $reason })
 import-not-understood = { $file }: settings not understood yet and not imported: { $names }
 import-queue-saved = Queue { $name } saved among the queues.
 import-warning = FlashFXP keeps passwords in a form anyone can read. Once everything is here, delete the copy of its files.
+
+proxy-password-title = Proxy password
+proxy-password-question = The proxy { $proxy } asks for its password.
