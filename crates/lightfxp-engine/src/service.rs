@@ -106,6 +106,32 @@ pub enum Request {
         /// The command line.
         line: String,
     },
+    /// Delete entries of a pane's current directory, at once: files, and
+    /// folders with all they hold.
+    Delete {
+        /// The pane.
+        pane: PaneId,
+        /// The names, as listed.
+        names: Vec<Vec<u8>>,
+    },
+    /// Rename an entry of a pane's current directory, or move it: a new
+    /// name with a path in it is a place to move to.
+    Rename {
+        /// The pane.
+        pane: PaneId,
+        /// The name, as listed.
+        from: Vec<u8>,
+        /// The new name, or a path.
+        to: Vec<u8>,
+    },
+    /// Make a folder in a pane's current directory. With FlashFXP's "Enter
+    /// folder after create" the pane then shows it.
+    MakeFolder {
+        /// The pane.
+        pane: PaneId,
+        /// Its name.
+        name: Vec<u8>,
+    },
     /// FlashFXP "Transfer selected": queue entries of one pane's current
     /// directory for the other pane's, and start the queue.
     Transfer {
@@ -764,6 +790,9 @@ impl Service {
             Request::ChangeDirectory { pane, .. }
             | Request::Refresh { pane }
             | Request::Raw { pane, .. }
+            | Request::Delete { pane, .. }
+            | Request::Rename { pane, .. }
+            | Request::MakeFolder { pane, .. }
                 if self.lent(pane) =>
             {
                 self.fail(Some(pane), "This connection is busy with a transfer.");
@@ -791,6 +820,17 @@ impl Service {
             }
             Request::Refresh { pane } => self.refresh(pane, requests).await,
             Request::Raw { pane, line } => self.raw(pane, &line, requests).await,
+            Request::Delete { pane, names } => {
+                self.operate(pane, Operation::Delete(names), requests).await;
+            }
+            Request::Rename { pane, from, to } => {
+                self.operate(pane, Operation::Rename { from, to }, requests)
+                    .await;
+            }
+            Request::MakeFolder { pane, name } => {
+                self.operate(pane, Operation::MakeFolder(name), requests)
+                    .await;
+            }
             Request::Transfer { from, names } => {
                 if self.enqueue(from, &names) {
                     self.start();
@@ -1504,6 +1544,104 @@ impl Service {
         }
     }
 
+    /// Does at once what a pane was asked about the files it shows, then
+    /// shows what is there now.
+    async fn operate(
+        &mut self,
+        pane: PaneId,
+        operation: Operation,
+        requests: &mut UnboundedReceiver<Request>,
+    ) {
+        if self.shows_site(pane) && !self.ensure_link(pane, requests).await {
+            return;
+        }
+        let Some((place, folder)) = self.place(pane) else {
+            return self.fail(Some(pane), "This pane shows nothing.");
+        };
+        // A name is something in the folder shown; a path says where itself.
+        let within = |name: &[u8]| {
+            if name.starts_with(b"/") {
+                Name(name.to_vec())
+            } else {
+                folder.join(name)
+            }
+        };
+        // Which of the names are folders, from the listing on screen.
+        let folders: Vec<bool> = {
+            let entries = match self.slots.get(pane.index()).map(|slot| &slot.view) {
+                Some(View::Local { entries, .. } | View::Remote { entries, .. }) => {
+                    entries.as_slice()
+                }
+                _ => &[],
+            };
+            match &operation {
+                Operation::Delete(names) => names
+                    .iter()
+                    .map(|name| {
+                        entries
+                            .iter()
+                            .any(|entry| entry.name == *name && entry.kind == EntryKind::Directory)
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+
+        let mut links = [
+            self.slot(PaneId::Left).link.take(),
+            self.slot(PaneId::Right).link.take(),
+        ];
+        let mut enter = None;
+        let outcome = {
+            let mut ends = Ends { links: &mut links };
+            match &operation {
+                Operation::Delete(names) => {
+                    let mut outcome = Ok(());
+                    for (name, is_folder) in names.iter().zip(folders) {
+                        let at = Location {
+                            place: place.clone(),
+                            path: within(name),
+                        };
+                        outcome = runner::delete_now(&at, is_folder, &mut ends).await;
+                        if outcome.is_err() {
+                            break;
+                        }
+                    }
+                    outcome
+                }
+                Operation::Rename { from, to } => {
+                    runner::rename_now(&place, &within(from), &within(to), &mut ends).await
+                }
+                Operation::MakeFolder(name) => {
+                    let at = Location {
+                        place: place.clone(),
+                        path: within(name),
+                    };
+                    let made = runner::make_folder(&at, &mut ends).await;
+                    if made.is_ok() && self.settings.behaviour.enter_folder_after_create {
+                        enter = Some(at.path.as_bytes().to_vec());
+                    }
+                    made
+                }
+            }
+        };
+        let [left, right] = links;
+        self.slot(PaneId::Left).link = left;
+        self.slot(PaneId::Right).link = right;
+        let slot = self.slot(pane);
+        slot.used = Some(Instant::now());
+        slot.idle_since = None;
+
+        if let Err(message) = outcome {
+            self.fail(Some(pane), message);
+        }
+        // Whatever happened, the pane shows what is there now.
+        match enter {
+            Some(path) => self.change_directory(pane, &path, requests).await,
+            None => self.refresh(pane, requests).await,
+        }
+    }
+
     /// FlashFXP "Keep Alives": a command now and then on connections that
     /// sit idle, so that the site does not hang up; given up after a while
     /// if the site says so.
@@ -2069,6 +2207,13 @@ impl Service {
             );
         }
     }
+}
+
+/// Something a pane is asked to do at once about the files it shows.
+enum Operation {
+    Delete(Vec<Vec<u8>>),
+    Rename { from: Vec<u8>, to: Vec<u8> },
+    MakeFolder(Vec<u8>),
 }
 
 /// Why a connection was not made.

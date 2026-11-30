@@ -97,6 +97,15 @@ status-transferring = Trasferimento di { $name } a { $speed }
 
 queue-kind-copy = Copia locale
 action-up = Cartella superiore
+action-delete = Elimina
+action-rename = Rinomina
+action-new-folder = Nuova cartella
+files-delete-one = Eliminare { $name }?
+files-delete-many = Eliminare i { $count } elementi selezionati?
+files-delete-note = Le cartelle vengono eliminate con tutto il loro contenuto.
+files-rename-label = Nuovo nome
+files-new-folder-label = Nome della cartella
+raw-command-hint = Comando diretto per il pannello attivo
 toolbar-password-hint = Password
 certificate-title = Certificato sconosciuto
 certificate-question = Il server { $host } ha presentato un certificato non attendibile.

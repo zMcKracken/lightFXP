@@ -27,6 +27,16 @@ pub enum PaneAction {
     GoTo(String),
     /// Asked for a fresh listing.
     Refresh,
+    /// Asked to transfer what is selected to the other pane.
+    Transfer,
+    /// Asked to queue what is selected.
+    Queue,
+    /// Asked to delete what is selected.
+    Delete,
+    /// Asked to rename the selected entry.
+    Rename,
+    /// Asked for a new folder here.
+    NewFolder,
 }
 
 /// Draws a pane and returns what the user did in it. `id` distinguishes the
@@ -134,10 +144,40 @@ fn header(
             {
                 actions.push(PaneAction::GoUp);
             }
+            if icons::button(ui, Icon::Plus, "", tint)
+                .on_hover_text(i18n.t("action-new-folder"))
+                .clicked()
+            {
+                actions.push(PaneAction::Activate);
+                actions.push(PaneAction::NewFolder);
+            }
         });
     });
 }
 
+/// The menu of a right click on a row. Returns what was chosen.
+fn row_menu(ui: &mut egui::Ui, i18n: &I18n) -> Option<PaneAction> {
+    let mut chosen = None;
+    for (key, action) in [
+        ("action-transfer", PaneAction::Transfer),
+        ("action-queue", PaneAction::Queue),
+        ("action-delete", PaneAction::Delete),
+        ("action-rename", PaneAction::Rename),
+        ("action-new-folder", PaneAction::NewFolder),
+        ("action-refresh", PaneAction::Refresh),
+    ] {
+        if matches!(action, PaneAction::Delete | PaneAction::Refresh) {
+            ui.separator();
+        }
+        if ui.button(i18n.t(key)).clicked() {
+            chosen = Some(action);
+            ui.close();
+        }
+    }
+    chosen
+}
+
+#[expect(clippy::too_many_lines, reason = "the table and what its rows report")]
 fn table(
     ui: &mut egui::Ui,
     id: &str,
@@ -148,6 +188,8 @@ fn table(
 ) {
     let mut clicked = None;
     let mut opened = None;
+    let mut context = None;
+    let mut chosen = None;
     let rows = &pane.rows;
     let selected = &pane.selected;
 
@@ -229,13 +271,33 @@ fn table(
                     opened = Some(index);
                 } else if response.clicked() {
                     clicked = Some(index);
+                } else if response.secondary_clicked() {
+                    context = Some(index);
                 }
+                response.context_menu(|ui| {
+                    if let Some(action) = row_menu(ui, i18n) {
+                        chosen = Some(action);
+                    }
+                });
             });
         });
 
     if let Some(index) = opened {
         actions.push(PaneAction::Activate);
         actions.push(PaneAction::Open(index));
+    }
+    // A right click on something not selected selects it alone, as file
+    // managers do: the menu then speaks of what is under the pointer.
+    if let Some(index) = context {
+        actions.push(PaneAction::Activate);
+        if !pane.selected.contains(&index) {
+            pane.selected.clear();
+            pane.selected.insert(index);
+        }
+    }
+    if let Some(action) = chosen {
+        actions.push(PaneAction::Activate);
+        actions.push(action);
     }
     if let Some(index) = clicked {
         actions.push(PaneAction::Activate);

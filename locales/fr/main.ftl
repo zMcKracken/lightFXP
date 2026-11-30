@@ -97,6 +97,15 @@ status-transferring = Transfert de { $name } à { $speed }
 
 queue-kind-copy = Copie locale
 action-up = Dossier parent
+action-delete = Supprimer
+action-rename = Renommer
+action-new-folder = Nouveau dossier
+files-delete-one = Supprimer { $name } ?
+files-delete-many = Supprimer les { $count } éléments sélectionnés ?
+files-delete-note = Les dossiers sont supprimés avec tout leur contenu.
+files-rename-label = Nouveau nom
+files-new-folder-label = Nom du dossier
+raw-command-hint = Commande directe pour le panneau actif
 toolbar-password-hint = Mot de passe
 certificate-title = Certificat inconnu
 certificate-question = Le serveur { $host } a présenté un certificat qui n'est pas approuvé.

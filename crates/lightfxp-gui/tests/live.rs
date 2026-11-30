@@ -438,3 +438,149 @@ fn what_is_left_in_the_queue_is_there_again_at_the_next_start() {
     assert!(!app.queue_running);
     assert!(!local.path().join("later.bin").exists());
 }
+
+#[test]
+fn files_are_deleted_renamed_and_folders_made_from_the_panes() {
+    use egui_kittest::kittest::Queryable;
+    use lightfxp_gui::app::FilePrompt;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    for root in [local.path(), remote.path()] {
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::write(root.join("b.txt"), b"b").unwrap();
+        std::fs::create_dir(root.join("old")).unwrap();
+        std::fs::write(root.join("old/inside.bin"), b"x").unwrap();
+    }
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = connected(&server_runtime, local.path(), remote.path(), app);
+    wait_until(&mut harness, "the listings", |app| {
+        names(app, PaneId::Left).len() == 3 && names(app, PaneId::Right).len() == 3
+    });
+
+    for (pane, root) in [(PaneId::Right, remote.path()), (PaneId::Left, local.path())] {
+        // Deleting asks first, naming what is about to go.
+        select(harness.state_mut(), pane, "a.txt");
+        harness.state_mut().ask_delete(pane);
+        assert!(matches!(
+            harness.state().file_prompt(),
+            Some(FilePrompt::Delete { names, .. }) if names.len() == 1 && names[0].1 == "a.txt"
+        ));
+        // The question is on screen in every language.
+        for language in Language::ALL {
+            harness.state_mut().i18n.set_language(language);
+            harness.run_steps(2);
+        }
+        harness.state_mut().i18n.set_language(Language::English);
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Delete a.txt?").is_some());
+        // "Cancel" leaves everything as it was.
+        harness.state_mut().answer_file_prompt(false);
+        harness.run_steps(3);
+        assert!(root.join("a.txt").exists());
+        assert!(harness.state().file_prompt().is_none());
+
+        // Asked again, and answered with the button of the window.
+        harness.state_mut().ask_delete(pane);
+        harness.run_steps(2);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Delete")
+            .click();
+        wait_until(&mut harness, "the file to be gone", |app| {
+            names(app, pane) == ["old", "b.txt"]
+        });
+        assert!(!root.join("a.txt").exists());
+
+        // A folder goes with everything in it. Without "Confirmations:
+        // Delete files/folders" nothing is asked.
+        harness.state_mut().profile.settings.confirmations.delete = false;
+        select(harness.state_mut(), pane, "old");
+        harness.state_mut().ask_delete(pane);
+        assert!(harness.state().file_prompt().is_none());
+        wait_until(&mut harness, "the folder to be gone", |app| {
+            names(app, pane) == ["b.txt"]
+        });
+        assert!(!root.join("old").exists());
+        harness.state_mut().profile.settings.confirmations.delete = true;
+
+        // Renaming starts from the name there is.
+        select(harness.state_mut(), pane, "b.txt");
+        harness.state_mut().ask_rename(pane);
+        assert!(matches!(
+            harness.state().file_prompt(),
+            Some(FilePrompt::Rename { to, .. }) if to == "b.txt"
+        ));
+        harness.run_steps(2);
+        // Unchanged, or blank: nothing is asked of anyone.
+        harness.state_mut().answer_file_prompt(true);
+        harness.state_mut().ask_rename(pane);
+        harness.state_mut().type_in_file_prompt("  ");
+        harness.state_mut().answer_file_prompt(true);
+        harness.run_steps(3);
+        assert!(root.join("b.txt").exists());
+        harness.state_mut().ask_rename(pane);
+        harness.state_mut().type_in_file_prompt("renamed.txt");
+        harness.run_steps(2);
+        harness.state_mut().answer_file_prompt(true);
+        wait_until(&mut harness, "the new name", |app| {
+            names(app, pane) == ["renamed.txt"]
+        });
+        assert_eq!(std::fs::read(root.join("renamed.txt")).unwrap(), b"b");
+
+        // A new folder.
+        harness.state_mut().ask_new_folder(pane);
+        assert!(matches!(
+            harness.state().file_prompt(),
+            Some(FilePrompt::NewFolder { name, .. }) if name.is_empty()
+        ));
+        harness.run_steps(2);
+        harness.state_mut().type_in_file_prompt("made here");
+        harness.state_mut().answer_file_prompt(true);
+        wait_until(&mut harness, "the new folder", |app| {
+            names(app, pane) == ["made here", "renamed.txt"]
+        });
+        assert!(root.join("made here").is_dir());
+    }
+
+    // The menu of a right click: what is under the pointer is selected,
+    // and the choice is carried out.
+    harness.run_steps(2);
+    harness
+        .query_all_by_label("renamed.txt")
+        .next()
+        .expect("the row is on screen")
+        .click_secondary();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Rename")
+        .click();
+    harness.run_steps(3);
+    assert!(
+        matches!(
+            harness.state().file_prompt(),
+            Some(FilePrompt::Rename { to, .. }) if to == "renamed.txt"
+        ),
+        "{:?}",
+        harness.state().file_prompt()
+    );
+    harness.state_mut().answer_file_prompt(false);
+
+    // The raw command line: hidden until asked for, then what is typed
+    // goes to the active pane's site and the line is ready for the next.
+    {
+        let app = harness.state_mut();
+        app.profile.settings.interface.show_raw_command_line = true;
+        app.active = PaneId::Right;
+        app.raw_command = "  NOOP  ".to_owned();
+    }
+    harness.run_steps(2);
+    harness.state_mut().send_raw_command();
+    assert!(harness.state().raw_command.is_empty());
+    wait_until(&mut harness, "the command in the log", |app| {
+        app.log.iter().any(|line| line.text == "NOOP")
+    });
+}

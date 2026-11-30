@@ -98,6 +98,15 @@ status-transferring = Передача { $name }, { $speed }
 
 queue-kind-copy = Локальная копия
 action-up = Родительская папка
+action-delete = Удалить
+action-rename = Переименовать
+action-new-folder = Новая папка
+files-delete-one = Удалить { $name }?
+files-delete-many = Удалить выбранные элементы ({ $count })?
+files-delete-note = Папки удаляются вместе со всем содержимым.
+files-rename-label = Новое имя
+files-new-folder-label = Имя папки
+raw-command-hint = Прямая команда для активной панели
 toolbar-password-hint = Пароль
 certificate-title = Неизвестный сертификат
 certificate-question = Сервер { $host } предъявил сертификат, которому нет доверия.

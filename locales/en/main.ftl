@@ -98,6 +98,15 @@ status-transferring = Transferring { $name } at { $speed }
 
 queue-kind-copy = Local copy
 action-up = Parent folder
+action-delete = Delete
+action-rename = Rename
+action-new-folder = New folder
+files-delete-one = Delete { $name }?
+files-delete-many = Delete the { $count } selected items?
+files-delete-note = Folders are deleted with everything in them.
+files-rename-label = New name
+files-new-folder-label = Folder name
+raw-command-hint = Raw command for the active pane
 toolbar-password-hint = Password
 certificate-title = Unknown certificate
 certificate-question = The server { $host } presented a certificate that is not trusted.

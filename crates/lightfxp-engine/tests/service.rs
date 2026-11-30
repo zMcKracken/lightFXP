@@ -812,3 +812,166 @@ async fn an_ident_port_that_cannot_be_used_is_reported_and_nothing_else_suffers(
         "the connection went ahead all the same"
     );
 }
+
+/// What a pane is asked to do about its files, on a site and on this
+/// computer: make a folder, rename, move, delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_are_made_and_entries_renamed_moved_and_deleted_at_once() {
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    for root in [local.path(), remote.path()] {
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::write(root.join("b.txt"), b"b").unwrap();
+        std::fs::create_dir_all(root.join("full/inner")).unwrap();
+        std::fs::write(root.join("full/inner/deep.bin"), b"deep").unwrap();
+        std::fs::write(root.join("full/top.bin"), b"top").unwrap();
+    }
+    let address = start_server(remote.path().to_owned()).await;
+    let mut settings = settings();
+    settings.behaviour.enter_folder_after_create = false;
+    let mut engine = service::start(Arc::new(|| {}));
+    let send = |engine: &Engine, request| engine.requests.send(request).unwrap();
+    send(
+        &engine,
+        Request::Configure {
+            settings: Box::new(settings.clone()),
+            autosave: None,
+        },
+    );
+    send(
+        &engine,
+        Request::OpenLocal {
+            pane: PaneId::Left,
+            path: local.path().to_owned(),
+        },
+    );
+    listing(&mut engine, PaneId::Left).await;
+    send(
+        &engine,
+        Request::Connect {
+            pane: PaneId::Right,
+            spec: spec(address),
+        },
+    );
+    listing(&mut engine, PaneId::Right).await;
+
+    for (pane, root) in [(PaneId::Left, local.path()), (PaneId::Right, remote.path())] {
+        // A new folder: the pane shows it at once.
+        send(
+            &engine,
+            Request::MakeFolder {
+                pane,
+                name: b"new".to_vec(),
+            },
+        );
+        assert_eq!(
+            listing(&mut engine, pane).await,
+            ["a.txt", "b.txt", "full", "new"],
+            "{pane:?}"
+        );
+        assert!(root.join("new").is_dir());
+
+        // A name that is taken is said, and nothing changes.
+        send(
+            &engine,
+            Request::MakeFolder {
+                pane,
+                name: b"new".to_vec(),
+            },
+        );
+        wait_for(&mut engine, |event| match event {
+            Event::Failed { pane: failed, .. } if *failed == Some(pane) => Some(()),
+            _ => None,
+        })
+        .await;
+        listing(&mut engine, pane).await;
+
+        // A new name; then a new place.
+        send(
+            &engine,
+            Request::Rename {
+                pane,
+                from: b"a.txt".to_vec(),
+                to: b"renamed.txt".to_vec(),
+            },
+        );
+        assert_eq!(
+            listing(&mut engine, pane).await,
+            ["b.txt", "full", "new", "renamed.txt"],
+            "{pane:?}"
+        );
+        send(
+            &engine,
+            Request::Rename {
+                pane,
+                from: b"renamed.txt".to_vec(),
+                to: b"new/moved.txt".to_vec(),
+            },
+        );
+        assert_eq!(
+            listing(&mut engine, pane).await,
+            ["b.txt", "full", "new"],
+            "{pane:?}"
+        );
+        assert_eq!(std::fs::read(root.join("new/moved.txt")).unwrap(), b"a");
+
+        // A file and a folder with everything in it, in one go.
+        send(
+            &engine,
+            Request::Delete {
+                pane,
+                names: vec![b"b.txt".to_vec(), b"full".to_vec()],
+            },
+        );
+        assert_eq!(listing(&mut engine, pane).await, ["new"], "{pane:?}");
+        assert!(!root.join("full").exists() && !root.join("b.txt").exists());
+
+        // Something that is not there.
+        send(
+            &engine,
+            Request::Delete {
+                pane,
+                names: vec![b"never-was".to_vec()],
+            },
+        );
+        wait_for(&mut engine, |event| match event {
+            Event::Failed { pane: failed, .. } if *failed == Some(pane) => Some(()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(listing(&mut engine, pane).await, ["new"], "{pane:?}");
+    }
+
+    // FlashFXP "Enter folder after create".
+    settings.behaviour.enter_folder_after_create = true;
+    send(
+        &engine,
+        Request::Configure {
+            settings: Box::new(settings),
+            autosave: None,
+        },
+    );
+    for pane in [PaneId::Left, PaneId::Right] {
+        send(
+            &engine,
+            Request::MakeFolder {
+                pane,
+                name: b"entered".to_vec(),
+            },
+        );
+        let path = wait_for(&mut engine, |event| match event {
+            Event::Listing {
+                pane: listed,
+                path,
+                entries,
+            } if *listed == pane => {
+                assert!(entries.is_empty(), "a new folder is empty");
+                Some(String::from_utf8_lossy(path).into_owned())
+            }
+            Event::Failed { message, .. } => panic!("{message}"),
+            _ => None,
+        })
+        .await;
+        assert!(path.ends_with("/entered"), "{pane:?}: {path}");
+    }
+}

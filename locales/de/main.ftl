@@ -97,6 +97,15 @@ status-transferring = Übertrage { $name } mit { $speed }
 
 queue-kind-copy = Lokale Kopie
 action-up = Übergeordneter Ordner
+action-delete = Löschen
+action-rename = Umbenennen
+action-new-folder = Neuer Ordner
+files-delete-one = { $name } löschen?
+files-delete-many = Die { $count } ausgewählten Elemente löschen?
+files-delete-note = Ordner werden mit ihrem gesamten Inhalt gelöscht.
+files-rename-label = Neuer Name
+files-new-folder-label = Ordnername
+raw-command-hint = Direkter Befehl für das aktive Fenster
 toolbar-password-hint = Passwort
 certificate-title = Unbekanntes Zertifikat
 certificate-question = Der Server { $host } hat ein nicht vertrauenswürdiges Zertifikat vorgelegt.

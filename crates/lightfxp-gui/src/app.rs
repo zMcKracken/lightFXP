@@ -20,7 +20,7 @@ use crate::model::{
     TransferMode,
 };
 use crate::profile::{Profile, VaultState};
-use crate::theme::{self, Theme};
+use crate::theme::{self, Palette, Theme};
 use crate::ui::file_pane::PaneAction;
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
@@ -94,6 +94,34 @@ struct PasswordPrompt {
     password: String,
 }
 
+/// Something about the files of a pane that is being asked first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilePrompt {
+    /// Whether to delete these entries.
+    Delete {
+        /// The pane.
+        pane: PaneId,
+        /// The names as the listing has them, and as shown.
+        names: Vec<(Vec<u8>, String)>,
+    },
+    /// The new name of an entry.
+    Rename {
+        /// The pane.
+        pane: PaneId,
+        /// The name as the listing has it.
+        from: Vec<u8>,
+        /// What is being typed.
+        to: String,
+    },
+    /// The name of a new folder.
+    NewFolder {
+        /// The pane.
+        pane: PaneId,
+        /// What is being typed.
+        name: String,
+    },
+}
+
 /// The application state shown by the main window.
 pub struct App {
     /// Translations and the current language.
@@ -128,6 +156,9 @@ pub struct App {
     trusted: Vec<Fingerprint>,
     certificate: Option<CertificatePrompt>,
     host_key: Option<HostKeyPrompt>,
+    file_prompt: Option<FilePrompt>,
+    /// What is typed in the raw command line.
+    pub raw_command: String,
     vault_prompt: Option<VaultPrompt>,
     password_prompt: Option<PasswordPrompt>,
     ask: Option<AskPrompt>,
@@ -164,6 +195,8 @@ impl App {
             trusted: Vec::new(),
             certificate: None,
             host_key: None,
+            file_prompt: None,
+            raw_command: String::new(),
             vault_prompt: None,
             password_prompt: None,
             ask: None,
@@ -791,6 +824,212 @@ impl App {
         }
     }
 
+    fn selected(&mut self, pane: PaneId) -> Vec<(Vec<u8>, String)> {
+        let view = self.pane_mut(pane);
+        view.selected
+            .iter()
+            .filter_map(|index| view.rows.get(*index))
+            .map(|row| (row.raw_name.clone(), row.name.clone()))
+            .collect()
+    }
+
+    /// Deletes what is selected in a pane: at once, or after asking, as
+    /// FlashFXP's "Confirmations: Delete files/folders" says.
+    pub fn ask_delete(&mut self, pane: PaneId) {
+        let names = self.selected(pane);
+        if names.is_empty() {
+            return;
+        }
+        self.file_prompt = Some(FilePrompt::Delete { pane, names });
+        if !self.profile.settings.confirmations.delete {
+            self.answer_file_prompt(true);
+        }
+    }
+
+    /// Asks for the new name of the entry selected in a pane.
+    pub fn ask_rename(&mut self, pane: PaneId) {
+        if let Some((from, shown)) = self.selected(pane).into_iter().next() {
+            self.file_prompt = Some(FilePrompt::Rename {
+                pane,
+                from,
+                to: shown,
+            });
+        }
+    }
+
+    /// Asks for the name of a new folder in a pane.
+    pub fn ask_new_folder(&mut self, pane: PaneId) {
+        self.file_prompt = Some(FilePrompt::NewFolder {
+            pane,
+            name: String::new(),
+        });
+    }
+
+    /// What is being asked about the files of a pane, if anything.
+    #[must_use]
+    pub fn file_prompt(&self) -> Option<&FilePrompt> {
+        self.file_prompt.as_ref()
+    }
+
+    /// Changes what is typed in the question about a name.
+    pub fn type_in_file_prompt(&mut self, text: &str) {
+        match &mut self.file_prompt {
+            Some(FilePrompt::Rename { to, .. }) => text.clone_into(to),
+            Some(FilePrompt::NewFolder { name, .. }) => text.clone_into(name),
+            _ => {}
+        }
+    }
+
+    /// Answers the question about the files of a pane: goes ahead, or
+    /// gives up. A name left blank, or unchanged, is giving up.
+    pub fn answer_file_prompt(&mut self, go_ahead: bool) {
+        let Some(prompt) = self.file_prompt.take() else {
+            return;
+        };
+        if !go_ahead {
+            return;
+        }
+        match prompt {
+            FilePrompt::Delete { pane, names } => self.send(Request::Delete {
+                pane,
+                names: names.into_iter().map(|(raw, _)| raw).collect(),
+            }),
+            FilePrompt::Rename { pane, from, to } => {
+                let to = to.trim();
+                if !to.is_empty() && to.as_bytes() != from.as_slice() {
+                    self.send(Request::Rename {
+                        pane,
+                        from,
+                        to: to.as_bytes().to_vec(),
+                    });
+                }
+            }
+            FilePrompt::NewFolder { pane, name } => {
+                let name = name.trim();
+                if !name.is_empty() {
+                    self.send(Request::MakeFolder {
+                        pane,
+                        name: name.as_bytes().to_vec(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Sends what is in the raw command line to the active pane's site.
+    pub fn send_raw_command(&mut self) {
+        let line = std::mem::take(&mut self.raw_command);
+        let line = line.trim();
+        if !line.is_empty() {
+            self.send(Request::Raw {
+                pane: self.active,
+                line: line.to_owned(),
+            });
+        }
+    }
+
+    /// The queue and the log, with the raw command line under the log.
+    fn lower_panel(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let mut send_raw = false;
+        egui::Panel::bottom("lower")
+            .resizable(true)
+            .default_size(250.0)
+            .min_size(110.0)
+            .show(ui, |ui| {
+                let log_width = ui.available_width() * 0.42;
+                egui::Panel::right("log")
+                    .frame(egui::Frame::central_panel(ui.style()))
+                    .resizable(true)
+                    .default_size(log_width)
+                    .min_size(200.0)
+                    .show(ui, |ui| {
+                        // FlashFXP "View > Raw Command Line".
+                        if self.profile.settings.interface.show_raw_command_line {
+                            egui::Panel::bottom("raw_command_line").show(ui, |ui| {
+                                let field = ui.add(
+                                    egui::TextEdit::singleline(&mut self.raw_command)
+                                        .hint_text(self.i18n.t("raw-command-hint"))
+                                        .desired_width(f32::INFINITY)
+                                        .font(egui::TextStyle::Monospace),
+                                );
+                                if field.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                                {
+                                    send_raw = true;
+                                }
+                            });
+                        }
+                        log::show(ui, &self.log, &self.i18n, palette);
+                    });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    queue::show(ui, &self.queue, &self.i18n, palette);
+                });
+            });
+        if send_raw {
+            self.send_raw_command();
+        }
+    }
+
+    /// The window for [`FilePrompt`].
+    fn file_prompt_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.file_prompt else {
+            return;
+        };
+        let i18n = &self.i18n;
+        let (title, go, label) = match prompt {
+            FilePrompt::Delete { .. } => ("action-delete", "action-delete", ""),
+            FilePrompt::Rename { .. } => ("action-rename", "action-rename", "files-rename-label"),
+            FilePrompt::NewFolder { .. } => {
+                ("action-new-folder", "action-ok", "files-new-folder-label")
+            }
+        };
+        let mut decision = None;
+        egui::Window::new(i18n.t(title))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                let mut entered = false;
+                match prompt {
+                    FilePrompt::Delete { names, .. } => {
+                        let question =
+                            match names.as_slice() {
+                                [(_, only)] => i18n
+                                    .t_with("files-delete-one", &[("name", only.clone().into())]),
+                                many => i18n
+                                    .t_with("files-delete-many", &[("count", many.len().into())]),
+                            };
+                        ui.label(question);
+                        ui.weak(i18n.t("files-delete-note"));
+                    }
+                    FilePrompt::Rename { to: text, .. }
+                    | FilePrompt::NewFolder { name: text, .. } => {
+                        let label = ui.label(i18n.t(label)).id;
+                        let field = ui
+                            .add(egui::TextEdit::singleline(text).desired_width(360.0))
+                            .labelled_by(label);
+                        entered = field.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        if !field.has_focus() && !entered {
+                            field.request_focus();
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(i18n.t(go)).clicked() || entered {
+                        decision = Some(true);
+                    }
+                    if ui.button(i18n.t("action-cancel")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if let Some(go_ahead) = decision {
+            self.answer_file_prompt(go_ahead);
+        }
+    }
+
     /// FlashFXP "Abort": stops the transfer in progress and the queue.
     pub fn abort(&mut self) {
         self.send(Request::Abort);
@@ -844,6 +1083,17 @@ impl App {
                     pane,
                     path: path.into_bytes(),
                 }),
+                PaneAction::Transfer => {
+                    self.active = pane;
+                    self.transfer_selection();
+                }
+                PaneAction::Queue => {
+                    self.active = pane;
+                    self.queue_selection();
+                }
+                PaneAction::Delete => self.ask_delete(pane),
+                PaneAction::Rename => self.ask_rename(pane),
+                PaneAction::NewFolder => self.ask_new_folder(pane),
                 PaneAction::Open(index) => {
                     let Some(row) = self.pane_mut(pane).rows.get(index) else {
                         continue;
@@ -892,24 +1142,7 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
 
-        egui::Panel::bottom("lower")
-            .resizable(true)
-            .default_size(250.0)
-            .min_size(110.0)
-            .show(ui, |ui| {
-                let log_width = ui.available_width() * 0.42;
-                egui::Panel::right("log")
-                    .frame(egui::Frame::central_panel(ui.style()))
-                    .resizable(true)
-                    .default_size(log_width)
-                    .min_size(200.0)
-                    .show(ui, |ui| {
-                        log::show(ui, &self.log, &self.i18n, &palette);
-                    });
-                egui::CentralPanel::default().show(ui, |ui| {
-                    queue::show(ui, &self.queue, &self.i18n, &palette);
-                });
-            });
+        self.lower_panel(ui, &palette);
 
         let mut left_actions = Vec::new();
         let mut right_actions = Vec::new();
@@ -962,6 +1195,7 @@ impl App {
         if preferences::show(&ctx, &mut self.preferences, &mut self.profile, &self.i18n).is_some() {
             self.settings_changed();
         }
+        self.file_prompt_window(&ctx);
         self.certificate_window(&ctx);
         self.host_key_window(&ctx);
         self.vault_window(&ctx);
@@ -1306,6 +1540,7 @@ impl App {
         let t = |key: &str| self.i18n.t(key);
         let mut open_site_manager = false;
         let mut open_preferences = false;
+        let mut show_raw_line = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -1338,7 +1573,7 @@ impl App {
                 clear_queue |= ui.button(t("menu-queue-clear")).clicked();
             });
             ui.menu_button(t("menu-commands"), |ui| {
-                let _ = ui.button(t("menu-commands-raw"));
+                show_raw_line |= ui.button(t("menu-commands-raw")).clicked();
                 let _ = ui.button(t("menu-commands-edit"));
             });
             ui.menu_button(t("menu-tools"), |ui| {
@@ -1384,6 +1619,13 @@ impl App {
         }
         if open_preferences {
             self.open_preferences();
+        }
+        if show_raw_line {
+            // FlashFXP "View > Raw Command Line": shown from now on.
+            self.profile.settings.interface.show_raw_command_line = true;
+            if let Err(error) = self.profile.save_settings() {
+                self.notice = Some(error.to_string());
+            }
         }
         if let Some(language) = language {
             self.i18n.set_language(language);

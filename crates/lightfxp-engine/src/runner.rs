@@ -1401,6 +1401,43 @@ async fn command(
     Ok(())
 }
 
+/// Deletes a file, or a folder with all it holds, at once: what a pane is
+/// asked to do, as opposed to an item of the queue.
+pub async fn delete_now(at: &Location, is_folder: bool, ends: &mut Ends<'_>) -> Result<(), String> {
+    delete(at, is_folder, true, "", ends)
+        .await
+        .map_err(|failure| failure.reason)
+}
+
+/// Renames or moves something at once.
+pub async fn rename_now(
+    place: &Place,
+    from: &Name,
+    to: &Name,
+    ends: &mut Ends<'_>,
+) -> Result<(), String> {
+    rename(place, from, to, ends)
+        .await
+        .map_err(|failure| failure.reason)
+}
+
+/// Makes a folder. One that is there already is an error here: whoever
+/// asked for a new folder should hear that the name is taken.
+pub async fn make_folder(at: &Location, ends: &mut Ends<'_>) -> Result<(), String> {
+    match &at.place {
+        Place::Local => {
+            let path = local_path(&at.path);
+            std::fs::create_dir(&path).map_err(|error| format!("{}: {error}", path.display()))
+        }
+        Place::Site { .. } => {
+            let link = ends.site(&at.place).map_err(|failure| failure.reason)?;
+            link.forget(parent_of(&at.path).as_bytes());
+            let made = link.mkdir(at.path.as_bytes()).await;
+            made.map_err(|error| site_failure(link, &error).reason)
+        }
+    }
+}
+
 /// Tries to bring back to order the connections a cancelled job left in the
 /// middle of a transfer. One that cannot be is marked as broken.
 pub async fn settle(links: &mut [Option<Link>; 2]) {
