@@ -205,3 +205,36 @@ exit-title = ¿Salir de LightFXP?
 exit-during-transfer = Hay una transferencia en curso: al salir ahora se interrumpe.
 exit-with-queue = Todavía hay elementos en la cola.
 exit-confirm = Salir
+
+## Server file search
+
+search-title = Buscar archivos en el servidor
+search-site = Sitio: { $site }
+search-name = Nombre
+search-look-in = Buscar en
+search-type = Tipo
+search-type-all = Archivos y carpetas
+search-type-files = Archivos
+search-type-folders = Carpetas
+search-size-least = Tamaño mínimo (KB)
+search-size-most = Tamaño máximo (KB)
+search-depth = Profundidad (0 = sin límite)
+search-follow-links = Seguir los enlaces a carpetas
+search-date = Modificado:
+search-date-all = en cualquier momento
+search-date-days = en los últimos días:
+search-date-months = en los últimos meses:
+search-date-between = entre
+search-date-from = desde
+search-date-to = hasta
+search-start = Buscar
+search-stop = Detener
+search-looking = Buscando en { $folder }
+search-ended = { $found } encontrados en { $folders } carpetas
+search-ended-stopped = Detenida: { $found } encontrados en { $folders } carpetas
+search-unreadable = { $count } carpetas no se pudieron listar
+search-bad-number = Los tamaños, la profundidad y las cantidades deben ser números enteros.
+search-bad-date = Las fechas se escriben como AAAA-MM-DD.
+search-no-site = Conecta primero un panel a un sitio.
+search-go-to = Ir a la carpeta
+search-column-folder = Carpeta

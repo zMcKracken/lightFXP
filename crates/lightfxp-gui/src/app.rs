@@ -26,6 +26,7 @@ use crate::ui::file_pane::{Look, Marks, PaneAction, SiteChoice};
 use crate::ui::icons::{self, Icon};
 use crate::ui::preferences::{self, Preferences};
 use crate::ui::queue::{QueueAction, Shift};
+use crate::ui::search::{self, Ended, SearchAction, SearchWindow};
 use crate::ui::site_manager::{Outcome, SiteManager};
 use crate::ui::{file_pane, log, queue, site_manager};
 use crate::url::UrlBase;
@@ -254,6 +255,8 @@ pub struct App {
     certificate: Option<CertificatePrompt>,
     host_key: Option<HostKeyPrompt>,
     encryption: Option<EncryptionPrompt>,
+    /// FlashFXP "Tools > Server File Search", when its window is open.
+    pub search: Option<SearchWindow>,
     /// The items selected in the queue, by their identifier.
     pub queue_selected: BTreeSet<u64>,
     queue_prompt: Option<QueuePrompt>,
@@ -327,6 +330,7 @@ impl App {
             certificate: None,
             host_key: None,
             encryption: None,
+            search: None,
             queue_selected: BTreeSet::new(),
             queue_prompt: None,
             url_bases: [None, None],
@@ -730,6 +734,14 @@ impl App {
                 };
             }
             Event::PaneClosed { pane } => {
+                // What was found there can no longer be fetched or gone to.
+                if self
+                    .search
+                    .as_ref()
+                    .is_some_and(|window| window.pane == pane)
+                {
+                    self.search = None;
+                }
                 let view = self.pane_mut(pane);
                 view.title.clear();
                 view.security = Security::Offline;
@@ -806,6 +818,33 @@ impl App {
                     fingerprint,
                     reason,
                 });
+            }
+            Event::SearchLooking { pane, folder } => {
+                if let Some(window) = self.search.as_mut().filter(|window| window.pane == pane) {
+                    window.looking_in = String::from_utf8_lossy(&folder).into_owned();
+                }
+            }
+            Event::SearchFound { pane, hits } => {
+                if let Some(window) = self.search.as_mut().filter(|window| window.pane == pane) {
+                    window.hits.extend(hits);
+                }
+            }
+            Event::SearchEnded {
+                pane,
+                folders,
+                found,
+                unreadable,
+                stopped,
+            } => {
+                if let Some(window) = self.search.as_mut().filter(|window| window.pane == pane) {
+                    window.running = false;
+                    window.ended = Some(Ended {
+                        folders,
+                        found,
+                        unreadable,
+                        stopped,
+                    });
+                }
             }
             Event::EncryptionRefused {
                 pane,
@@ -2275,6 +2314,108 @@ impl App {
         }
     }
 
+    /// FlashFXP "Tools > Server File Search": opens the window for the
+    /// site of the active pane, or of the other one if only that shows a
+    /// site. Without a site there is nothing to search, and that is said.
+    pub fn open_search(&mut self) {
+        let on_a_site =
+            |view: &Pane| matches!(view.security, Security::Plain | Security::Encrypted(_));
+        let pane = [self.active, self.active.other()]
+            .into_iter()
+            .find(|pane| match pane {
+                PaneId::Left => on_a_site(&self.left),
+                PaneId::Right => on_a_site(&self.right),
+            });
+        let Some(pane) = pane else {
+            self.notice = Some(self.i18n.t("search-no-site"));
+            return;
+        };
+        self.notice = None;
+        let view = self.pane_mut(pane);
+        self.search = Some(SearchWindow::new(
+            pane,
+            &view.title.clone(),
+            &view.path.clone(),
+        ));
+    }
+
+    /// Starts looking for what the search window says. Something typed
+    /// there that cannot be used is said in the window instead.
+    pub fn start_search(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+            });
+        let Some(window) = &mut self.search else {
+            return;
+        };
+        if window.running {
+            return;
+        }
+        match window.criteria(now) {
+            Ok(criteria) => {
+                window.problem = None;
+                window.hits.clear();
+                window.selected.clear();
+                window.ended = None;
+                window.looking_in.clear();
+                window.running = true;
+                let pane = window.pane;
+                self.send(Request::Search {
+                    pane,
+                    criteria: Box::new(criteria),
+                });
+            }
+            Err(problem) => window.problem = Some(problem),
+        }
+    }
+
+    /// Does what was asked for in the search window.
+    pub fn search_action(&mut self, action: SearchAction) {
+        let Some(window) = &self.search else {
+            return;
+        };
+        let pane = window.pane;
+        match action {
+            SearchAction::Start => self.start_search(),
+            SearchAction::Stop => self.send(Request::StopSearch),
+            SearchAction::Close => {
+                if window.running {
+                    self.send(Request::StopSearch);
+                }
+                self.search = None;
+            }
+            SearchAction::Queue | SearchAction::Transfer => {
+                let hits = window.chosen();
+                if !hits.is_empty() {
+                    self.send(Request::EnqueueFound {
+                        from: pane,
+                        hits,
+                        start: action == SearchAction::Transfer,
+                    });
+                }
+            }
+            SearchAction::GoTo(index) => {
+                if let Some(hit) = window.hits.get(index) {
+                    let folder = String::from_utf8_lossy(&hit.folder).into_owned();
+                    self.active = pane;
+                    self.go_to(pane, &folder);
+                }
+            }
+        }
+    }
+
+    fn search_window(&mut self, ctx: &egui::Context) {
+        let display = self.display();
+        let Some(window) = &mut self.search else {
+            return;
+        };
+        for action in search::show(ctx, window, &self.i18n, display) {
+            self.search_action(action);
+        }
+    }
+
     /// Does what was asked for in the queue.
     pub fn queue_action(&mut self, action: QueueAction) {
         use lightfxp_engine::queue::Move;
@@ -2678,6 +2819,7 @@ impl App {
         }
         self.file_prompt_window(&ctx);
         self.queue_prompt_window(&ctx);
+        self.search_window(&ctx);
         self.import_window(&ctx);
         self.key_manager_window(&ctx);
         self.command_windows(&ctx);
@@ -3297,6 +3439,7 @@ impl App {
         let mut edit_commands = false;
         let mut run_command = None;
         let mut compare = false;
+        let mut open_search = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -3338,7 +3481,7 @@ impl App {
             });
             ui.menu_button(t("menu-tools"), |ui| {
                 compare |= ui.button(t("menu-tools-compare")).clicked();
-                let _ = ui.button(t("menu-tools-find"));
+                open_search |= ui.button(t("menu-tools-find")).clicked();
                 ui.checkbox(
                     &mut self.synchronized_browsing,
                     t("menu-tools-sync-browsing"),
@@ -3397,6 +3540,9 @@ impl App {
         }
         if compare {
             self.compare_folders();
+        }
+        if open_search {
+            self.open_search();
         }
         if let Some(index) = run_command {
             self.run_command(index);

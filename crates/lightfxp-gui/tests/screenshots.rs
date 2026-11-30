@@ -309,3 +309,53 @@ fn about_window_light() {
     app.about_open = true;
     render("about-light-en", app);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn search_window_italian() {
+    use lightfxp_engine::search::Hit;
+    use lightfxp_engine::service::PaneId;
+    use lightfxp_gui::ui::search::{Ended, SearchWindow};
+    use lightfxp_proto::{Entry, EntryKind};
+
+    let mut app = App::demo(Language::Italian);
+    let mut window = SearchWindow::new(PaneId::Right, "glftpd-two", "/site/incoming");
+    window.name = "*.nfo; sample".to_owned();
+    let hit = |folder: &str, name: &str, kind, size| {
+        let mut entry = Entry::new(name.as_bytes().to_vec(), kind);
+        entry.size = size;
+        Hit {
+            folder: folder.as_bytes().to_vec(),
+            entry,
+        }
+    };
+    window.hits = vec![
+        hit(
+            "/site/incoming/Demo.Project.2026-LFXP",
+            "demo.project-lfxp.nfo",
+            EntryKind::File,
+            Some(4096),
+        ),
+        hit(
+            "/site/incoming/Demo.Project.2026-LFXP",
+            "Sample",
+            EntryKind::Directory,
+            None,
+        ),
+        hit(
+            "/site/incoming/Other.Release-GRP",
+            "other.release-grp.nfo",
+            EntryKind::File,
+            Some(2210),
+        ),
+    ];
+    window.selected = [0].into();
+    window.ended = Some(Ended {
+        folders: 14,
+        found: 3,
+        unreadable: 1,
+        stopped: false,
+    });
+    app.search = Some(window);
+    render("search-dark-it", app);
+}

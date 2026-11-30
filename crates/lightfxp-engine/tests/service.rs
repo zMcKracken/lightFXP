@@ -1268,3 +1268,238 @@ async fn the_program_of_the_preferences_is_started_after_each_file_with_the_file
     assert!(said);
     assert!(remote.path().join("my file.bin").exists());
 }
+
+/// Runs a search in the right pane and returns what it found, as
+/// `folder/name`, sorted, with the counts of the end.
+async fn search(
+    engine: &mut Engine,
+    criteria: lightfxp_engine::search::Criteria,
+) -> (Vec<String>, usize, usize, bool) {
+    engine
+        .requests
+        .send(Request::Search {
+            pane: PaneId::Right,
+            criteria: Box::new(criteria),
+        })
+        .unwrap();
+    let mut found = Vec::new();
+    let (folders, counted, unreadable, stopped) = wait_for(engine, |event| match event {
+        Event::SearchFound { hits, .. } => {
+            found.extend(hits.iter().map(|hit| {
+                format!(
+                    "{}/{}",
+                    String::from_utf8_lossy(&hit.folder).trim_end_matches('/'),
+                    String::from_utf8_lossy(&hit.entry.name)
+                )
+            }));
+            None
+        }
+        Event::SearchEnded {
+            folders,
+            found,
+            unreadable,
+            stopped,
+            ..
+        } => Some((*folders, *found, *unreadable, *stopped)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(counted, found.len(), "the count is of what was reported");
+    found.sort();
+    (found, folders, unreadable, stopped)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_is_searched_folder_by_folder_and_what_is_found_can_be_fetched() {
+    use lightfxp_engine::search::{Criteria, Hit, Wanted};
+
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(remote.path().join("a/deep/deeper")).unwrap();
+    std::fs::create_dir(remote.path().join("b")).unwrap();
+    std::fs::write(remote.path().join("top.nfo"), vec![0u8; 10]).unwrap();
+    std::fs::write(remote.path().join("a/one.rar"), vec![1u8; 2000]).unwrap();
+    std::fs::write(remote.path().join("a/deep/two.rar"), vec![2u8; 500]).unwrap();
+    std::fs::write(remote.path().join("a/deep/deeper/three.nfo"), vec![3u8; 30]).unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), local.path(), spec(address)).await;
+    let named = |name: &str| Criteria {
+        name: name.to_owned(),
+        look_in: b"/".to_vec(),
+        ..Criteria::default()
+    };
+
+    // Everywhere below the starting folder, every folder looked in once.
+    let (found, folders, unreadable, stopped) = search(&mut engine, named("*.rar")).await;
+    assert_eq!(found, ["/a/deep/two.rar", "/a/one.rar"]);
+    assert_eq!((folders, unreadable, stopped), (5, 0, false));
+    // A plain word is looked for anywhere in the name; folders count too.
+    let (found, ..) = search(&mut engine, named("dee")).await;
+    assert_eq!(found, ["/a/deep", "/a/deep/deeper"]);
+    // Only so deep.
+    let shallow = Criteria {
+        depth: 2,
+        ..named("*.rar;*.nfo")
+    };
+    let (found, folders, ..) = search(&mut engine, shallow).await;
+    assert_eq!(found, ["/a/one.rar", "/top.nfo"]);
+    assert_eq!(folders, 3, "the top, and the two folders in it");
+    // Kind and size.
+    let large = Criteria {
+        at_least: Some(1000),
+        ..named("")
+    };
+    assert_eq!(search(&mut engine, large).await.0, ["/a/one.rar"]);
+    let only_folders = Criteria {
+        wanted: Wanted::Folders,
+        ..named("")
+    };
+    assert_eq!(
+        search(&mut engine, only_folders).await.0,
+        ["/a", "/a/deep", "/a/deep/deeper", "/b"]
+    );
+    // Changed long ago: nothing made just now.
+    let old = Criteria {
+        before: lightfxp_engine::search::parse_day("2001-01-01"),
+        ..named("")
+    };
+    assert!(search(&mut engine, old).await.0.is_empty());
+
+    // No folder named: the search starts where the pane is, and leaves it there.
+    go(&engine, PaneId::Right, "a");
+    listing(&mut engine, PaneId::Right).await;
+    let here = Criteria {
+        name: "*.nfo".to_owned(),
+        ..Criteria::default()
+    };
+    assert_eq!(
+        search(&mut engine, here).await.0,
+        ["/a/deep/deeper/three.nfo"]
+    );
+    engine
+        .requests
+        .send(Request::Refresh {
+            pane: PaneId::Right,
+        })
+        .unwrap();
+    assert_eq!(
+        listing(&mut engine, PaneId::Right).await,
+        ["deep", "one.rar"]
+    );
+
+    // Asked to stop before it began: over at once, and said so.
+    engine
+        .requests
+        .send(Request::Search {
+            pane: PaneId::Right,
+            criteria: Box::new(named("")),
+        })
+        .unwrap();
+    engine.requests.send(Request::StopSearch).unwrap();
+    let stopped = wait_for(&mut engine, |event| match event {
+        Event::SearchEnded { stopped, .. } => Some(*stopped),
+        _ => None,
+    })
+    .await;
+    assert!(stopped);
+    // A stop with nothing to stop is nothing.
+    engine.requests.send(Request::StopSearch).unwrap();
+
+    // What was found is fetched to the folder the other pane shows.
+    let hit = |folder: &str, name: &str, size: u64| {
+        let mut entry =
+            lightfxp_proto::Entry::new(name.as_bytes().to_vec(), lightfxp_proto::EntryKind::File);
+        entry.size = Some(size);
+        Hit {
+            folder: folder.as_bytes().to_vec(),
+            entry,
+        }
+    };
+    engine
+        .requests
+        .send(Request::EnqueueFound {
+            from: PaneId::Right,
+            hits: vec![hit("/a", "one.rar", 2000), hit("/a/deep", "two.rar", 500)],
+            start: true,
+        })
+        .unwrap();
+    wait_for(&mut engine, |event| match event {
+        Event::QueueFinished { done, failed, .. } => {
+            assert_eq!((*done, *failed), (2, 0));
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(local.path().join("one.rar")).unwrap().len(),
+        2000
+    );
+    assert_eq!(
+        std::fs::read(local.path().join("two.rar")).unwrap().len(),
+        500
+    );
+
+    // A pane that shows this computer has no site to search.
+    engine
+        .requests
+        .send(Request::Search {
+            pane: PaneId::Left,
+            criteria: Box::new(named("")),
+        })
+        .unwrap();
+    let mut said = false;
+    wait_for(&mut engine, |event| match event {
+        Event::Failed { message, .. } => {
+            said = message.contains("not connected to a site");
+            None
+        }
+        Event::SearchEnded {
+            pane: PaneId::Left,
+            stopped,
+            found,
+            ..
+        } => {
+            assert!(*stopped && *found == 0);
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(said);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_cannot_be_listed_is_passed_over_and_counted() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    std::fs::create_dir(remote.path().join("open")).unwrap();
+    std::fs::write(remote.path().join("open/seen.txt"), b"seen").unwrap();
+    let closed = remote.path().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::write(closed.join("unseen.txt"), b"unseen").unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let address = start_server(remote.path().to_owned()).await;
+    let mut engine = two_panes(&settings(), local.path(), spec(address)).await;
+
+    let (found, folders, unreadable, stopped) = search(
+        &mut engine,
+        lightfxp_engine::search::Criteria {
+            name: "*.txt".to_owned(),
+            look_in: b"/".to_vec(),
+            ..Default::default()
+        },
+    )
+    .await;
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(found, ["/open/seen.txt"]);
+    assert!(!stopped, "one folder out of reach does not end the search");
+    assert_eq!(
+        folders + unreadable,
+        3,
+        "{folders} listed, {unreadable} not"
+    );
+}

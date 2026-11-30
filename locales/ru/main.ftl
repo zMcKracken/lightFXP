@@ -207,3 +207,36 @@ exit-title = Выйти из LightFXP?
 exit-during-transfer = Идёт передача: при выходе она будет прервана.
 exit-with-queue = В очереди ещё остались элементы.
 exit-confirm = Выйти
+
+## Server file search
+
+search-title = Поиск файлов на сервере
+search-site = Сайт: { $site }
+search-name = Имя
+search-look-in = Искать в
+search-type = Тип
+search-type-all = Файлы и папки
+search-type-files = Файлы
+search-type-folders = Папки
+search-size-least = Размер не менее (КБ)
+search-size-most = Размер не более (КБ)
+search-depth = Глубина (0 = без ограничения)
+search-follow-links = Переходить по ссылкам на папки
+search-date = Изменён:
+search-date-all = когда угодно
+search-date-days = за последние дни:
+search-date-months = за последние месяцы:
+search-date-between = между
+search-date-from = с
+search-date-to = по
+search-start = Искать
+search-stop = Остановить
+search-looking = Поиск в { $folder }
+search-ended = Найдено { $found } в { $folders } папках
+search-ended-stopped = Остановлено: найдено { $found } в { $folders } папках
+search-unreadable = Не удалось получить список { $count } папок
+search-bad-number = Размеры, глубина и количества должны быть целыми числами.
+search-bad-date = Даты записываются как ГГГГ-ММ-ДД.
+search-no-site = Сначала подключите панель к сайту.
+search-go-to = Перейти в папку
+search-column-folder = Папка

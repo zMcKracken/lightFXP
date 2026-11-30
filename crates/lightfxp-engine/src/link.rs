@@ -133,7 +133,7 @@ pub struct Link {
     pub binary_only: bool,
 }
 
-fn today() -> (u16, u8, u8) {
+pub(crate) fn today() -> (u16, u8, u8) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -160,7 +160,7 @@ fn parent(path: &[u8]) -> &[u8] {
     }
 }
 
-fn joined(folder: &[u8], name: &[u8]) -> Vec<u8> {
+pub(crate) fn joined(folder: &[u8], name: &[u8]) -> Vec<u8> {
     let mut path = folder.to_vec();
     if !path.ends_with(b"/") {
         path.push(b'/');

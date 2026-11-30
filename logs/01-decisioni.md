@@ -32,6 +32,9 @@ LightFXP è una riscrittura in Rust del client FTP/FXP FlashFXP (riferimento: li
 | D18 | Dove si costruiscono i pacchetti | Windows su questa macchina Linux; macOS su un Mac dell'utente con uno script pronto. | `cargo xtask package windows` compila in un container Docker (compilatore MinGW e NSIS: sulla macchina `sudo` chiede la password, quindi nessun pacchetto di sistema viene installato). `cargo xtask package mac` va lanciato sul Mac: gli strumenti di Apple esistono solo lì. |
 | D19 | TLS legacy nei pacchetti | Incluso. | OpenSSL è compilato dentro i programmi distribuiti, così i siti marcati come legacy funzionano senza installare altro. |
 | D20 | Priorità dopo i pacchetti | Far funzionare le opzioni che oggi non hanno effetto; gli strumenti mancanti (ricerca sul server, pianificatore, visualizza e modifica); le schermate per regole e skiplist. | L'import completo da FlashFXP resta in attesa di file veri. |
+| D21 | Aggiornamenti automatici | Per ultimi. | 2026-11-30. Il repository è su un GitLab interno e non c'è ancora una sede pubblica da cui scaricarli (vedi A2 in 08). Le sette opzioni restano nelle preferenze senza effetto fino ad allora. |
+| D22 | Suoni e icona nell'area di notifica | Per ultimi, dopo gli strumenti. | 2026-11-30. Richiedono due librerie in più; non servono a provare il programma. |
+| D23 | Pacchetto per Linux | Un pacchetto `pacman` installabile, con icona e voce nel menu delle applicazioni, da provare su Omarchy (basata su Arch). | 2026-11-30. Chiesto dopo la conclusione dei test in corso. Si costruisce su questa macchina con `cargo xtask package linux`. |
 
 ## Decisioni prese da Claude (modificabili)
 

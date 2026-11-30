@@ -9,6 +9,7 @@ pub mod limit;
 pub mod link;
 pub mod queue;
 pub mod runner;
+pub mod search;
 pub mod service;
 pub mod spec;
 

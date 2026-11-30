@@ -205,3 +205,36 @@ exit-title = LightFXP beenden?
 exit-during-transfer = Eine Übertragung läuft: Beim Beenden wird sie abgebrochen.
 exit-with-queue = In der Warteschlange sind noch Einträge.
 exit-confirm = Beenden
+
+## Server file search
+
+search-title = Dateien auf dem Server suchen
+search-site = Server: { $site }
+search-name = Name
+search-look-in = Suchen in
+search-type = Typ
+search-type-all = Dateien und Ordner
+search-type-files = Dateien
+search-type-folders = Ordner
+search-size-least = Mindestgröße (KB)
+search-size-most = Höchstgröße (KB)
+search-depth = Tiefe (0 = unbegrenzt)
+search-follow-links = Verknüpfungen zu Ordnern folgen
+search-date = Geändert:
+search-date-all = jederzeit
+search-date-days = in den letzten Tagen:
+search-date-months = in den letzten Monaten:
+search-date-between = zwischen
+search-date-from = vom
+search-date-to = bis
+search-start = Suchen
+search-stop = Anhalten
+search-looking = Suche in { $folder }
+search-ended = { $found } gefunden in { $folders } Ordnern
+search-ended-stopped = Angehalten: { $found } gefunden in { $folders } Ordnern
+search-unreadable = { $count } Ordner konnten nicht aufgelistet werden
+search-bad-number = Größen, Tiefe und Anzahlen müssen ganze Zahlen sein.
+search-bad-date = Datumsangaben werden als JJJJ-MM-TT geschrieben.
+search-no-site = Verbinden Sie zuerst ein Fenster mit einem Server.
+search-go-to = Zum Ordner gehen
+search-column-folder = Ordner

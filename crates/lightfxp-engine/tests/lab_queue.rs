@@ -1250,3 +1250,108 @@ async fn an_account_at_its_login_limit_is_asked_to_drop_dead_connections_if_the_
         eprintln!("the account {user} was not removed: {:?}", admin.log);
     }
 }
+
+/// FlashFXP "Tools > Server File Search" against the real servers: each
+/// has its own idea of a listing asked for by path, and the search lists
+/// nothing but by path.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Docker lab: cargo xtask lab test"]
+async fn a_release_is_found_by_searching_each_kind_of_server() {
+    use lightfxp_engine::search::{Criteria, Wanted};
+
+    for server in [GL1, PROFTPD, PUREFTPD, VSFTPD] {
+        let source = tempfile::tempdir().unwrap();
+        let name = unique("Sought");
+        make_release(source.path(), &name);
+        let mut lab = Lab::new(settings());
+        lab.local(PaneId::Left, source.path()).await;
+        lab.connect(PaneId::Right, server).await;
+        assert_eq!(
+            lab.transfer(PaneId::Left, &name).await,
+            (6, 0, 0),
+            "{}: {:?}",
+            server.name,
+            lab.errors()
+        );
+
+        let mut search = async |criteria: Criteria| {
+            lab.send(Request::Search {
+                pane: PaneId::Right,
+                criteria: Box::new(criteria),
+            });
+            let mut found = Vec::new();
+            let stopped = lab
+                .wait("the end of the search", |event| match event {
+                    Event::SearchFound { hits, .. } => {
+                        found.extend(hits.iter().map(|hit| {
+                            (
+                                String::from_utf8_lossy(&hit.folder).into_owned(),
+                                String::from_utf8_lossy(&hit.entry.name).into_owned(),
+                                hit.entry.size,
+                            )
+                        }));
+                        None
+                    }
+                    Event::SearchEnded { stopped, .. } => Some(*stopped),
+                    _ => None,
+                })
+                .await;
+            assert!(!stopped, "{}", server.name);
+            found.sort();
+            found
+        };
+
+        // The sample, two folders below where the pane is, with its size.
+        let sample = search(Criteria {
+            name: format!("{name}*.mkv"),
+            ..Criteria::default()
+        })
+        .await;
+        assert_eq!(
+            sample,
+            [(
+                format!("/{name}/Sample"),
+                format!("{name}.sample.mkv"),
+                Some(700_000)
+            )],
+            "{}",
+            server.name
+        );
+        // The parts by size, starting in the release itself.
+        let parts = search(Criteria {
+            look_in: format!("/{name}").into_bytes(),
+            at_least: Some(1_000_000),
+            ..Criteria::default()
+        })
+        .await;
+        assert_eq!(
+            parts
+                .iter()
+                .map(|(_, file, _)| file.clone())
+                .collect::<Vec<_>>(),
+            [
+                format!("{name}.r00"),
+                format!("{name}.r01"),
+                format!("{name}.r02")
+            ],
+            "{}",
+            server.name
+        );
+        // Only so deep: the release, not the folder in it.
+        let folders = search(Criteria {
+            name: "Sample".to_owned(),
+            look_in: b"/".to_vec(),
+            wanted: Wanted::Folders,
+            depth: 1,
+            ..Criteria::default()
+        })
+        .await;
+        assert!(
+            !folders.iter().any(|(folder, _, _)| folder.contains(&name)),
+            "{}: {folders:?}",
+            server.name
+        );
+
+        lab.remove(server, &format!("/{name}")).await;
+    }
+}

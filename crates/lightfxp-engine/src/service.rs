@@ -36,6 +36,7 @@ use crate::queue::{
     Work,
 };
 use crate::runner::{self, Answer, Ends, Link, Outcome, Report, Shared, target_name};
+use crate::search::{Criteria, Hit};
 use crate::spec::{ConnectionSpec, LEGACY_TLS_AVAILABLE, LegacyTls, Protection};
 
 /// One of the two panes.
@@ -189,6 +190,26 @@ pub enum Request {
         source: bool,
         /// Show where it goes.
         target: bool,
+    },
+    /// FlashFXP "Tools > Server File Search": look through the folders of
+    /// the site a pane shows. What is found arrives as it is found.
+    Search {
+        /// The pane.
+        pane: PaneId,
+        /// What to look for.
+        criteria: Box<Criteria>,
+    },
+    /// Stop the search in progress.
+    StopSearch,
+    /// Queue what a search found in a pane's site, for the place the other
+    /// pane shows.
+    EnqueueFound {
+        /// The pane the search was made in.
+        from: PaneId,
+        /// What to queue.
+        hits: Vec<Hit>,
+        /// FlashFXP "Transfer": also start the queue.
+        start: bool,
     },
     /// FlashFXP "Failed > Reset Selected".
     ResetItems(Vec<u64>),
@@ -373,6 +394,33 @@ pub enum Event {
         kind: LogKind,
         /// The text.
         text: String,
+    },
+    /// A search is now looking in this folder.
+    SearchLooking {
+        /// The pane.
+        pane: PaneId,
+        /// The folder.
+        folder: Vec<u8>,
+    },
+    /// A search found these in one folder.
+    SearchFound {
+        /// The pane.
+        pane: PaneId,
+        /// What was found.
+        hits: Vec<Hit>,
+    },
+    /// A search is over.
+    SearchEnded {
+        /// The pane.
+        pane: PaneId,
+        /// How many folders were looked in.
+        folders: usize,
+        /// How many entries were found.
+        found: usize,
+        /// How many folders could not be listed and were passed over.
+        unreadable: usize,
+        /// Whether it was stopped before it had looked everywhere.
+        stopped: bool,
     },
     /// A site presented a certificate that is not trusted. Connecting again
     /// with the fingerprint among the approved ones accepts it.
@@ -871,6 +919,16 @@ impl Service {
             {
                 self.fail(Some(pane), "This connection is busy with a transfer.");
             }
+            Request::Search { pane, .. } if self.lent(pane) => {
+                self.fail(Some(pane), "This connection is busy with a transfer.");
+                self.events.send(Event::SearchEnded {
+                    pane,
+                    folders: 0,
+                    found: 0,
+                    unreadable: 0,
+                    stopped: true,
+                });
+            }
             Request::Connect { pane, spec } => self.connect(pane, spec, requests).await,
             Request::OpenLocal { pane, path } => {
                 self.close(pane).await;
@@ -953,6 +1011,14 @@ impl Service {
             }
             Request::Reveal { id, source, target } => {
                 self.reveal(id, source, target, requests).await;
+            }
+            Request::Search { pane, criteria } => self.search(pane, &criteria, requests).await,
+            // Nothing is being looked for: there is nothing to stop.
+            Request::StopSearch => {}
+            Request::EnqueueFound { from, hits, start } => {
+                if self.enqueue_found(from, &hits) && start {
+                    self.start();
+                }
             }
             Request::ResetItems(ids) => {
                 let ids = self.queue.reset(&ids);
@@ -1583,6 +1649,178 @@ impl Service {
 
     // ---- Browsing ----------------------------------------------------------
 
+    /// FlashFXP "Tools > Server File Search": goes through the folders of
+    /// the pane's site, breadth first, and reports what matches as each
+    /// folder is listed. A folder that cannot be listed is passed over; a
+    /// connection that is lost ends the search. Other requests wait until
+    /// it is over, except the ones that make it pointless, which end it.
+    async fn search(
+        &mut self,
+        pane: PaneId,
+        criteria: &Criteria,
+        requests: &mut UnboundedReceiver<Request>,
+    ) {
+        let (mut folders, mut found, mut unreadable, mut stopped) = (0, 0, 0, false);
+        let start = match &self.slot(pane).view {
+            View::Remote { path, .. } if criteria.look_in.is_empty() => Some(path.clone()),
+            View::Remote { .. } => Some(criteria.look_in.clone()),
+            _ => None,
+        };
+        let connected = if start.is_some() {
+            self.ensure_link(pane, requests).await
+        } else {
+            self.fail(Some(pane), "This pane is not connected to a site.");
+            false
+        };
+        let mut waiting: VecDeque<(Vec<u8>, u32)> = VecDeque::new();
+        if let (Some(start), true) = (start, connected) {
+            waiting.push_back((start, 1));
+        } else {
+            stopped = true;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let today = crate::link::today();
+        while let Some((folder, level)) = waiting.pop_front() {
+            if self.search_interrupted(pane, requests) {
+                stopped = true;
+                break;
+            }
+            if !seen.insert(folder.clone()) {
+                continue;
+            }
+            self.events.send(Event::SearchLooking {
+                pane,
+                folder: folder.clone(),
+            });
+            let slot = self.slot(pane);
+            let Some(link) = slot.link.as_mut() else {
+                stopped = true;
+                break;
+            };
+            slot.used = Some(Instant::now());
+            slot.idle_since = None;
+            let zone = link.zone_minutes;
+            match link.list(&folder).await {
+                Ok(entries) => {
+                    folders += 1;
+                    let mut hits = Vec::new();
+                    for entry in entries {
+                        if criteria.descends(&entry, level) {
+                            waiting
+                                .push_back((crate::link::joined(&folder, &entry.name), level + 1));
+                        }
+                        if criteria.matches(&entry, today, zone) {
+                            hits.push(Hit {
+                                folder: folder.clone(),
+                                entry,
+                            });
+                        }
+                    }
+                    found += hits.len();
+                    if !hits.is_empty() {
+                        self.events.send(Event::SearchFound { pane, hits });
+                    }
+                }
+                Err(error) if error.breaks_connection() => {
+                    self.fail(Some(pane), error.to_string());
+                    stopped = true;
+                    break;
+                }
+                // No permission, or a link that led to a file: passed over.
+                Err(_) => unreadable += 1,
+            }
+        }
+        self.events.send(Event::SearchEnded {
+            pane,
+            folders,
+            found,
+            unreadable,
+            stopped,
+        });
+    }
+
+    /// Looks at the requests that arrived while searching. Asking to stop
+    /// ends the search; so does anything that takes the pane elsewhere,
+    /// which is then done next. The rest waits its turn.
+    fn search_interrupted(
+        &mut self,
+        pane: PaneId,
+        requests: &mut UnboundedReceiver<Request>,
+    ) -> bool {
+        while let Ok(request) = requests.try_recv() {
+            if matches!(request, Request::StopSearch) {
+                return true;
+            }
+            let ends = matches!(
+                &request,
+                Request::Disconnect { pane: target }
+                | Request::Connect { pane: target, .. }
+                | Request::OpenLocal { pane: target, .. }
+                | Request::Search { pane: target, .. }
+                    if *target == pane
+            ) || matches!(request, Request::Abort);
+            self.backlog.push_back(request);
+            if ends {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Queues what a search found, each for the folder the other pane
+    /// shows. Returns whether anything was queued.
+    fn enqueue_found(&mut self, from: PaneId, hits: &[Hit]) -> bool {
+        let (Some((source_place, _)), Some((target_place, target_path))) =
+            (self.place(from), self.place(from.other()))
+        else {
+            self.fail(
+                Some(from.other()),
+                "The other pane shows nothing to transfer to.",
+            );
+            return false;
+        };
+        let options = |pane: PaneId| {
+            self.slots
+                .get(pane.index())
+                .and_then(|slot| slot.spec.as_ref())
+                .map(|spec| spec.options.clone())
+        };
+        let (source_options, target_options) = (options(from), options(from.other()));
+        let direction = match &target_place {
+            Place::Local => Direction::Download,
+            Place::Site { .. } => Direction::SiteToSite,
+        };
+        let items: Vec<Item> = hits
+            .iter()
+            .map(|hit| {
+                let converted = target_name(
+                    &hit.entry.name,
+                    direction,
+                    source_options.as_ref(),
+                    target_options.as_ref(),
+                );
+                Item::new(Work::Transfer {
+                    folder: hit.entry.kind == EntryKind::Directory,
+                    source: Location {
+                        place: source_place.clone(),
+                        path: Name::from(hit.folder.as_slice()).join(&hit.entry.name),
+                    },
+                    target: Location {
+                        place: target_place.clone(),
+                        path: target_path.join(&converted),
+                    },
+                    size: hit.entry.size,
+                    synchronization: Synchronization::OneWay,
+                })
+            })
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.add(items, Position::Bottom);
+        true
+    }
+
     /// Takes the panes to the folders a queue item works in: each end goes
     /// to a pane that is at that end's place, and no pane serves both.
     async fn reveal(
@@ -1625,6 +1863,10 @@ impl Service {
                 continue;
             };
             taken.push(pane);
+            if self.lent(pane) {
+                self.fail(Some(pane), "This connection is busy with a transfer.");
+                continue;
+            }
             let folder = match location.place {
                 Place::Local => runner::local_path(&location.path).parent().map(local_name),
                 Place::Site { .. } => Some(runner::parent_of(&location.path)),

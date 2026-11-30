@@ -74,7 +74,9 @@ pub fn rows(entries: &[Entry]) -> Vec<FileRow> {
     rows
 }
 
-fn row(entry: &Entry) -> FileRow {
+/// One entry of a listing as a row.
+#[must_use]
+pub fn row(entry: &Entry) -> FileRow {
     let owner = match (&entry.owner, &entry.group) {
         (Some(owner), Some(group)) => format!(
             "{} {}",
