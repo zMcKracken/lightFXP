@@ -167,7 +167,12 @@ pub fn log() -> Vec<LogLine> {
         (App, Info, "demo.project-lfxp.r06 is already on glftpd-two: removed from the queue"),
     ]
     .into_iter()
-    .map(|(side, kind, text)| LogLine { side, kind, text: text.to_owned() })
+    .map(|(side, kind, text)| LogLine {
+        side,
+        kind,
+        text: text.to_owned(),
+        time: String::new(),
+    })
     .collect()
 }
 

@@ -9,7 +9,13 @@ use crate::model::{LogKind, LogLine, LogSide};
 use crate::theme::Palette;
 
 /// Draws the log panel.
-pub fn show(ui: &mut egui::Ui, lines: &[LogLine], i18n: &I18n, palette: &Palette) {
+pub fn show(
+    ui: &mut egui::Ui,
+    lines: &[LogLine],
+    i18n: &I18n,
+    palette: &Palette,
+    (timestamps, tags): (bool, bool),
+) {
     ui.label(RichText::new(i18n.t("pane-status")).strong());
 
     let background = ui.visuals().extreme_bg_color;
@@ -36,7 +42,18 @@ pub fn show(ui: &mut egui::Ui, lines: &[LogLine], i18n: &I18n, palette: &Palette
                             (LogKind::Error, _) => palette.error,
                             (LogKind::Info, _) => palette.info,
                         };
-                        let text = format!("{tag} {}", line.text);
+                        // FlashFXP "Status window > Timestamp" and
+                        // "Identification Tags".
+                        let mut text = String::new();
+                        if timestamps && !line.time.is_empty() {
+                            text.push_str(&line.time);
+                            text.push(' ');
+                        }
+                        if tags {
+                            text.push_str(tag);
+                            text.push(' ');
+                        }
+                        text.push_str(&line.text);
                         ui.add(
                             egui::Label::new(RichText::new(text).monospace().color(colour))
                                 .extend(),

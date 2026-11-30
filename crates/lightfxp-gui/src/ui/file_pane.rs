@@ -48,6 +48,7 @@ pub fn show(
     active: bool,
     i18n: &I18n,
     palette: &Palette,
+    display: format::Display,
 ) -> Vec<PaneAction> {
     let mut actions = Vec::new();
     header(ui, pane, active, i18n, palette, &mut actions);
@@ -72,7 +73,7 @@ pub fn show(
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), table_height),
         Layout::top_down(Align::Min),
-        |ui| table(ui, id, pane, i18n, palette, &mut actions),
+        |ui| table(ui, id, pane, i18n, palette, display, &mut actions),
     );
 
     let (folders, files, bytes) = pane.totals();
@@ -81,7 +82,7 @@ pub fn show(
         &[
             ("folders", folders.into()),
             ("files", files.into()),
-            ("size", format::size(bytes).into()),
+            ("size", display.size(bytes).into()),
         ],
     ));
     actions
@@ -184,6 +185,7 @@ fn table(
     pane: &mut Pane,
     i18n: &I18n,
     palette: &Palette,
+    display: format::Display,
     actions: &mut Vec<PaneAction>,
 ) {
     let mut clicked = None;
@@ -245,7 +247,7 @@ fn table(
                 row.col(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(size) = file.size {
-                            ui.add(egui::Label::new(format::size(size)).selectable(false));
+                            ui.add(egui::Label::new(display.size(size)).selectable(false));
                         }
                     });
                 });

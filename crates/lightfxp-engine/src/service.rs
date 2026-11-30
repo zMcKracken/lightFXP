@@ -62,7 +62,8 @@ impl PaneId {
         }
     }
 
-    const BOTH: [Self; 2] = [Self::Left, Self::Right];
+    /// The two panes, left first.
+    pub const BOTH: [Self; 2] = [Self::Left, Self::Right];
 }
 
 /// What the interface asks of the engine.

@@ -16,7 +16,7 @@ use lightfxp_net::Fingerprint;
 use crate::i18n::{I18n, Language};
 use crate::live::{self, Live};
 use crate::model::{
-    FileKind, LogKind, LogLine, LogSide, Pane, QueueItem, QueueKind, QueueState, Security,
+    self, FileKind, LogKind, LogLine, LogSide, Pane, QueueItem, QueueKind, QueueState, Security,
     TransferMode,
 };
 use crate::profile::{Profile, VaultState};
@@ -28,8 +28,22 @@ use crate::ui::site_manager::{Outcome, SiteManager};
 use crate::ui::{file_pane, log, queue, site_manager};
 use crate::{demo, format};
 
-/// The log keeps this many lines; older ones are dropped.
-const LOG_LIMIT: usize = 5000;
+/// The log never keeps fewer lines than this, whatever the preferences say.
+const LOG_FLOOR: usize = 100;
+
+/// The time of day, UTC, as `HH:MM:SS`.
+fn clock() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+        % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
 
 /// A certificate the user is being asked about.
 struct CertificatePrompt {
@@ -251,9 +265,16 @@ impl App {
             rows: Vec::new(),
             selected: BTreeSet::new(),
         };
+        // FlashFXP "Default download folder": where the local pane starts.
+        let start =
+            std::path::PathBuf::from(profile.settings.general.default_download_folder.trim());
         live.send(Request::OpenLocal {
             pane: PaneId::Left,
-            path: live::home_directory(),
+            path: if start.is_dir() {
+                start
+            } else {
+                live::home_directory()
+            },
         });
         let mut app = Self {
             left: empty(Security::Local),
@@ -267,6 +288,8 @@ impl App {
             live: Some(live),
             ..Self::demo(language)
         };
+        // FlashFXP "Open Site Manager on Startup".
+        app.site_manager.open = app.profile.settings.behaviour.open_site_manager_on_startup;
         app.apply_settings();
         app.restore_queue();
         app
@@ -277,6 +300,38 @@ impl App {
         self.profile
             .store()
             .map(|store| store.folder().join("queue.toml"))
+    }
+
+    /// Asks for a fresh listing of a pane.
+    pub fn refresh(&mut self, pane: PaneId) {
+        self.send(Request::Refresh { pane });
+    }
+
+    /// How sizes and speeds are written, as the preferences say.
+    #[must_use]
+    pub fn display(&self) -> format::Display {
+        let interface = &self.profile.settings.interface;
+        format::Display {
+            size: interface.size_format,
+            speed: interface.speed_format,
+        }
+    }
+
+    /// How the file list of a local or a remote pane is ordered.
+    #[must_use]
+    pub fn sorting(&self, local: bool) -> model::Sorting {
+        let browser = &self.profile.settings.file_browser;
+        let (column, descending) = if local {
+            (browser.sort_local, browser.sort_local_descending)
+        } else {
+            (browser.sort_remote, browser.sort_remote_descending)
+        };
+        model::Sorting {
+            column,
+            descending,
+            folders_first: browser.folders_first,
+            links_after_folders: browser.links_after_folders,
+        }
     }
 
     /// Opens the Preferences window on the settings in use.
@@ -295,6 +350,14 @@ impl App {
             ThemeChoice::Dark => self.theme = Theme::Dark,
             ThemeChoice::Light => self.theme = Theme::Light,
             ThemeChoice::System => {}
+        }
+        // The lists on screen follow the new order at once.
+        for pane in PaneId::BOTH {
+            let local = self.pane_mut(pane).security == Security::Local;
+            let sorting = self.sorting(local);
+            let view = self.pane_mut(pane);
+            model::sort_rows(&mut view.rows, sorting);
+            view.selected.clear();
         }
         self.apply_settings();
     }
@@ -374,9 +437,12 @@ impl App {
                 path,
                 entries,
             } => {
+                let mut rows = live::rows(&entries);
+                let local = self.pane_mut(pane).security == Security::Local;
+                model::sort_rows(&mut rows, self.sorting(local));
                 let view = self.pane_mut(pane);
                 view.path = String::from_utf8_lossy(&path).into_owned();
-                view.rows = live::rows(&entries);
+                view.rows = rows;
                 view.selected.clear();
             }
             Event::Log { pane, kind, text } => {
@@ -391,9 +457,17 @@ impl App {
                     EngineLogKind::Note => LogKind::Info,
                     EngineLogKind::Error => LogKind::Error,
                 };
-                self.log.push(LogLine { side, kind, text });
-                if self.log.len() > LOG_LIMIT {
-                    self.log.drain(..self.log.len() - LOG_LIMIT);
+                self.log.push(LogLine {
+                    side,
+                    kind,
+                    text,
+                    time: clock(),
+                });
+                // FlashFXP "Session status window line limit".
+                let limit =
+                    (self.profile.settings.general.status_line_limit as usize).max(LOG_FLOOR);
+                if self.log.len() > limit {
+                    self.log.drain(..self.log.len() - limit);
                 }
             }
             Event::CertificateRefused {
@@ -1032,44 +1106,61 @@ impl App {
 
     /// The queue and the log, with the raw command line under the log.
     fn lower_panel(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        // FlashFXP "View > Status Window" and "View > Queue Window".
+        let interface = &self.profile.settings.interface;
+        let (show_log, show_queue) = (interface.show_status, interface.show_queue);
+        if !show_log && !show_queue {
+            return;
+        }
+        let display = self.display();
+        let log_options = (interface.log_timestamps, interface.log_side_tags);
         let mut send_raw = false;
         egui::Panel::bottom("lower")
             .resizable(true)
             .default_size(250.0)
             .min_size(110.0)
             .show(ui, |ui| {
-                let log_width = ui.available_width() * 0.42;
-                egui::Panel::right("log")
-                    .frame(egui::Frame::central_panel(ui.style()))
-                    .resizable(true)
-                    .default_size(log_width)
-                    .min_size(200.0)
-                    .show(ui, |ui| {
-                        // FlashFXP "View > Raw Command Line".
-                        if self.profile.settings.interface.show_raw_command_line {
-                            egui::Panel::bottom("raw_command_line").show(ui, |ui| {
-                                let field = ui.add(
-                                    egui::TextEdit::singleline(&mut self.raw_command)
-                                        .hint_text(self.i18n.t("raw-command-hint"))
-                                        .desired_width(f32::INFINITY)
-                                        .font(egui::TextStyle::Monospace),
-                                );
-                                if field.lost_focus()
-                                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                                {
-                                    send_raw = true;
-                                }
-                            });
-                        }
-                        log::show(ui, &self.log, &self.i18n, palette);
+                if show_log && show_queue {
+                    let log_width = ui.available_width() * 0.42;
+                    egui::Panel::right("log")
+                        .frame(egui::Frame::central_panel(ui.style()))
+                        .resizable(true)
+                        .default_size(log_width)
+                        .min_size(200.0)
+                        .show(ui, |ui| send_raw = self.log_panel(ui, palette, log_options));
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        queue::show(ui, &self.queue, &self.i18n, palette, display);
                     });
-                egui::CentralPanel::default().show(ui, |ui| {
-                    queue::show(ui, &self.queue, &self.i18n, palette);
-                });
+                } else if show_log {
+                    send_raw = self.log_panel(ui, palette, log_options);
+                } else {
+                    queue::show(ui, &self.queue, &self.i18n, palette, display);
+                }
             });
         if send_raw {
             self.send_raw_command();
         }
+    }
+
+    /// The log, with the raw command line under it when the preferences
+    /// ask for one. Returns whether a command was entered.
+    fn log_panel(&mut self, ui: &mut egui::Ui, palette: &Palette, options: (bool, bool)) -> bool {
+        let mut entered = false;
+        // FlashFXP "View > Raw Command Line".
+        if self.profile.settings.interface.show_raw_command_line {
+            egui::Panel::bottom("raw_command_line").show(ui, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.raw_command)
+                        .hint_text(self.i18n.t("raw-command-hint"))
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
+                entered =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            });
+        }
+        log::show(ui, &self.log, &self.i18n, palette, options);
+        entered
     }
 
     /// Opens the import from FlashFXP.
@@ -1430,6 +1521,7 @@ impl App {
 
         self.lower_panel(ui, &palette);
 
+        let display = self.display();
         let mut left_actions = Vec::new();
         let mut right_actions = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1448,6 +1540,7 @@ impl App {
                         active,
                         &self.i18n,
                         &palette,
+                        display,
                     );
                 });
             egui::CentralPanel::default().show(ui, |ui| {
@@ -1459,6 +1552,7 @@ impl App {
                     active,
                     &self.i18n,
                     &palette,
+                    display,
                 );
             });
         });
@@ -1509,7 +1603,10 @@ impl App {
             .show(ctx, |ui| {
                 ui.label(i18n.t_with("ask-question", &[("name", ask.name.clone().into())]));
                 ui.add_space(6.0);
-                let size = |bytes: Option<u64>| bytes.map_or_else(|| "?".to_owned(), format::size);
+                let display = self.display();
+                let size = |bytes: Option<u64>| {
+                    bytes.map_or_else(|| "?".to_owned(), |bytes| display.size(bytes))
+                };
                 ui.weak(i18n.t_with("ask-source", &[("size", size(ask.source).into())]));
                 ui.weak(i18n.t_with("ask-target", &[("size", size(ask.target).into())]));
                 if ask.timeout_seconds > 0 {
@@ -2049,7 +2146,7 @@ impl App {
                     "status-transferring",
                     &[
                         ("name", name.into()),
-                        ("speed", format::speed(bytes_per_second).into()),
+                        ("speed", self.display().speed(bytes_per_second).into()),
                     ],
                 )),
                 (None, None) => ui.weak(self.i18n.t("status-idle")),

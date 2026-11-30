@@ -7,6 +7,8 @@
 
 use std::collections::BTreeSet;
 
+use lightfxp_config::choices::SortColumn;
+
 /// What a row in a file pane is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
@@ -178,6 +180,77 @@ pub struct LogLine {
     pub kind: LogKind,
     /// The text.
     pub text: String,
+    /// When it was logged, as `HH:MM:SS` in UTC. Empty for canned lines.
+    pub time: String,
+}
+
+/// How a file list is ordered: FlashFXP's "File List Default Sort" and the
+/// grouping options of the file browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sorting {
+    /// The column.
+    pub column: SortColumn,
+    /// Largest, latest, last first.
+    pub descending: bool,
+    /// "Group folders on top".
+    pub folders_first: bool,
+    /// "Group symbolic link folders under regular folder": links come
+    /// after the folders and before the files.
+    pub links_after_folders: bool,
+}
+
+impl Default for Sorting {
+    fn default() -> Self {
+        Self {
+            column: SortColumn::Name,
+            descending: false,
+            folders_first: true,
+            links_after_folders: false,
+        }
+    }
+}
+
+/// Orders the rows of a file list. Rows that are equal in the column
+/// chosen are ordered by name, so the order never depends on how the
+/// listing happened to arrive.
+pub fn sort_rows(rows: &mut [FileRow], sorting: Sorting) {
+    let extension = |row: &FileRow| {
+        row.name
+            .rsplit_once('.')
+            .filter(|(stem, _)| !stem.is_empty())
+            .map_or_else(String::new, |(_, extension)| extension.to_lowercase())
+    };
+    // Owner and group are shown as one text: "owner group".
+    let owner_and_group = |row: &FileRow| {
+        let mut parts = row.owner.splitn(2, ' ');
+        let owner = parts.next().unwrap_or_default().to_lowercase();
+        let group = parts.next().unwrap_or_default().to_lowercase();
+        (owner, group)
+    };
+    rows.sort_by(|a, b| {
+        let rank = |row: &FileRow| match row.kind {
+            FileKind::Folder if sorting.folders_first => 0,
+            FileKind::Link if sorting.folders_first && sorting.links_after_folders => 1,
+            _ => 2,
+        };
+        let by_name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        let by_column = match sorting.column {
+            SortColumn::Name => std::cmp::Ordering::Equal,
+            SortColumn::Size => a.size.cmp(&b.size),
+            SortColumn::Extension => extension(a).cmp(&extension(b)),
+            SortColumn::Date => a.modified.cmp(&b.modified),
+            SortColumn::Owner => owner_and_group(a).0.cmp(&owner_and_group(b).0),
+            SortColumn::Group => owner_and_group(a).1.cmp(&owner_and_group(b).1),
+            SortColumn::Attributes => a.permissions.cmp(&b.permissions),
+        };
+        let ordered = by_column.then_with(by_name);
+        // Folders stay on top whichever way the rest is turned.
+        rank(a).cmp(&rank(b)).then(if sorting.descending {
+            ordered.reverse()
+        } else {
+            ordered
+        })
+    });
 }
 
 /// Transfer type selection.
@@ -189,4 +262,222 @@ pub enum TransferMode {
     Binary,
     /// Always `TYPE A`.
     Ascii,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, kind: FileKind, size: u64, modified: &str, owner: &str) -> FileRow {
+        FileRow {
+            name: name.to_owned(),
+            raw_name: name.as_bytes().to_vec(),
+            kind,
+            size: (kind != FileKind::Folder).then_some(size),
+            modified: modified.to_owned(),
+            permissions: String::new(),
+            owner: owner.to_owned(),
+        }
+    }
+
+    fn listing() -> Vec<FileRow> {
+        vec![
+            row(
+                "beta.nfo",
+                FileKind::File,
+                300,
+                "2026-01-03 10:00",
+                "zed staff",
+            ),
+            row(
+                "Alpha.rar",
+                FileKind::File,
+                900,
+                "2026-01-01 10:00",
+                "amy wheel",
+            ),
+            row("zeta", FileKind::Folder, 0, "2026-01-02 10:00", "bob staff"),
+            row("link", FileKind::Link, 5, "2026-01-05 10:00", "bob staff"),
+            row("Docs", FileKind::Folder, 0, "2026-01-04 10:00", "amy wheel"),
+            row(
+                "gamma.RAR",
+                FileKind::File,
+                100,
+                "2026-01-02 10:00",
+                "bob admin",
+            ),
+            row(
+                ".hidden",
+                FileKind::File,
+                50,
+                "2026-01-06 10:00",
+                "amy admin",
+            ),
+        ]
+    }
+
+    fn sorted(sorting: Sorting) -> Vec<String> {
+        let mut rows = listing();
+        sort_rows(&mut rows, sorting);
+        rows.into_iter().map(|row| row.name).collect()
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one expected order per column")]
+    fn every_column_both_ways() {
+        let by = |column, descending| {
+            sorted(Sorting {
+                column,
+                descending,
+                ..Sorting::default()
+            })
+        };
+        // Folders first, then the rest; names without regard to case.
+        assert_eq!(
+            by(SortColumn::Name, false),
+            [
+                "Docs",
+                "zeta",
+                ".hidden",
+                "Alpha.rar",
+                "beta.nfo",
+                "gamma.RAR",
+                "link"
+            ]
+        );
+        // Turned round, the folders are still on top.
+        assert_eq!(
+            by(SortColumn::Name, true),
+            [
+                "zeta",
+                "Docs",
+                "link",
+                "gamma.RAR",
+                "beta.nfo",
+                "Alpha.rar",
+                ".hidden"
+            ]
+        );
+        assert_eq!(
+            by(SortColumn::Size, false),
+            [
+                "Docs",
+                "zeta",
+                "link",
+                ".hidden",
+                "gamma.RAR",
+                "beta.nfo",
+                "Alpha.rar"
+            ]
+        );
+        assert_eq!(
+            by(SortColumn::Size, true),
+            [
+                "zeta",
+                "Docs",
+                "Alpha.rar",
+                "beta.nfo",
+                "gamma.RAR",
+                ".hidden",
+                "link"
+            ]
+        );
+        // A name that is all extension has none; `rar` and `RAR` are one.
+        assert_eq!(
+            by(SortColumn::Extension, false),
+            [
+                "Docs",
+                "zeta",
+                ".hidden",
+                "link",
+                "beta.nfo",
+                "Alpha.rar",
+                "gamma.RAR"
+            ]
+        );
+        assert_eq!(
+            by(SortColumn::Date, false),
+            [
+                "zeta",
+                "Docs",
+                "Alpha.rar",
+                "gamma.RAR",
+                "beta.nfo",
+                "link",
+                ".hidden"
+            ]
+        );
+        assert_eq!(
+            by(SortColumn::Owner, false),
+            [
+                "Docs",
+                "zeta",
+                ".hidden",
+                "Alpha.rar",
+                "gamma.RAR",
+                "link",
+                "beta.nfo"
+            ]
+        );
+        assert_eq!(
+            by(SortColumn::Group, false),
+            [
+                "zeta",
+                "Docs",
+                ".hidden",
+                "gamma.RAR",
+                "beta.nfo",
+                "link",
+                "Alpha.rar"
+            ]
+        );
+        // Nothing to tell the rows apart by: the names decide.
+        assert_eq!(
+            by(SortColumn::Attributes, false),
+            by(SortColumn::Name, false)
+        );
+    }
+
+    #[test]
+    fn grouping_of_folders_and_links() {
+        let mixed = sorted(Sorting {
+            folders_first: false,
+            ..Sorting::default()
+        });
+        assert_eq!(
+            mixed,
+            [
+                ".hidden",
+                "Alpha.rar",
+                "beta.nfo",
+                "Docs",
+                "gamma.RAR",
+                "link",
+                "zeta"
+            ]
+        );
+        let links_grouped = sorted(Sorting {
+            links_after_folders: true,
+            ..Sorting::default()
+        });
+        assert_eq!(
+            links_grouped,
+            [
+                "Docs",
+                "zeta",
+                "link",
+                ".hidden",
+                "Alpha.rar",
+                "beta.nfo",
+                "gamma.RAR"
+            ]
+        );
+        // Without "folders on top" the links are not set apart either.
+        let neither = sorted(Sorting {
+            folders_first: false,
+            links_after_folders: true,
+            ..Sorting::default()
+        });
+        assert_eq!(neither, mixed);
+    }
 }

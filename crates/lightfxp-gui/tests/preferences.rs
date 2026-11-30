@@ -379,3 +379,183 @@ fn proxies_are_added_edited_and_removed_and_their_passwords_go_to_the_vault() {
     harness.run_steps(2);
     assert!(profiles(harness.state()).is_empty());
 }
+
+fn wait_until(harness: &mut Harness<'_, App>, what: &str, mut ready: impl FnMut(&App) -> bool) {
+    let started = std::time::Instant::now();
+    loop {
+        harness.step();
+        if ready(harness.state()) {
+            return;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "timed out waiting for: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+fn left_names(app: &App) -> Vec<String> {
+    app.left.rows.iter().map(|row| row.name.clone()).collect()
+}
+
+#[test]
+fn the_interface_follows_what_the_preferences_say_about_it() {
+    use lightfxp_config::choices::{SizeFormat, SortColumn};
+    use lightfxp_gui::model::Security;
+
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("small.txt"), vec![b'x'; 1000]).unwrap();
+    std::fs::write(local.path().join("big.bin"), vec![b'x'; 5000]).unwrap();
+    std::fs::write(local.path().join("middle.dat"), vec![b'x'; 3000]).unwrap();
+    std::fs::create_dir(local.path().join("zz-folder")).unwrap();
+
+    // What a run starts with: the local pane in the default download
+    // folder, and the Site Manager open if asked for.
+    let data = tempfile::tempdir().unwrap();
+    let mut settings = Settings::new();
+    settings.general.default_download_folder = local.path().to_string_lossy().into_owned();
+    settings.behaviour.open_site_manager_on_startup = true;
+    Store::at(data.path()).save_settings(&settings).unwrap();
+    let app = app_at(data.path());
+    assert!(app.site_manager.open);
+    let mut harness = harness_for(app);
+    wait_until(&mut harness, "the local listing", |app| {
+        app.left.rows.len() == 4
+    });
+    assert_eq!(harness.state().left.security, Security::Local);
+    assert_eq!(
+        harness.state().left.path,
+        local.path().to_string_lossy(),
+        "the default download folder"
+    );
+    harness.state_mut().site_manager.open = false;
+
+    // Folders on top, by name: the order of a fresh installation.
+    assert_eq!(
+        left_names(harness.state()),
+        ["zz-folder", "big.bin", "middle.dat", "small.txt"]
+    );
+    // By size, largest first, changed in the preferences: the list on
+    // screen follows without being fetched again.
+    {
+        let app = harness.state_mut();
+        app.profile.settings.file_browser.sort_local = SortColumn::Size;
+        app.profile.settings.file_browser.sort_local_descending = true;
+        app.settings_changed();
+    }
+    assert_eq!(
+        left_names(harness.state()),
+        ["zz-folder", "big.bin", "middle.dat", "small.txt"]
+    );
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .file_browser
+        .sort_local_descending = false;
+    harness.state_mut().settings_changed();
+    assert_eq!(
+        left_names(harness.state()),
+        ["zz-folder", "small.txt", "middle.dat", "big.bin"]
+    );
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .file_browser
+        .folders_first = false;
+    harness.state_mut().settings_changed();
+    assert_eq!(
+        left_names(harness.state()),
+        ["zz-folder", "small.txt", "middle.dat", "big.bin"],
+        "a folder has no size: it sorts before anything that has one"
+    );
+    // A listing that arrives later is put in the same order.
+    harness
+        .state_mut()
+        .refresh(lightfxp_engine::service::PaneId::Left);
+    harness.run_steps(5);
+    wait_until(&mut harness, "the listing again", |app| {
+        app.left.rows.len() == 4
+    });
+    assert_eq!(
+        left_names(harness.state()),
+        ["zz-folder", "small.txt", "middle.dat", "big.bin"]
+    );
+
+    // Sizes written as the preferences say.
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("4.88 KB").next().is_some());
+    harness.state_mut().profile.settings.interface.size_format = SizeFormat::Bytes;
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("5 000").next().is_some());
+    assert!(harness.query_all_by_label("4.88 KB").next().is_none());
+    harness.state_mut().profile.settings.interface.size_format = SizeFormat::Kilobytes;
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("5 KB").next().is_some());
+
+    // The queue and the status window can each be put away.
+    // A column of the queue's table, and the heading of the log: texts
+    // that appear nowhere else in the window.
+    let (queue, status) = ("Route", "Status");
+    assert!(harness.query_all_by_label(queue).next().is_some());
+    assert!(harness.query_all_by_label(status).next().is_some());
+    harness.state_mut().profile.settings.interface.show_queue = false;
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label(queue).next().is_none());
+    assert!(harness.query_all_by_label(status).next().is_some());
+    harness.state_mut().profile.settings.interface.show_status = false;
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label(status).next().is_none());
+    harness.state_mut().profile.settings.interface.show_queue = true;
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label(queue).next().is_some());
+    assert!(harness.query_all_by_label(status).next().is_none());
+}
+
+#[test]
+fn log_lines_carry_the_time_and_the_side_only_if_asked() {
+    // Canned lines have no time: only the tags can be told apart.
+    let mut harness = harness_for(offline(Language::English));
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("[R] SSCN ON").next().is_some());
+    harness.state_mut().profile.settings.interface.log_side_tags = false;
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("[R] SSCN ON").next().is_none());
+    assert!(harness.query_all_by_label("SSCN ON").next().is_some());
+
+    // Lines from the engine are stamped as they arrive.
+    let data = tempfile::tempdir().unwrap();
+    let mut harness = harness_for(app_at(data.path()));
+    {
+        let app = harness.state_mut();
+        app.active = lightfxp_engine::service::PaneId::Right;
+        app.quick_connect = "ftp://nobody@127.0.0.1:1/".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "something in the log", |app| {
+        !app.log.is_empty()
+    });
+    let line = harness.state().log[0].clone();
+    let digits: Vec<bool> = line.time.chars().map(|c| c.is_ascii_digit()).collect();
+    assert_eq!(
+        digits,
+        [true, true, false, true, true, false, true, true],
+        "{}",
+        line.time
+    );
+    harness.run_steps(2);
+    let plain = format!("[R] {}", line.text);
+    let stamped = format!("{} [R] {}", line.time, line.text);
+    assert!(harness.query_all_by_label(&plain).next().is_some());
+    assert!(harness.query_all_by_label(&stamped).next().is_none());
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .interface
+        .log_timestamps = true;
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label(&stamped).next().is_some());
+}

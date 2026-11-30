@@ -14,7 +14,13 @@ use crate::ui::icons::{self, Icon};
 const ROW_HEIGHT: f32 = 22.0;
 
 /// Draws the queue panel.
-pub fn show(ui: &mut egui::Ui, queue: &[QueueItem], i18n: &I18n, palette: &Palette) {
+pub fn show(
+    ui: &mut egui::Ui,
+    queue: &[QueueItem],
+    i18n: &I18n,
+    palette: &Palette,
+    display: format::Display,
+) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(i18n.t("pane-queue")).strong());
         ui.weak(i18n.t_with("queue-items", &[("count", queue.len().into())]));
@@ -55,11 +61,11 @@ pub fn show(ui: &mut egui::Ui, queue: &[QueueItem], i18n: &I18n, palette: &Palet
                 row.col(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(size) = item.size {
-                            ui.label(format::size(size));
+                            ui.label(display.size(size));
                         }
                     });
                 });
-                row.col(|ui| state(ui, &item.state, i18n, palette));
+                row.col(|ui| state(ui, &item.state, i18n, palette, display));
             });
         });
 }
@@ -78,7 +84,13 @@ fn route(ui: &mut egui::Ui, item: &QueueItem, i18n: &I18n, palette: &Palette) {
     ui.add(egui::Label::new(&item.target).truncate());
 }
 
-fn state(ui: &mut egui::Ui, state: &QueueState, i18n: &I18n, palette: &Palette) {
+fn state(
+    ui: &mut egui::Ui,
+    state: &QueueState,
+    i18n: &I18n,
+    palette: &Palette,
+    display: format::Display,
+) {
     match state {
         QueueState::Pending => {
             ui.weak(i18n.t("queue-state-pending"));
@@ -90,7 +102,7 @@ fn state(ui: &mut egui::Ui, state: &QueueState, i18n: &I18n, palette: &Palette) 
             let text = format!(
                 "{:.0}%  {}",
                 progress * 100.0,
-                format::speed(*bytes_per_second)
+                display.speed(*bytes_per_second)
             );
             ui.add(
                 egui::ProgressBar::new(*progress)
