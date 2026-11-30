@@ -22,6 +22,14 @@ macro_rules! choice {
             /// Every alternative, in the order shown to the user.
             pub const ALL: &'static [Self] = &[ $( Self::$variant ),+ ];
         }
+
+        impl $crate::describe::Describe for $name {
+            fn kind() -> $crate::describe::Kind {
+                $crate::describe::Kind::Choice(
+                    Self::ALL.iter().map($crate::describe::name_in_files).collect(),
+                )
+            }
+        }
     };
 }
 
@@ -601,6 +609,8 @@ choice! {
         Light,
     }
 }
+
+structured!(ProxyChoice, TimeZone, ListParameters, BufferSize);
 
 #[cfg(test)]
 mod tests {

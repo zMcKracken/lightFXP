@@ -8,6 +8,8 @@
 
 #[macro_use]
 mod macros;
+#[macro_use]
+pub mod describe;
 
 pub mod address;
 pub mod choices;
@@ -22,6 +24,7 @@ pub mod vault;
 
 pub use address::{Scheme, Site, SiteError};
 pub use commands::{CommandBook, CustomCommand};
+pub use describe::{Describe, Described, Kind};
 pub use settings::{SCHEMA_VERSION, Settings};
 pub use site_options::{SiteOptions, SiteOverrides, resolve};
 pub use sites::{Bookmark, Group, SiteBook, SiteBookError, SiteEntry};

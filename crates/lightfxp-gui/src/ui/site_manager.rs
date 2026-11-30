@@ -10,11 +10,11 @@
 
 use eframe::egui::{self, RichText};
 use lightfxp_config::choices::{
-    ConnectionType, DataMode, ListCommand, ListParameters, LoginType, PassiveAddress, Pret,
-    SiteToSiteMethod, TlsFloor,
+    BufferSize, ConnectionType, DataMode, ListCommand, ListParameters, LoginType, PassiveAddress,
+    Pret, SiteToSiteMethod, TlsFloor,
 };
 use lightfxp_config::sites::parse_endpoint;
-use lightfxp_config::{SiteBookError, SiteEntry, SiteOptions, SiteOverrides, resolve};
+use lightfxp_config::{Kind, SiteBookError, SiteEntry, SiteOptions, SiteOverrides, resolve};
 
 use crate::i18n::I18n;
 use crate::profile::{Profile, VaultState};
@@ -34,16 +34,32 @@ pub enum Section {
     Transfer,
     /// Timeouts, retries, local address.
     Connection,
+    /// What only SFTP sites have.
+    Sftp,
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
+    /// Every section, in the order of the tabs.
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Ftp,
         Self::Tls,
         Self::Transfer,
         Self::Connection,
+        Self::Sftp,
     ];
+
+    /// The groups of per-site options shown in this section.
+    const fn groups(self) -> &'static [&'static str] {
+        match self {
+            Self::General => &[],
+            Self::Ftp => &["listing", "data", "glftpd"],
+            Self::Tls => &["encryption"],
+            Self::Transfer => &["transfer", "browsing"],
+            Self::Connection => &["connection", "keep_alive"],
+            Self::Sftp => &["sftp"],
+        }
+    }
 
     const fn title_key(self) -> &'static str {
         match self {
@@ -52,6 +68,7 @@ impl Section {
             Self::Tls => "sites-section-tls",
             Self::Transfer => "sites-section-transfer",
             Self::Connection => "sites-section-connection",
+            Self::Sftp => "sites-section-sftp",
         }
     }
 }
@@ -1141,11 +1158,206 @@ fn options(
     inherited: &SiteOptions,
 ) {
     match section {
-        Section::General => {}
+        Section::General | Section::Sftp => {}
         Section::Ftp => ftp_options(fields, own, inherited),
         Section::Tls => tls_options(fields, own, inherited),
         Section::Transfer => transfer_options(fields, own, inherited),
         Section::Connection => connection_options(fields, own, inherited),
+    }
+    remaining_options(fields, section.groups(), own, inherited);
+}
+
+/// The per-site options that have a row written for them above; every
+/// other one is drawn from its description by [`remaining_options`].
+pub const WRITTEN_OUT: [&str; 22] = [
+    "list_command",
+    "list_parameters",
+    "data_mode",
+    "passive_address",
+    "resume_uploads_with_appe",
+    "use_feat",
+    "pret",
+    "secure_listing",
+    "secure_transfers",
+    "secure_site_to_site",
+    "allow_clear_site_to_site",
+    "check_data_certificate",
+    "tls_minimum_version",
+    "site_to_site_method",
+    "source_uses_active_mode",
+    "target_uses_passive_mode",
+    "connect_timeout_seconds",
+    "retry_delay_seconds",
+    "retry_count",
+    "bind_address",
+    "send_buffer",
+    "receive_buffer",
+];
+
+/// Lines of text as one text, one per line.
+fn lines_of(value: &toml::Value) -> String {
+    value.as_array().map_or_default(|items| {
+        items
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// A value with a structure of its own as the file would hold it.
+fn as_text(value: &toml::Value) -> String {
+    let mut wrapper = toml::Table::new();
+    wrapper.insert("value".to_owned(), value.clone());
+    toml::to_string(&wrapper).unwrap_or_default()
+}
+
+/// A multi-line box whose text survives from one frame to the next while
+/// it is being typed in, even when what is typed cannot be read yet.
+fn typed_box(ui: &mut egui::Ui, salt: &str, text: &mut String, code: bool) -> egui::Response {
+    let id = ui.make_persistent_id(("site_option_text", salt));
+    if let Some(kept) = ui.data_mut(|data| data.get_temp::<String>(id)) {
+        *text = kept;
+    }
+    let mut edit = egui::TextEdit::multiline(text)
+        .desired_width(300.0)
+        .desired_rows(3);
+    if code {
+        edit = edit.code_editor();
+    }
+    let response = ui.add(edit);
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text.clone()));
+    } else {
+        ui.data_mut(|data| data.remove::<String>(id));
+    }
+    response
+}
+
+/// Every option of these groups that has no row of its own: drawn from
+/// what the configuration says about it, so that none is out of reach.
+#[expect(clippy::too_many_lines, reason = "one arm per kind of setting")]
+fn remaining_options(
+    fields: &mut Fields<'_>,
+    groups: &[&str],
+    own: &mut SiteOverrides,
+    inherited: &SiteOptions,
+) {
+    use serde::Deserialize as _;
+    let (Ok(toml::Value::Table(mut table)), Ok(toml::Value::Table(global))) = (
+        toml::Value::try_from(&*own),
+        toml::Value::try_from(inherited),
+    ) else {
+        return;
+    };
+    let before = table.clone();
+    for setting in SiteOptions::described() {
+        let key = setting.key;
+        if WRITTEN_OUT.contains(&key) || !groups.contains(&SiteOptions::group_of(key)) {
+            continue;
+        }
+        let Some(global_value) = global.get(key) else {
+            continue;
+        };
+        let label = format!("opt-site-{key}");
+        match &setting.kind {
+            Kind::Toggle => {
+                let mut value = table.get(key).and_then(toml::Value::as_bool);
+                fields.inherit_toggle(&label, &mut value, global_value.as_bool().unwrap_or(false));
+                set_or_clear(&mut table, key, value.map(toml::Value::Boolean));
+            }
+            Kind::Choice(names) => {
+                let alternatives: Vec<(String, String)> = names
+                    .iter()
+                    .map(|name| {
+                        let text =
+                            crate::ui::preferences::choice_label(fields.i18n, "site", key, name);
+                        (name.clone(), text)
+                    })
+                    .collect();
+                let mut value = table
+                    .get(key)
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned);
+                let global_name = global_value.as_str().unwrap_or_default().to_owned();
+                fields.inherit_choice(&label, &mut value, &global_name, &alternatives);
+                set_or_clear(&mut table, key, value.map(toml::Value::String));
+            }
+            Kind::Number { max } => {
+                let most = i64::try_from(*max).unwrap_or(i64::MAX);
+                let mut value = table.get(key).and_then(toml::Value::as_integer);
+                let global_number = global_value.as_integer().unwrap_or(0);
+                fields.inherit_value(&label, &mut value, &global_number, |ui, number| {
+                    ui.add(egui::DragValue::new(number).range(0..=most))
+                });
+                set_or_clear(&mut table, key, value.map(toml::Value::Integer));
+            }
+            Kind::Text => {
+                let mut value = table
+                    .get(key)
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned);
+                fields.inherit_text(
+                    &label,
+                    &mut value,
+                    global_value.as_str().unwrap_or_default(),
+                );
+                set_or_clear(&mut table, key, value.map(toml::Value::String));
+            }
+            Kind::List => {
+                let mut value = table.get(key).map(lines_of);
+                fields.inherit_value(&label, &mut value, &lines_of(global_value), |ui, text| {
+                    typed_box(ui, key, text, false)
+                });
+                let lines = value.map(|text| {
+                    toml::Value::Array(
+                        text.lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(|line| toml::Value::String(line.to_owned()))
+                            .collect(),
+                    )
+                });
+                set_or_clear(&mut table, key, lines);
+            }
+            Kind::Other => {
+                let mut value = table.get(key).map(as_text);
+                fields.inherit_value(&label, &mut value, &as_text(global_value), |ui, text| {
+                    typed_box(ui, key, text, true)
+                });
+                match value {
+                    None => {
+                        table.remove(key);
+                    }
+                    // Text that cannot be read yet changes nothing.
+                    Some(text) => {
+                        let read = toml::from_str::<toml::Table>(&text)
+                            .ok()
+                            .and_then(|mut wrapper| wrapper.remove("value"));
+                        if let Some(read) = read {
+                            table.insert(key.to_owned(), read);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A change that would not be a valid set of options is dropped.
+    if table != before
+        && let Ok(changed) = SiteOverrides::deserialize(toml::Value::Table(table))
+    {
+        *own = changed;
+    }
+}
+
+fn set_or_clear(table: &mut toml::Table, key: &str, value: Option<toml::Value>) {
+    match value {
+        Some(value) => {
+            table.insert(key.to_owned(), value);
+        }
+        None => {
+            table.remove(key);
+        }
     }
 }
 
@@ -1314,5 +1526,26 @@ fn connection_options(fields: &mut Fields<'_>, own: &mut SiteOverrides, inherite
         "sites-field-bind-address",
         &mut own.bind_address,
         &inherited.bind_address,
+    );
+    // FlashFXP "TCP/IP Buffer Size": (Global), Auto, or 4 KB to 1024 KB.
+    let mut sizes = vec![
+        (BufferSize::Default, fields.i18n.t("choice-system")),
+        (BufferSize::Auto, fields.i18n.t("choice-auto")),
+    ];
+    sizes.extend(
+        [4, 8, 16, 32, 64, 128, 256, 512, 1024]
+            .map(|kilobytes| (BufferSize::Kilobytes(kilobytes), format!("{kilobytes} KB"))),
+    );
+    fields.inherit_choice(
+        "opt-site-send_buffer",
+        &mut own.send_buffer,
+        &inherited.send_buffer,
+        &sizes,
+    );
+    fields.inherit_choice(
+        "opt-site-receive_buffer",
+        &mut own.receive_buffer,
+        &inherited.receive_buffer,
+        &sizes,
     );
 }

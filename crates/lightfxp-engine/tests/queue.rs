@@ -1579,7 +1579,7 @@ fn a_queue_survives_the_death_of_the_process_and_goes_on_where_it_was() {
     let autosave = data.path().join("queue.toml");
     let names = ["1.bin", "2.bin", "3.bin", "4.bin", "5.bin"];
     for name in names {
-        std::fs::write(remote.path().join(name), pattern(90_000)).unwrap();
+        std::fs::write(remote.path().join(name), pattern(180_000)).unwrap();
     }
     let server = tokio::runtime::Runtime::new().unwrap();
     let address = server.block_on(start_server(remote.path().to_owned()));
@@ -1647,8 +1647,20 @@ fn a_queue_survives_the_death_of_the_process_and_goes_on_where_it_was() {
                 _ => {}
             }
         }
-        // Give the once-a-second save a chance to have recorded the state.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The queue is saved at most once a second: wait until what is on
+        // disk is the state reached, rather than for a fixed time that a
+        // busy machine may not keep to. The third file is slow enough to
+        // still be on its way.
+        for _ in 0..100 {
+            let recorded = std::fs::read_to_string(&autosave)
+                .ok()
+                .and_then(|text| Queue::from_toml(&text).ok())
+                .is_some_and(|queue| queue.items().len() == 3);
+            if recorded {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     });
     first.shutdown_background();
 
@@ -1667,11 +1679,11 @@ fn a_queue_survives_the_death_of_the_process_and_goes_on_where_it_was() {
     );
     assert_eq!(
         std::fs::read(local.path().join("2.bin")).unwrap(),
-        pattern(90_000)
+        pattern(180_000)
     );
     let partial = std::fs::metadata(local.path().join("3.bin")).unwrap().len();
     assert!(
-        partial > 0 && partial < 90_000,
+        partial > 0 && partial < 180_000,
         "{partial} bytes of the third file had arrived"
     );
 
@@ -1734,7 +1746,7 @@ fn a_queue_survives_the_death_of_the_process_and_goes_on_where_it_was() {
     for name in names {
         assert_eq!(
             std::fs::read(local.path().join(name)).unwrap(),
-            pattern(90_000),
+            pattern(180_000),
             "{name}"
         );
     }

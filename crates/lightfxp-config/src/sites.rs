@@ -13,6 +13,8 @@ use crate::address::{self, Scheme, Site};
 use crate::choices::{BookmarkSync, ConnectionType, LoginType, ProxyChoice, TimeZone};
 use crate::site_options::{SiteOptions, SiteOverrides, resolve};
 
+structured!(Vec<Bookmark>, SiteOverrides);
+
 /// The layout version of the sites file.
 pub const SITES_SCHEMA_VERSION: u32 = 1;
 

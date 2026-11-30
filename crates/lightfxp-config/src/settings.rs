@@ -578,6 +578,17 @@ section! {
     }
 }
 
+structured!(Vec<Proxy>);
+
+/// A section of the settings: its name in the file, and its settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    /// The name of the section in the file.
+    pub id: &'static str,
+    /// Its settings, in the order of the file.
+    pub settings: Vec<crate::describe::Described>,
+}
+
 /// Everything in the settings file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -638,6 +649,36 @@ impl Settings {
         }
     }
 
+    /// Every section with its settings described, in the order of FlashFXP's
+    /// Preferences: what an interface needs to let each of them be changed.
+    #[must_use]
+    pub fn sections() -> Vec<Section> {
+        let section = |id, settings| Section { id, settings };
+        vec![
+            section("general", General::described()),
+            section("behaviour", Behaviour::described()),
+            section("actions", Actions::described()),
+            section("confirmations", Confirmations::described()),
+            section("updates", Updates::described()),
+            section("logging", Logging::described()),
+            section("sounds", Sounds::described()),
+            section("view_edit", ViewEdit::described()),
+            section("connection", Connection::described()),
+            section("ident", Ident::described()),
+            section("proxies", Proxies::described()),
+            section("sftp", SftpEncryption::described()),
+            section("transfer", Transfer::described()),
+            section("filters", Filters::described()),
+            section("rules", TransferRules::described()),
+            section("interface", Interface::described()),
+            section("colours", Colours::described()),
+            section("file_browser", FileBrowser::described()),
+            section("fonts", Fonts::described()),
+            section("graph", Graph::described()),
+            section("site", SiteOptions::described()),
+        ]
+    }
+
     /// Every setting's key, as `section.name`, for checking that the options
     /// inventory is covered.
     #[must_use]
@@ -691,6 +732,69 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_setting_is_described_where_the_file_has_it() {
+        use crate::describe::Kind;
+        let sections = Settings::sections();
+        // The same keys as the inventory check uses, section by section.
+        let described: Vec<String> = sections
+            .iter()
+            .flat_map(|section| {
+                section
+                    .settings
+                    .iter()
+                    .map(move |setting| format!("{}.{}", section.id, setting.key))
+            })
+            .collect();
+        let mut expected = Settings::keys();
+        let mut found = described.clone();
+        expected.sort();
+        found.sort();
+        assert_eq!(found, expected);
+
+        // What is described is what a file holds: the same sections, the
+        // same names, and a value of the kind announced.
+        let file = toml::Value::try_from(Settings::new()).unwrap();
+        for section in &sections {
+            let table = file
+                .get(section.id)
+                .and_then(toml::Value::as_table)
+                .unwrap_or_else(|| panic!("the file has a [{}] section", section.id));
+            assert_eq!(table.len(), section.settings.len(), "[{}]", section.id);
+            for setting in &section.settings {
+                let value = table
+                    .get(setting.key)
+                    .unwrap_or_else(|| panic!("{}.{} is in the file", section.id, setting.key));
+                let fits = match &setting.kind {
+                    Kind::Toggle => value.is_bool(),
+                    Kind::Number { .. } => value.is_integer(),
+                    Kind::Text => value.is_str(),
+                    Kind::List => value
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(toml::Value::is_str)),
+                    Kind::Choice(names) => {
+                        assert!(names.len() > 1 && names.iter().all(|name| !name.is_empty()));
+                        value
+                            .as_str()
+                            .is_some_and(|name| names.iter().any(|known| known == name))
+                    }
+                    Kind::Other => true,
+                };
+                assert!(
+                    fits,
+                    "{}.{} = {value} is not a {:?}",
+                    section.id, setting.key, setting.kind
+                );
+                assert!(
+                    !setting.label().is_empty(),
+                    "{}.{}",
+                    section.id,
+                    setting.key
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_fresh_file_round_trips() {

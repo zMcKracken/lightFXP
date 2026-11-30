@@ -6,5 +6,6 @@
 pub mod file_pane;
 pub mod icons;
 pub mod log;
+pub mod preferences;
 pub mod queue;
 pub mod site_manager;

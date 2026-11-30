@@ -68,12 +68,13 @@ impl Language {
             .find(|language| language.code().eq_ignore_ascii_case(primary))
     }
 
-    const fn sources(self) -> [&'static str; 2] {
+    const fn sources(self) -> [&'static str; 3] {
         macro_rules! locale {
             ($code:literal) => {
                 [
                     include_str!(concat!("../../../locales/", $code, "/main.ftl")),
                     include_str!(concat!("../../../locales/", $code, "/sites.ftl")),
+                    include_str!(concat!("../../../locales/", $code, "/options.ftl")),
                 ]
             };
         }
@@ -117,6 +118,13 @@ impl I18n {
     /// Switches language.
     pub fn set_language(&mut self, language: Language) {
         self.language = language;
+    }
+
+    /// Whether `language` has a message for `key` of its own, as opposed
+    /// to borrowing the English one.
+    #[must_use]
+    pub fn has(&self, language: Language, key: &str) -> bool {
+        self.format_in(language, key, &[]).is_some()
     }
 
     /// The message for `key`, in the current language.

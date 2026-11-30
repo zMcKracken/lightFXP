@@ -3216,8 +3216,10 @@ dependencies = [
  "lightfxp-engine",
  "lightfxp-net",
  "lightfxp-proto",
+ "serde",
  "tempfile",
  "tokio",
+ "toml",
  "unftp-sbe-fs",
  "unic-langid",
 ]

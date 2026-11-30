@@ -475,6 +475,104 @@ pub struct Highlight {
     pub colour: String,
 }
 
+alternatives! {
+    SkipWhen => [SkipWhen::Automatic, SkipWhen::Manual, SkipWhen::Both],
+    RuleAction => [
+        RuleAction::Ask,
+        RuleAction::Overwrite,
+        RuleAction::Skip,
+        RuleAction::Resume,
+        RuleAction::Rename,
+    ],
+    ErrorAction => [
+        ErrorAction::Ask,
+        ErrorAction::Overwrite,
+        ErrorAction::Skip,
+        ErrorAction::Resume,
+        ErrorAction::Rename,
+        ErrorAction::UseRules,
+    ],
+}
+structured!(
+    Vec<SkipEntry>,
+    Vec<Highlight>,
+    Vec<SelectiveSet>,
+    Vec<Rule>,
+    TransferRules
+);
+
+impl TransferRules {
+    /// The names of the settings, as they appear in files.
+    pub const KEYS: &'static [&'static str] = &[
+        "rules",
+        "no_match",
+        "on_error",
+        "ask_timeout_seconds",
+        "rollback_kb",
+        "resume_binary_only",
+        "request_size_and_date",
+        "preserve_date_upload",
+        "preserve_date_download",
+        "preserve_date_site_to_site",
+    ];
+
+    /// Every setting of the rules with its description and how it is
+    /// edited, as the macro sections give theirs.
+    #[must_use]
+    pub fn described() -> Vec<crate::describe::Described> {
+        use crate::describe::{Describe, Described};
+        let one = |key, doc, kind| Described { key, doc, kind };
+        vec![
+            one(
+                "rules",
+                " \"File Transfer Rules\": the rules, in order.",
+                <Vec<Rule>>::kind(),
+            ),
+            one(
+                "no_match",
+                " \"If no rules match then\".",
+                RuleAction::kind(),
+            ),
+            one("on_error", " \"On transfer error\".", ErrorAction::kind()),
+            one(
+                "ask_timeout_seconds",
+                " \"When asked, wait specified number of seconds, then overwrite\". Zero waits for ever.",
+                u32::kind(),
+            ),
+            one(
+                "rollback_kb",
+                " \"KB's to Rollback on resumed downloads\".",
+                u32::kind(),
+            ),
+            one(
+                "resume_binary_only",
+                " \"Only resume files transferred in binary mode\".",
+                bool::kind(),
+            ),
+            one(
+                "request_size_and_date",
+                " \"Request size/date prior to transfer\".",
+                bool::kind(),
+            ),
+            one(
+                "preserve_date_upload",
+                " \"Preserve file Date: Upload\".",
+                bool::kind(),
+            ),
+            one(
+                "preserve_date_download",
+                " \"Preserve file Date: Download\".",
+                bool::kind(),
+            ),
+            one(
+                "preserve_date_site_to_site",
+                " \"Preserve file Date: Site to Site\".",
+                bool::kind(),
+            ),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

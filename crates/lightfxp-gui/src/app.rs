@@ -23,6 +23,7 @@ use crate::profile::{Profile, VaultState};
 use crate::theme::{self, Theme};
 use crate::ui::file_pane::PaneAction;
 use crate::ui::icons::{self, Icon};
+use crate::ui::preferences::{self, Preferences};
 use crate::ui::site_manager::{Outcome, SiteManager};
 use crate::ui::{file_pane, log, queue, site_manager};
 use crate::{demo, format};
@@ -115,6 +116,8 @@ pub struct App {
     pub transfer_mode: TransferMode,
     /// The Site Manager window.
     pub site_manager: SiteManager,
+    /// The Preferences window.
+    pub preferences: Preferences,
     /// Preferences, sites and secrets.
     pub profile: Profile,
     /// The pane toolbar commands apply to.
@@ -154,6 +157,7 @@ impl App {
             password: String::new(),
             transfer_mode: TransferMode::Auto,
             site_manager: SiteManager::new(),
+            preferences: Preferences::default(),
             profile: demo::profile(),
             active: PaneId::Left,
             live: None,
@@ -199,6 +203,7 @@ impl App {
             queue: Vec::new(),
             log: Vec::new(),
             site_manager: SiteManager::new(),
+            preferences: Preferences::default(),
             profile,
             active: PaneId::Right,
             live: Some(live),
@@ -214,6 +219,26 @@ impl App {
         self.profile
             .store()
             .map(|store| store.folder().join("queue.toml"))
+    }
+
+    /// Opens the Preferences window on the settings in use.
+    pub fn open_preferences(&mut self) {
+        self.preferences.open_with(&self.profile.settings);
+    }
+
+    /// Makes the whole application follow the preferences just saved: the
+    /// engine, the language, the theme.
+    pub fn settings_changed(&mut self) {
+        use lightfxp_config::choices::ThemeChoice;
+        if let Some(language) = Language::from_code(&self.profile.settings.general.language) {
+            self.i18n.set_language(language);
+        }
+        match self.profile.settings.interface.theme {
+            ThemeChoice::Dark => self.theme = Theme::Dark,
+            ThemeChoice::Light => self.theme = Theme::Light,
+            ThemeChoice::System => {}
+        }
+        self.apply_settings();
     }
 
     /// Tells the engine the preferences. Call after changing them.
@@ -934,6 +959,9 @@ impl App {
                 Outcome::OpenVault => self.ask_master_password(None),
             }
         }
+        if preferences::show(&ctx, &mut self.preferences, &mut self.profile, &self.i18n).is_some() {
+            self.settings_changed();
+        }
         self.certificate_window(&ctx);
         self.host_key_window(&ctx);
         self.vault_window(&ctx);
@@ -1277,6 +1305,7 @@ impl App {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let t = |key: &str| self.i18n.t(key);
         let mut open_site_manager = false;
+        let mut open_preferences = false;
         let mut language = None;
         let mut theme = None;
         let mut queue_command = None;
@@ -1318,7 +1347,7 @@ impl App {
                 let _ = ui.button(t("menu-tools-sync-browsing"));
                 let _ = ui.button(t("menu-tools-schedule"));
                 ui.separator();
-                let _ = ui.button(t("menu-tools-preferences"));
+                open_preferences |= ui.button(t("menu-tools-preferences")).clicked();
             });
             ui.menu_button(t("menu-view"), |ui| {
                 if ui
@@ -1352,6 +1381,9 @@ impl App {
 
         if open_site_manager {
             self.site_manager.open = true;
+        }
+        if open_preferences {
+            self.open_preferences();
         }
         if let Some(language) = language {
             self.i18n.set_language(language);

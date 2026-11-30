@@ -99,6 +99,33 @@ fn site_manager_option_search() {
     render("site-manager-search-en", app);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn preferences_transfer() {
+    let mut app = App::demo(Language::Italian);
+    app.open_preferences();
+    app.preferences.section = "transfer".to_owned();
+    render("preferences-transfer-it", app);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn preferences_search() {
+    let mut app = App::demo(Language::English);
+    app.open_preferences();
+    app.preferences.search = "retry".to_owned();
+    render("preferences-search-en", app);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn site_manager_sftp() {
+    let mut app = App::demo(Language::Italian);
+    app.site_manager.open = true;
+    app.site_manager.section = Section::Sftp;
+    render("site-manager-sftp-it", app);
+}
+
 /// The interface driving two real glftpd servers of the Docker lab through an
 /// encrypted site-to-site transfer. Needs a GPU and `cargo xtask lab up gl1 gl2`.
 #[test]

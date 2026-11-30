@@ -885,3 +885,96 @@ fn an_sftp_site_shows_its_private_key_and_its_host_keys_and_can_forget_them() {
         );
     }
 }
+
+#[test]
+fn every_per_site_option_can_be_reached_and_set_in_the_site_manager() {
+    use egui_kittest::kittest::Queryable;
+    use lightfxp_config::SiteOptions;
+    use lightfxp_gui::ui::site_manager::WRITTEN_OUT;
+
+    let mut app = App::demo(Language::English);
+    app.profile = Profile::in_memory();
+    app.profile.kdf = QUICK;
+    app.site_manager.open = true;
+    app.site_manager.new_site(&app.i18n);
+    {
+        let draft = app.site_manager.draft.as_mut().unwrap();
+        draft.entry.name = "everything".to_owned();
+        draft.addresses = "host.example.org".to_owned();
+    }
+    let mut harness = harness_for(app);
+
+    // The options with a row written for them have one; all the others
+    // are found by the label the Preferences give them.
+    for written in WRITTEN_OUT {
+        assert!(SiteOptions::KEYS.contains(&written), "{written} exists");
+    }
+    let mut drawn = 0;
+    for key in SiteOptions::KEYS {
+        if WRITTEN_OUT.contains(key) {
+            continue;
+        }
+        let label = harness.state().i18n.t(&format!("opt-site-{key}"));
+        harness.state_mut().site_manager.option_search = label.clone();
+        harness.run_steps(2);
+        assert!(
+            harness.query_all_by_label(&label).next().is_some(),
+            "`{label}` ({key}) is not in the Site Manager"
+        );
+        drawn += 1;
+    }
+    assert_eq!(drawn, SiteOptions::KEYS.len() - WRITTEN_OUT.len());
+    assert!(
+        drawn > 30,
+        "{drawn} options are drawn from their description"
+    );
+
+    // Each tab draws, the SFTP one included.
+    harness.state_mut().site_manager.option_search.clear();
+    for section in Section::ALL {
+        harness.state_mut().site_manager.section = section;
+        harness.run_steps(2);
+    }
+
+    // One of them set through its widgets: "Custom" takes the inherited
+    // value as a start, and the site then has a value of its own.
+    let own = |app: &App| {
+        app.site_manager
+            .draft
+            .as_ref()
+            .unwrap()
+            .entry
+            .options
+            .clone()
+    };
+    assert_eq!(own(harness.state()).cache_expiry_minutes, None);
+    let label = harness.state().i18n.t("opt-site-cache_expiry_minutes");
+    harness.state_mut().site_manager.option_search = label.clone();
+    harness.run_steps(2);
+    harness
+        .query_all_by_label(&label)
+        .next()
+        .expect("the switch comes first")
+        .click();
+    harness.run_steps(2);
+    assert_eq!(own(harness.state()).cache_expiry_minutes, Some(30));
+
+    // A yes-or-no option left to the group or the preferences, then set.
+    assert_eq!(own(harness.state()).sftp_compression, None);
+    {
+        let draft = harness.state_mut().site_manager.draft.as_mut().unwrap();
+        draft.entry.options.sftp_compression = Some(true);
+        draft.entry.options.sftp_ciphers = Some(vec!["aes256-ctr".to_owned()]);
+    }
+    harness.state_mut().site_manager.section = Section::Sftp;
+    harness.state_mut().site_manager.option_search.clear();
+    harness.run_steps(3);
+    let options = own(harness.state());
+    assert_eq!(
+        options.sftp_compression,
+        Some(true),
+        "drawing changes nothing"
+    );
+    assert_eq!(options.sftp_ciphers, Some(vec!["aes256-ctr".to_owned()]));
+    assert_eq!(options.cache_expiry_minutes, Some(30));
+}

@@ -29,7 +29,9 @@ lightfxp-config = { version = "0.1.0", path = "../lightfxp-config", features = [
 lightfxp-engine = { version = "0.1.0", path = "../lightfxp-engine" }
 lightfxp-net = { version = "0.1.0", path = "../lightfxp-net" }
 lightfxp-proto = { version = "0.1.0", path = "../lightfxp-proto" }
+serde = "1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
+toml = "1.2"
 unic-langid = "0.9.6"
 
 [dev-dependencies]

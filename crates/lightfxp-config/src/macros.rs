@@ -13,14 +13,14 @@ macro_rules! section {
     (
         $(#[$meta:meta])*
         $name:ident {
-            $( $(#[$field_meta:meta])* $field:ident : $ty:ty = $default:expr ),+ $(,)?
+            $( $(#[doc = $doc:expr])* $field:ident : $ty:ty = $default:expr ),+ $(,)?
         }
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         #[serde(default)]
         pub struct $name {
-            $( $(#[$field_meta])* pub $field: $ty, )+
+            $( $(#[doc = $doc])* pub $field: $ty, )+
         }
 
         impl Default for $name {
@@ -32,6 +32,21 @@ macro_rules! section {
         impl $name {
             /// The names of the settings in this section, as they appear in files.
             pub const KEYS: &'static [&'static str] = &[ $( stringify!($field) ),+ ];
+
+            /// Every setting of this section with its description and how
+            /// it is edited, in the order of the file.
+            #[must_use]
+            pub fn described() -> Vec<$crate::describe::Described> {
+                vec![
+                    $(
+                        $crate::describe::Described {
+                            key: stringify!($field),
+                            doc: concat!($($doc, "\n"),*),
+                            kind: <$ty as $crate::describe::Describe>::kind(),
+                        },
+                    )+
+                ]
+            }
         }
     };
 }
@@ -44,13 +59,13 @@ macro_rules! inheritable {
         $name:ident,
         $(#[$overrides_meta:meta])*
         $overrides:ident {
-            $( $(#[$field_meta:meta])* $field:ident : $ty:ty = $default:expr ),+ $(,)?
+            $( $(#[doc = $doc:expr])* $field:ident : $ty:ty = $default:expr ),+ $(,)?
         }
     ) => {
         section! {
             $(#[$meta])*
             $name {
-                $( $(#[$field_meta])* $field : $ty = $default ),+
+                $( $(#[doc = $doc])* $field : $ty = $default ),+
             }
         }
 
@@ -59,7 +74,7 @@ macro_rules! inheritable {
         #[serde(default)]
         pub struct $overrides {
             $(
-                $(#[$field_meta])*
+                $(#[doc = $doc])*
                 #[serde(skip_serializing_if = "Option::is_none")]
                 pub $field: Option<$ty>,
             )+

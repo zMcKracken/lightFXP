@@ -15,6 +15,37 @@ use crate::choices::{
 };
 use crate::rules::{SkipEntry, TransferRules};
 
+impl SiteOptions {
+    /// The options in groups, as the Site Manager lays them out: the name
+    /// of each group and the first option in it. A group runs up to the
+    /// next one's first option.
+    pub const GROUPS: &'static [(&'static str, &'static str)] = &[
+        ("listing", "list_command"),
+        ("data", "data_mode"),
+        ("connection", "connect_timeout_seconds"),
+        ("keep_alive", "keep_alive"),
+        ("encryption", "secure_listing"),
+        ("transfer", "download_limit_kbps"),
+        ("browsing", "synchronized_browsing"),
+        ("sftp", "sftp_version"),
+        ("glftpd", "kill_ghost_logins"),
+    ];
+
+    /// The group an option belongs to.
+    #[must_use]
+    pub fn group_of(key: &str) -> &'static str {
+        let position = |name: &str| Self::KEYS.iter().position(|known| *known == name);
+        let Some(at) = position(key) else {
+            return "";
+        };
+        Self::GROUPS
+            .iter()
+            .rev()
+            .find(|(_, first)| position(first).is_some_and(|start| start <= at))
+            .map_or("", |(group, _)| group)
+    }
+}
+
 inheritable! {
     /// Every per-site option with a value.
     SiteOptions,
@@ -198,6 +229,65 @@ impl SiteOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_option_is_described_and_belongs_to_a_group() {
+        use crate::describe::Kind;
+        let described = SiteOptions::described();
+        assert_eq!(described.len(), SiteOptions::KEYS.len());
+        for (option, key) in described.iter().zip(SiteOptions::KEYS) {
+            assert_eq!(option.key, *key);
+            assert!(!option.label().is_empty(), "{key} has a label");
+            assert!(
+                !SiteOptions::group_of(key).is_empty(),
+                "{key} is in a group"
+            );
+        }
+        // The groups start where they say, in the order of the file.
+        let starts: Vec<usize> = SiteOptions::GROUPS
+            .iter()
+            .map(|(group, first)| {
+                SiteOptions::KEYS
+                    .iter()
+                    .position(|key| key == first)
+                    .unwrap_or_else(|| panic!("{group} starts at {first}, which does not exist"))
+            })
+            .collect();
+        assert!(
+            starts.is_sorted() && starts.first() == Some(&0),
+            "{starts:?}"
+        );
+        assert_eq!(SiteOptions::group_of("list_command"), "listing");
+        assert_eq!(SiteOptions::group_of("use_feat"), "listing");
+        assert_eq!(SiteOptions::group_of("pret"), "data");
+        assert_eq!(SiteOptions::group_of("sftp_ciphers"), "sftp");
+        assert_eq!(SiteOptions::group_of("kill_ghost_logins"), "glftpd");
+        assert_eq!(SiteOptions::group_of("no_such_option"), "");
+
+        // How a few of them are edited.
+        let kind = |key: &str| {
+            described
+                .iter()
+                .find(|option| option.key == key)
+                .unwrap()
+                .kind
+                .clone()
+        };
+        assert_eq!(kind("cache_directories"), Kind::Toggle);
+        assert_eq!(
+            kind("cache_expiry_minutes"),
+            Kind::Number {
+                max: u64::from(u32::MAX)
+            }
+        );
+        assert_eq!(kind("sftp_server"), Kind::Text);
+        assert_eq!(kind("sftp_ciphers"), Kind::List);
+        assert_eq!(
+            kind("data_mode"),
+            Kind::Choice(vec!["passive".to_owned(), "active".to_owned()])
+        );
+        assert_eq!(kind("send_buffer"), Kind::Other);
+    }
 
     #[test]
     fn defaults_are_safe() {
