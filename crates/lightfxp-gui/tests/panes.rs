@@ -462,3 +462,154 @@ fn the_about_window_says_what_this_is_who_made_it_and_under_which_licence() {
     harness.run();
     assert!(!harness.state().about_open);
 }
+
+#[test]
+fn the_enter_key_does_what_the_preferences_say_for_each_kind_of_list() {
+    use lightfxp_config::choices::FileAction;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("readme.nfo"), b"hello").unwrap();
+    std::fs::create_dir(local.path().join("sub")).unwrap();
+    std::fs::write(local.path().join("upload.bin"), vec![2u8; 4096]).unwrap();
+    let address = start_server(&server_runtime, remote.path().to_owned());
+
+    let app = App::live(
+        Language::English,
+        Live::start(egui::Context::default()).unwrap(),
+    );
+    let mut harness = harness_for(app);
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://tester@127.0.0.1:{}/", address.port());
+        app.password = "not-a-real-password".to_owned();
+        app.connect();
+    }
+    wait_until(&mut harness, "both listings", |app| {
+        names(app, PaneId::Left) == ["sub", "upload.bin"]
+            && names(app, PaneId::Right) == ["readme.nfo"]
+    });
+    let select = |harness: &mut Harness<'_, App>, pane: PaneId, rows: &[usize]| {
+        let app = harness.state_mut();
+        app.active = pane;
+        let view = if pane == PaneId::Left {
+            &mut app.left
+        } else {
+            &mut app.right
+        };
+        view.selected = rows.iter().copied().collect();
+    };
+    let press_enter = |harness: &mut Harness<'_, App>| {
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(6);
+    };
+
+    // A file of this computer: opening it with its program is what
+    // FlashFXP does by default, and that comes with the viewer. Nothing
+    // is queued or sent meanwhile.
+    select(&mut harness, PaneId::Left, &[1]);
+    press_enter(&mut harness);
+    assert!(harness.state().queue.is_empty());
+    // Told to queue: queued, not started.
+    harness.state_mut().profile.settings.actions.enter_local = FileAction::Queue;
+    press_enter(&mut harness);
+    wait_until(&mut harness, "the file in the queue", |app| {
+        app.queue.len() == 1
+    });
+    assert_eq!(harness.state().queue[0].name, "upload.bin");
+    assert!(!remote.path().join("upload.bin").exists());
+    harness.state_mut().clear_queue();
+    wait_until(&mut harness, "an empty queue", |app| app.queue.is_empty());
+
+    // More than one row selected: Enter means none of them.
+    select(&mut harness, PaneId::Left, &[0, 1]);
+    press_enter(&mut harness);
+    assert!(harness.state().queue.is_empty());
+    assert!(
+        harness
+            .state()
+            .left
+            .path
+            .ends_with(local.path().file_name().unwrap().to_str().unwrap())
+    );
+
+    // A file of a site: nothing by default; transferred when told so.
+    select(&mut harness, PaneId::Right, &[0]);
+    press_enter(&mut harness);
+    assert!(harness.state().queue.is_empty());
+    harness.state_mut().profile.settings.actions.enter_remote = FileAction::Transfer;
+    press_enter(&mut harness);
+    wait_until(&mut harness, "the download", |_| {
+        std::fs::read(local.path().join("readme.nfo")).is_ok_and(|content| content == b"hello")
+    });
+
+    // While a window is asking something, Enter is not for the lists.
+    wait_until(&mut harness, "the refreshed local list", |app| {
+        names(app, PaneId::Left) == ["sub", "readme.nfo", "upload.bin"]
+    });
+    select(&mut harness, PaneId::Left, &[0]);
+    harness.state_mut().about_open = true;
+    press_enter(&mut harness);
+    assert!(!harness.state().left.path.ends_with("sub"));
+    harness.state_mut().about_open = false;
+
+    // A folder is entered whatever the preferences say about files.
+    harness.state_mut().profile.settings.actions.enter_local = FileAction::Nothing;
+    press_enter(&mut harness);
+    wait_until(&mut harness, "the folder", |app| {
+        app.left.path.ends_with("sub")
+    });
+}
+
+#[test]
+fn the_password_of_a_site_is_shown_while_selected_only_if_the_preferences_say_so() {
+    let data = tempfile::tempdir().unwrap();
+    let mut harness = harness_for(app_at(data.path()));
+    {
+        let app = harness.state_mut();
+        app.profile.create_vault("master").unwrap();
+        app.site_manager.new_site(&app.i18n);
+        let draft = app.site_manager.draft.as_mut().unwrap();
+        draft.entry.name = "The box".to_owned();
+        draft.password = "not-a-real-password".to_owned();
+        app.site_manager.open = true;
+    }
+    harness.run();
+    let shown = |harness: &Harness<'_, App>| {
+        harness
+            .query_all_by_label("Password")
+            .filter_map(|node| node.value())
+            .any(|value| value == "not-a-real-password")
+    };
+    let focus = |harness: &mut Harness<'_, App>| {
+        harness
+            .query_all_by_label("Password")
+            .max_by(|one, other| one.rect().width().total_cmp(&other.rect().width()))
+            .unwrap()
+            .focus();
+        harness.run_steps(4);
+    };
+
+    // Dots, selected or not, as long as the preferences do not say otherwise.
+    assert!(!shown(&harness));
+    focus(&mut harness);
+    assert!(!shown(&harness), "selected, but not asked to reveal");
+
+    // Asked to reveal: readable while the field is selected, and only then.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .behaviour
+        .reveal_password = true;
+    harness.run_steps(4);
+    assert!(shown(&harness), "selected and asked to reveal");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert!(!shown(&harness), "no longer selected");
+}

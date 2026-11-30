@@ -2221,6 +2221,67 @@ impl App {
         self.send(Request::OpenLocal { pane, path });
     }
 
+    /// Whether a window is up that waits for an answer.
+    fn is_asking(&self) -> bool {
+        self.certificate.is_some()
+            || self.host_key.is_some()
+            || self.encryption.is_some()
+            || self.file_prompt.is_some()
+            || self.command_prompt.is_some()
+            || self.vault_prompt.is_some()
+            || self.password_prompt.is_some()
+            || self.ask.is_some()
+            || self.exit_question.is_some()
+            || self.about_open
+            || self.site_manager.open
+            || self.preferences.open
+    }
+
+    /// Does what the Enter key does in the active list: with one row
+    /// selected, enters it if it is a folder, and for a file does what the
+    /// preferences say for a list of this kind.
+    pub fn enter_pressed(&mut self) {
+        let pane = self.active;
+        let view = self.pane_mut(pane);
+        let local = view.security == Security::Local;
+        let mut selected = view.selected.iter().copied();
+        let (Some(index), None) = (selected.next(), selected.next()) else {
+            return;
+        };
+        let Some(row) = view.rows.get(index) else {
+            return;
+        };
+        let name = row.raw_name.clone();
+        if row.kind != FileKind::File {
+            self.browse(pane, name);
+            return;
+        }
+        let actions = &self.profile.settings.actions;
+        let action = if local {
+            actions.enter_local
+        } else {
+            actions.enter_remote
+        };
+        self.file_action(pane, action, name);
+    }
+
+    /// Does to one file what the preferences name for a double click or
+    /// for the Enter key.
+    fn file_action(&mut self, pane: PaneId, action: FileAction, name: Vec<u8>) {
+        match action {
+            FileAction::Transfer => self.send(Request::Transfer {
+                from: pane,
+                names: vec![name],
+            }),
+            FileAction::Queue => self.send(Request::Enqueue {
+                from: pane,
+                names: vec![name],
+            }),
+            // Viewing, editing and opening come with their tools.
+            _ => {}
+        }
+    }
+
     /// Does what a double click on a row does: enters a folder; for a file,
     /// what the preferences say.
     pub fn open_row(&mut self, pane: PaneId, index: usize) {
@@ -2272,18 +2333,7 @@ impl App {
                         } else {
                             actions.double_click_remote
                         };
-                        match action {
-                            FileAction::Transfer => self.send(Request::Transfer {
-                                from: pane,
-                                names: vec![name],
-                            }),
-                            FileAction::Queue => self.send(Request::Enqueue {
-                                from: pane,
-                                names: vec![name],
-                            }),
-                            // Viewing, editing and opening come with their tools.
-                            _ => {}
-                        }
+                        self.file_action(pane, action, name);
                     } else {
                         self.browse(pane, name);
                     }
@@ -2478,7 +2528,20 @@ impl App {
     /// FlashFXP "Tab key switches between file lists": with nothing being
     /// typed anywhere, Tab makes the other pane the active one.
     fn follow_keys(&mut self, ctx: &egui::Context) {
-        if !self.profile.settings.behaviour.tab_switches_lists || ctx.text_edit_focused() {
+        if ctx.text_edit_focused() {
+            return;
+        }
+        // FlashFXP "Keyboard: Enter Key": what Enter does with the one
+        // row selected in the active list. A folder is entered whatever
+        // the preferences say about files. Not while a window is asking
+        // something: there Enter belongs to the window.
+        if !self.is_asking()
+            && ctx.memory(|memory| memory.focused().is_none())
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            self.enter_pressed();
+        }
+        if !self.profile.settings.behaviour.tab_switches_lists {
             return;
         }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {

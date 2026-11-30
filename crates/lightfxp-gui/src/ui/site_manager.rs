@@ -767,7 +767,12 @@ fn editor(
     let filter = state.option_search.trim().to_lowercase();
     let vault_open = profile.vault_is_open();
     let vault_exists = !matches!(profile.vault, VaultState::Absent);
-    let vault = (vault_open, vault_exists);
+    // FlashFXP "Security: Reveal password when selecting password field".
+    let vault = (
+        vault_open,
+        vault_exists,
+        profile.settings.behaviour.reveal_password,
+    );
     let mut open_vault = false;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -860,7 +865,7 @@ fn section_rows(
     section: Section,
     state: &mut SiteManager,
     inherited: &SiteOptions,
-    vault: (bool, bool),
+    vault: (bool, bool, bool),
 ) -> bool {
     if let Some(draft) = &mut state.draft {
         match section {
@@ -1025,7 +1030,7 @@ impl Fields<'_> {
 fn general(
     fields: &mut Fields<'_>,
     draft: &mut Draft,
-    (vault_open, vault_exists): (bool, bool),
+    (vault_open, vault_exists, reveal): (bool, bool, bool),
 ) -> bool {
     let t = |key: &str| fields.i18n.t(key);
     let connections = [
@@ -1086,9 +1091,14 @@ fn general(
     if draft.entry.stores_password() {
         fields.row("sites-field-password", |ui, label| {
             if vault_open {
+                // Dots, unless the preferences say to show the password
+                // while it is being typed or looked at.
+                let id = ui.make_persistent_id("site-password");
+                let shown = reveal && ui.memory(|memory| memory.has_focus(id));
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.password)
-                        .password(true)
+                        .id(id)
+                        .password(!shown)
                         .desired_width(320.0),
                 )
                 .labelled_by(label);
