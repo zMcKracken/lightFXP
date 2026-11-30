@@ -413,3 +413,14 @@ fn folder_trees_italian() {
     app.profile.settings.interface.show_right_tree = true;
     render("tree-dark-it", app);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn guide_italian() {
+    use lightfxp_gui::ui::help::Page;
+
+    let mut app = App::demo(Language::Italian);
+    app.help.open = true;
+    app.help.page = Page::Section("transfer".to_owned());
+    render("help-dark-it", app);
+}

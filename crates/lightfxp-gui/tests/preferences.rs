@@ -874,3 +874,154 @@ fn rules_skip_list_and_highlights_are_edited_row_by_row() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0]["size"].as_str(), Some("smaller"));
 }
+
+#[test]
+fn every_option_and_every_topic_of_the_guide_is_explained_in_every_language() {
+    use lightfxp_gui::ui::help::{TOPICS, help_key};
+
+    let i18n = I18n::new(Language::English);
+    let mut missing = Vec::new();
+    let mut explained = 0;
+    for language in Language::ALL {
+        let mut check = |key: String| {
+            explained += 1;
+            if !i18n.has(language, &key) {
+                missing.push(format!("{}: {key}", language.code()));
+            }
+        };
+        for key in [
+            "menu-help-guide",
+            "help-title",
+            "help-search",
+            "help-nothing-found",
+            "help-topics",
+            "help-options",
+            "help-site-options-note",
+        ] {
+            check(key.to_owned());
+        }
+        for topic in TOPICS {
+            check(format!("help-topic-{topic}"));
+            check(format!("help-topic-{topic}-p1"));
+        }
+        for section in Settings::sections() {
+            check(format!("help-section-{}", section.id));
+            for setting in &section.settings {
+                check(help_key(section.id, setting.key));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "no explanation for: {missing:#?}");
+    assert!(explained > 1700, "{explained} explanations were checked");
+
+    // An explanation is not the label said again, in any language.
+    let mut i18n = i18n;
+    for language in Language::ALL {
+        i18n.set_language(language);
+        for section in Settings::sections() {
+            for setting in &section.settings {
+                let label = i18n.t(&label_key(section.id, setting.key));
+                let text = i18n.t(&help_key(section.id, setting.key));
+                assert!(
+                    text != label && text.chars().count() > 5,
+                    "{}: {}.{}: {text:?}",
+                    language.code(),
+                    section.id,
+                    setting.key
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_guide_opens_from_the_help_menu_and_every_page_draws_in_every_language() {
+    use lightfxp_gui::ui::help::{Page, TOPICS};
+
+    let mut harness = harness_for(offline(Language::English));
+    harness.run_steps(2);
+    assert!(!harness.state().help.open);
+    harness.get_by_label("Help").click();
+    harness.run_steps(3);
+    harness.get_by_label("Guide").click();
+    harness.run_steps(3);
+    assert!(harness.state().help.open);
+    // It opens on the first topic.
+    assert!(
+        harness
+            .query_by_label_contains("The window has two panes side by side")
+            .is_some()
+    );
+
+    // A section: its options by the names the preferences give them, each
+    // with what it does.
+    harness.state_mut().help.page = Page::Section("transfer".to_owned());
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label("Check for free space before download")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label_contains("check that the disk has room for the file")
+            .is_some()
+    );
+    // The options of sites come in their groups, with the note on "Global".
+    harness.state_mut().help.page = Page::Section("site".to_owned());
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("a site that leaves an option at \"Global\"")
+            .is_some()
+    );
+    assert!(harness.query_by_label("Keep alive").is_some());
+
+    // The search looks in names and in explanations, across the sections.
+    harness.state_mut().help.search = "NOOP".to_owned();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label("Send NOOP command during transfer (not recommended)")
+            .is_some()
+    );
+    assert!(harness.query_by_label("Keep alive: command").is_some());
+    assert!(
+        harness
+            .query_by_label("Check for free space before download")
+            .is_none()
+    );
+    harness.state_mut().help.search = "no such thing anywhere".to_owned();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label("Nothing in the guide matches the search.")
+            .is_some()
+    );
+    harness.state_mut().help.search.clear();
+
+    // Every page in every language: nothing missing, nothing that cannot
+    // be drawn.
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        for topic in TOPICS {
+            harness.state_mut().help.page = Page::Topic(topic.to_owned());
+            harness.run_steps(2);
+        }
+        for section in Settings::sections() {
+            harness.state_mut().help.page = Page::Section(section.id.to_owned());
+            harness.run_steps(2);
+        }
+        harness.state_mut().help.search = "FTP".to_owned();
+        harness.run_steps(2);
+        harness.state_mut().help.search.clear();
+        harness.render().unwrap();
+    }
+
+    // F1 opens it as well.
+    harness.state_mut().help.open = false;
+    harness.run_steps(2);
+    harness.key_press(egui::Key::F1);
+    harness.run_steps(2);
+    assert!(harness.state().help.open);
+}

@@ -68,13 +68,14 @@ impl Language {
             .find(|language| language.code().eq_ignore_ascii_case(primary))
     }
 
-    const fn sources(self) -> [&'static str; 3] {
+    const fn sources(self) -> [&'static str; 4] {
         macro_rules! locale {
             ($code:literal) => {
                 [
                     include_str!(concat!("../../../locales/", $code, "/main.ftl")),
                     include_str!(concat!("../../../locales/", $code, "/sites.ftl")),
                     include_str!(concat!("../../../locales/", $code, "/options.ftl")),
+                    include_str!(concat!("../../../locales/", $code, "/help.ftl")),
                 ]
             };
         }

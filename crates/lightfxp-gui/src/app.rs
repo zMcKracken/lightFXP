@@ -324,6 +324,8 @@ pub struct App {
     update_check: Option<(std::sync::mpsc::Receiver<crate::updates::Verdict>, bool)>,
     /// What the window about updates says, while it is open.
     pub update_notice: Option<UpdateNotice>,
+    /// Help > Guide: the topics and every option explained.
+    pub help: crate::ui::help::HelpWindow,
     /// Whether the engine was given the system's bin to delete into.
     has_bin: bool,
     /// FlashFXP "Sounds": where the sound files that are due go.
@@ -465,6 +467,7 @@ impl App {
             update_means: None,
             update_check: None,
             update_notice: None,
+            help: crate::ui::help::HelpWindow::default(),
             has_bin: false,
             bell: crate::sounds::Bell::default(),
             tray: None,
@@ -4465,6 +4468,7 @@ impl App {
         self.edit_windows(ctx);
         self.clipboard_window(ctx);
         self.update_window(ctx);
+        crate::ui::help::show(ctx, &mut self.help, &self.i18n);
     }
 
     fn edit_windows(&mut self, ctx: &egui::Context) {
@@ -4950,6 +4954,10 @@ impl App {
     /// FlashFXP "Tab key switches between file lists": with nothing being
     /// typed anywhere, Tab makes the other pane the active one.
     fn follow_keys(&mut self, ctx: &egui::Context) {
+        // F1 opens the guide, wherever the keyboard is.
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.help.open = true;
+        }
         if ctx.text_edit_focused() {
             return;
         }
@@ -5470,6 +5478,7 @@ impl App {
         let mut open_schedule = false;
         let mut open_edits = false;
         let mut check_updates = false;
+        let mut open_help = false;
         let mut clipboard_monitor = None;
         let mut language = None;
         let mut theme = None;
@@ -5572,6 +5581,7 @@ impl App {
                 });
             });
             ui.menu_button(t("menu-help"), |ui| {
+                open_help |= ui.button(t("menu-help-guide")).clicked();
                 // FlashFXP "Help > Check for Updates": where there is a
                 // way to check.
                 let can_check = self.update_means.is_some();
@@ -5626,6 +5636,9 @@ impl App {
         }
         if check_updates {
             self.check_for_updates(true);
+        }
+        if open_help {
+            self.help.open = true;
         }
         if let Some(on) = clipboard_monitor {
             self.set_clipboard_monitor(on);
