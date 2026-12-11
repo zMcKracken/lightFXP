@@ -14,7 +14,7 @@ help-site-options-note = Sono i valori da cui parte ogni sito. In Gestione siti 
 help-topic-start = Per iniziare
 help-topic-start-p1 = La finestra ha due pannelli affiancati. Ogni pannello mostra i file di questo computer oppure quelli di un sito. Sotto ci sono la coda, con ciò che attende di essere trasferito, e la finestra di stato, con il dialogo tra il programma e i siti.
 help-topic-start-p2 = Per connetterti, scrivi un indirizzo nella barra in alto (per esempio ftp://host, ftpes://host per l'FTP cifrato, ftps://host per il TLS implicito, sftp://host) e premi Connetti. I siti che usi spesso si conservano in Gestione siti, con la password in un vault cifrato. Ogni pannello ha anche un pulsante Collega con i siti salvati, così un sito si può mostrare in uno qualsiasi dei due pannelli.
-help-topic-start-p3 = Con un doppio clic su una cartella vi si entra; la riga ".." in cima riporta alla cartella superiore. Il percorso del pannello si può anche scrivere. Il tasto destro del mouse su un file apre il menu con tutto ciò che se ne può fare.
+help-topic-start-p3 = Con un doppio clic su una cartella vi si entra; la riga ".." in cima riporta alla cartella superiore. Il percorso del pannello si può anche scrivere. Il tasto destro del mouse su un file apre il menu con tutto ciò che se ne può fare. Un clic sull'intestazione di una colonna ordina la lista per quella colonna; un altro clic inverte l'ordine.
 
 help-topic-transfers = Trasferire i file
 help-topic-transfers-p1 = Seleziona file o cartelle in un pannello e scegli Trasferisci: vanno nella cartella mostrata nell'altro pannello. Tra questo computer e un sito è un upload o un download; tra due siti è un trasferimento da sito a sito. Accoda li aggiunge alla coda senza avviare nulla.

@@ -67,6 +67,7 @@ pub fn left_pane() -> Pane {
         selected: BTreeSet::from([5, 6, 7]),
         show_hidden: true,
         tree: crate::tree::FolderTree::default(),
+        sort: crate::model::PaneSort::default(),
     };
     pane.learn_folders(true);
     pane
@@ -87,6 +88,7 @@ pub fn right_pane() -> Pane {
         selected: BTreeSet::new(),
         show_hidden: true,
         tree: crate::tree::FolderTree::default(),
+        sort: crate::model::PaneSort::default(),
     };
     pane.learn_folders(true);
     pane

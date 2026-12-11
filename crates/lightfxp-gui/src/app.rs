@@ -539,6 +539,7 @@ impl App {
             selected: BTreeSet::new(),
             show_hidden: false,
             tree: crate::tree::FolderTree::default(),
+            sort: model::PaneSort::default(),
         };
         live.send(Request::OpenLocal {
             pane: PaneId::Left,
@@ -707,6 +708,33 @@ impl App {
         }
     }
 
+    /// How the list of a pane is ordered now: as the preferences say for
+    /// its kind, or by the column whose heading was clicked there.
+    pub fn sorting_of(&mut self, pane: PaneId) -> model::Sorting {
+        let local = self.pane_mut(pane).security == Security::Local;
+        let usual = self.sorting(local);
+        let view = self.pane_mut(pane);
+        view.sort.follow((usual.column, usual.descending));
+        let (column, descending) = view.sort.shown();
+        model::Sorting {
+            column,
+            descending,
+            ..usual
+        }
+    }
+
+    /// The heading of a column of a pane was clicked: its list is ordered
+    /// by that column, or turned round if it was already. It stays so, in
+    /// that pane, until the default order is changed in the preferences.
+    pub fn sort_by(&mut self, pane: PaneId, column: lightfxp_config::choices::SortColumn) {
+        // First what the preferences say now, so that the click counts
+        // from what is on screen.
+        let _ = self.sorting_of(pane);
+        self.pane_mut(pane).sort.clicked(column);
+        let sorting = self.sorting_of(pane);
+        self.pane_mut(pane).resort(sorting);
+    }
+
     /// Opens the Preferences window on the settings in use.
     pub fn open_preferences(&mut self) {
         self.preferences.open_with(&self.profile.settings);
@@ -726,11 +754,8 @@ impl App {
         }
         // The lists on screen follow the new order at once.
         for pane in PaneId::BOTH {
-            let local = self.pane_mut(pane).security == Security::Local;
-            let sorting = self.sorting(local);
-            let view = self.pane_mut(pane);
-            model::sort_rows(&mut view.rows, sorting);
-            view.selected.clear();
+            let sorting = self.sorting_of(pane);
+            self.pane_mut(pane).resort(sorting);
         }
         self.apply_settings();
     }
@@ -1218,7 +1243,8 @@ impl App {
                 if !self.shows_hidden(local) {
                     rows.retain(|row| !row.name.starts_with('.'));
                 }
-                model::sort_rows(&mut rows, self.sorting(local));
+                let sorting = self.sorting_of(pane);
+                model::sort_rows(&mut rows, sorting);
                 // FlashFXP "Folder Tree: Auto expand folders".
                 let expand = self.profile.settings.file_browser.tree_auto_expand;
                 let view = self.pane_mut(pane);
@@ -4646,6 +4672,7 @@ impl App {
                     }
                 }
                 PaneAction::ToggleHidden => self.toggle_hidden(pane),
+                PaneAction::Sort(column) => self.sort_by(pane, column),
                 PaneAction::ShowLocal => {
                     let path = starting_folder(&self.profile);
                     self.open_local(pane, path);

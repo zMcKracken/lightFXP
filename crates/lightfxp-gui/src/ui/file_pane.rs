@@ -4,7 +4,7 @@
 
 use eframe::egui::{self, Align, Layout, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
-use lightfxp_config::choices::ListStyle;
+use lightfxp_config::choices::{ListStyle, SortColumn};
 
 use crate::format;
 use crate::i18n::I18n;
@@ -56,6 +56,8 @@ pub enum PaneAction {
     SiteManager,
     /// What is selected in the other pane was dragged here and let go.
     DroppedFromOther,
+    /// The heading of a column was clicked: the list is to be ordered by it.
+    Sort(lightfxp_config::choices::SortColumn),
 }
 
 /// What is being dragged out of a pane: its rows that are selected.
@@ -283,6 +285,26 @@ fn folder_tree(
                 actions.push(PaneAction::GoTo(path));
             }
         });
+}
+
+/// The mark beside the heading of the column a list is ordered by: a
+/// small triangle, pointing up from first to last and down the other way.
+fn sort_arrow(ui: &mut egui::Ui, descending: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(9.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let (centre, reach) = (rect.center(), 3.5);
+    let tip = if descending { reach } else { -reach };
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(centre.x - reach, centre.y - tip),
+            egui::pos2(centre.x + reach, centre.y - tip),
+            egui::pos2(centre.x, centre.y + tip),
+        ],
+        ui.visuals().weak_text_color(),
+        egui::Stroke::NONE,
+    ));
 }
 
 fn header(
@@ -562,6 +584,8 @@ fn table(
     let mut go_up = false;
     let mut on_parent = false;
     let mut dragged = None;
+    let mut sort = None;
+    let (sorted_by, descending) = pane.sort.shown();
     let rows = &pane.rows;
     let selected = &pane.selected;
     let path_of_pane = pane.path.as_str();
@@ -596,16 +620,26 @@ fn table(
             .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .header(HEADER_HEIGHT, |mut header| {
-                let keys = [
-                    "column-name",
-                    "column-size",
-                    "column-modified",
-                    "column-permissions",
-                    "column-owner",
+                let columns = [
+                    ("column-name", SortColumn::Name),
+                    ("column-size", SortColumn::Size),
+                    ("column-modified", SortColumn::Date),
+                    ("column-permissions", SortColumn::Attributes),
+                    ("column-owner", SortColumn::Owner),
                 ];
-                for key in keys.into_iter().take(if details { keys.len() } else { 1 }) {
+                let shown = if details { columns.len() } else { 1 };
+                for (key, column) in columns.into_iter().take(shown) {
                     header.col(|ui| {
-                        ui.strong(i18n.t(key));
+                        // A click orders the list by this column; another
+                        // turns it round.
+                        let heading =
+                            egui::Button::new(RichText::new(i18n.t(key)).strong()).frame(false);
+                        if ui.add(heading).clicked() {
+                            sort = Some(column);
+                        }
+                        if column == sorted_by {
+                            sort_arrow(ui, descending);
+                        }
                     });
                 }
             })
@@ -777,6 +811,10 @@ fn table(
     if go_up {
         actions.push(PaneAction::Activate);
         actions.push(PaneAction::GoUp);
+    }
+    if let Some(column) = sort {
+        actions.push(PaneAction::Activate);
+        actions.push(PaneAction::Sort(column));
     }
     // A click on `..` or beside the rows is a click on none of them.
     if on_parent || in_the_empty_space {

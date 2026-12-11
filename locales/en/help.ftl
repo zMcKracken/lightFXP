@@ -14,7 +14,7 @@ help-site-options-note = These are the values every site starts from. In the Sit
 help-topic-start = Getting started
 help-topic-start-p1 = The window has two panes side by side. Each pane shows either the files of this computer or the files of a site. Under them are the queue, with what waits to be transferred, and the status window, with the dialogue between the program and the sites.
 help-topic-start-p2 = To connect, type an address in the bar at the top (for example ftp://host, ftpes://host for FTP with encryption, ftps://host for implicit TLS, sftp://host) and press Connect. Sites you use often are kept in the Site Manager, with their password in an encrypted vault. Every pane also has a Connect button with the stored sites, so either pane can show a site.
-help-topic-start-p3 = Double click a folder to enter it; the ".." row at the top leads back to the folder above. The path of the pane can also be typed. The right mouse button on a file opens the menu with everything that can be done with it.
+help-topic-start-p3 = Double click a folder to enter it; the ".." row at the top leads back to the folder above. The path of the pane can also be typed. The right mouse button on a file opens the menu with everything that can be done with it. A click on the heading of a column sorts the list by that column; another click turns the order round.
 
 help-topic-transfers = Transferring files
 help-topic-transfers-p1 = Select files or folders in one pane and choose Transfer: they go to the folder shown in the other pane. Between this computer and a site that is an upload or a download; between two sites it is a site to site transfer. Queue adds them to the queue without starting.

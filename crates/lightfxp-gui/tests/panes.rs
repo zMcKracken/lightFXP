@@ -2817,3 +2817,152 @@ fn a_newer_version_is_told_of_and_nothing_is_fetched_but_the_list_of_releases() 
     });
     assert_eq!(fetches(), asked_so_far + 2);
 }
+
+#[test]
+fn a_click_on_the_heading_of_a_column_sorts_the_list_and_another_turns_it_round() {
+    use lightfxp_config::choices::SortColumn;
+
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    for folder in [local.path(), remote.path()] {
+        std::fs::create_dir(folder.join("zeta")).unwrap();
+        std::fs::create_dir(folder.join("alpha")).unwrap();
+        std::fs::write(folder.join("b.bin"), vec![0u8; 3000]).unwrap();
+        std::fs::write(folder.join("a.bin"), vec![0u8; 20]).unwrap();
+        std::fs::write(folder.join("c.txt"), vec![0u8; 500]).unwrap();
+    }
+    let port = start_server(&server_runtime, remote.path().to_owned()).port();
+
+    let mut harness = harness_for(app_at(data.path()));
+    harness
+        .state_mut()
+        .open_local(PaneId::Left, local.path().to_owned());
+    {
+        let app = harness.state_mut();
+        app.active = PaneId::Right;
+        app.quick_connect = format!("ftp://127.0.0.1:{port}/");
+        app.connect();
+    }
+    let by_name = ["alpha", "zeta", "a.bin", "b.bin", "c.txt"];
+    wait_until(&mut harness, "both lists", |app| {
+        names(app, PaneId::Left) == by_name && names(app, PaneId::Right) == by_name
+    });
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().left.sort.shown(),
+        (SortColumn::Name, false),
+        "as the preferences say, until a heading is clicked"
+    );
+
+    // One file selected on each side, to see that it stays selected.
+    harness.state_mut().left.selected = [3].into();
+    harness.state_mut().right.selected = [2].into();
+    let selected = |app: &App, pane: PaneId| {
+        let view = if pane == PaneId::Left {
+            &app.left
+        } else {
+            &app.right
+        };
+        view.selected
+            .iter()
+            .map(|index| view.rows[*index].name.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // This computer's list, by size: smallest first, folders still on top.
+    click_in_half(&mut harness, "Size", true);
+    harness.run_steps(3);
+    assert_eq!(
+        names(harness.state(), PaneId::Left),
+        ["alpha", "zeta", "a.bin", "c.txt", "b.bin"]
+    );
+    assert_eq!(harness.state().left.sort.shown(), (SortColumn::Size, false));
+    assert_eq!(selected(harness.state(), PaneId::Left), ["b.bin"]);
+    assert_eq!(harness.state().active, PaneId::Left);
+    // The other pane is left as it was.
+    assert_eq!(names(harness.state(), PaneId::Right), by_name);
+    // Again: largest first, and everything else turned round with it.
+    click_in_half(&mut harness, "Size", true);
+    harness.run_steps(3);
+    assert_eq!(
+        names(harness.state(), PaneId::Left),
+        ["zeta", "alpha", "b.bin", "c.txt", "a.bin"]
+    );
+    assert_eq!(harness.state().left.sort.shown(), (SortColumn::Size, true));
+    assert_eq!(selected(harness.state(), PaneId::Left), ["b.bin"]);
+
+    // The site's list, by name from last to first: two clicks on the
+    // column it is sorted by already.
+    click_in_half(&mut harness, "Name", false);
+    harness.run_steps(3);
+    assert_eq!(
+        names(harness.state(), PaneId::Right),
+        ["zeta", "alpha", "c.txt", "b.bin", "a.bin"]
+    );
+    assert_eq!(selected(harness.state(), PaneId::Right), ["a.bin"]);
+    click_in_half(&mut harness, "Name", false);
+    harness.run_steps(3);
+    assert_eq!(names(harness.state(), PaneId::Right), by_name);
+    // Every other heading sorts too.
+    for (heading, column) in [
+        ("Modified", SortColumn::Date),
+        ("Permissions", SortColumn::Attributes),
+        ("Owner", SortColumn::Owner),
+        ("Size", SortColumn::Size),
+    ] {
+        click_in_half(&mut harness, heading, false);
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().right.sort.shown(),
+            (column, false),
+            "{heading}"
+        );
+    }
+    assert_eq!(
+        names(harness.state(), PaneId::Right),
+        ["alpha", "zeta", "a.bin", "c.txt", "b.bin"]
+    );
+
+    // The order stays when the list comes again: refreshed, or another
+    // folder and back.
+    harness
+        .state_mut()
+        .go_to(PaneId::Left, &local.path().join("alpha").to_string_lossy());
+    wait_until(&mut harness, "the folder below", |app| {
+        names(app, PaneId::Left).is_empty() && app.left.path.ends_with("alpha")
+    });
+    harness
+        .state_mut()
+        .go_to(PaneId::Left, &local.path().to_string_lossy());
+    wait_until(&mut harness, "back, largest first as before", |app| {
+        names(app, PaneId::Left) == ["zeta", "alpha", "b.bin", "c.txt", "a.bin"]
+    });
+
+    // A default changed in the preferences takes over from what was
+    // clicked, in the lists of that kind; drawn in every language.
+    harness
+        .state_mut()
+        .profile
+        .settings
+        .file_browser
+        .sort_local_descending = true;
+    harness.state_mut().settings_changed();
+    harness.run_steps(3);
+    assert_eq!(harness.state().left.sort.shown(), (SortColumn::Name, true));
+    assert_eq!(
+        names(harness.state(), PaneId::Left),
+        ["zeta", "alpha", "c.txt", "b.bin", "a.bin"]
+    );
+    assert_eq!(
+        harness.state().right.sort.shown(),
+        (SortColumn::Size, false),
+        "the site's list keeps what was clicked there"
+    );
+    for language in Language::ALL {
+        harness.state_mut().i18n.set_language(language);
+        harness.run_steps(3);
+        harness.render().unwrap();
+    }
+}

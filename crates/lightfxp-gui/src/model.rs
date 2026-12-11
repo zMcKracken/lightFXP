@@ -70,6 +70,43 @@ pub struct Pane {
     pub show_hidden: bool,
     /// FlashFXP "Folder Tree": what is known of the folders here.
     pub tree: crate::tree::FolderTree,
+    /// The column the list is ordered by.
+    pub sort: PaneSort,
+}
+
+/// How the list of a pane is ordered: as the preferences say, until the
+/// heading of a column is clicked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneSort {
+    /// The column whose heading was clicked, and whether the list runs
+    /// from last to first.
+    pub chosen: Option<(SortColumn, bool)>,
+    /// What the preferences said when the list was last ordered.
+    pub default: (SortColumn, bool),
+}
+
+impl PaneSort {
+    /// The column the list is ordered by, and whether from last to first.
+    #[must_use]
+    pub fn shown(self) -> (SortColumn, bool) {
+        self.chosen.unwrap_or(self.default)
+    }
+
+    /// A click on the heading of a column: the list is ordered by it; on
+    /// the column it is ordered by already, the other way round.
+    pub fn clicked(&mut self, column: SortColumn) {
+        let (now, descending) = self.shown();
+        self.chosen = Some((column, now == column && !descending));
+    }
+
+    /// What the preferences say now. A default that changed replaces what
+    /// was clicked: whoever changes it wants to see it.
+    pub fn follow(&mut self, default: (SortColumn, bool)) {
+        if default != self.default {
+            self.default = default;
+            self.chosen = None;
+        }
+    }
 }
 
 impl Pane {
@@ -111,6 +148,25 @@ impl Pane {
             .map(|row| row.name.clone())
             .collect();
         self.tree.visited(self.paths(), &self.path, folders, expand);
+    }
+
+    /// Orders the list again. What was selected stays selected, wherever
+    /// it ends up.
+    pub fn resort(&mut self, sorting: Sorting) {
+        let selected: Vec<Vec<u8>> = self
+            .selected
+            .iter()
+            .filter_map(|index| self.rows.get(*index))
+            .map(|row| row.raw_name.clone())
+            .collect();
+        sort_rows(&mut self.rows, sorting);
+        self.selected = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| selected.contains(&row.raw_name))
+            .map(|(index, _)| index)
+            .collect();
     }
 
     /// Whether there is a folder above the one shown: what the `..` row
@@ -736,6 +792,7 @@ mod tests {
             selected: [0, 1, 3, 4, 99].into(),
             show_hidden: true,
             tree: crate::tree::FolderTree::default(),
+            sort: PaneSort::default(),
         };
         // Four rows that exist; the folder's own size left out by default.
         assert_eq!(pane.selection_total(false), (4, 1007));
